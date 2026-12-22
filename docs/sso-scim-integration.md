@@ -240,7 +240,7 @@ member of an SSO-only organization may only use `microsoft`, `field_otp` and
 technician-only: a technician who is made org admin, or given a workspace role,
 loses that session. Platform admins are exempt. It is checked on **every
 request**, in one place used by `requireAuth`, `optionalAuth` and `sessionUser`
-(screenshot URLs, content files, the dashboard socket), and so by
+(signed screenshot links, content files, the dashboard socket), and so by
 `/switch-workspace` as well. It therefore applies as soon as an organization turns
 SSO-only on, or a user joins an SSO-only organization, with no new sign-in.
 
@@ -324,7 +324,7 @@ Ref 17 hash chain as `user:deactivated` / `user:reactivated`).
 | `optionalAuth` | Token treated as absent | same |
 | `st_` API tokens | `401` | `apiTokenAuth`. A token acts **as its owner** (`req.user` = owner, workspace role from the owner's membership) and was already gated on the owner's `must_change_password` |
 | Entra Service Principal (Ref 9) | `401` | `entraTokenAuth`. The SP borrows `created_by`'s workspace role, so a deactivated registrant is treated like a deleted one (which already 401'd) |
-| JWT side doors outside `requireAuth` | Refused | `/api/devices/:id/screenshot` ([`server.js`](../server/server.js)), [`routes/public-content.js`](../server/routes/public-content.js), `/dashboard` socket handshake ([`ws/dashboardSocket.js`](../server/ws/dashboardSocket.js)) |
+| JWT side doors outside `requireAuth` | Refused | `/api/devices/:id/screenshot` ([`server.js`](../server/server.js); also when reached through a signed screenshot link. A signed link carries no session token: it is bound to the session that requested it, never outlives that session, and is re-checked on every request against the same session rules and the caller's current workspace access), [`routes/public-content.js`](../server/routes/public-content.js), `/dashboard` socket handshake ([`ws/dashboardSocket.js`](../server/ws/dashboardSocket.js)) |
 | Already-open dashboard sockets | Disconnected at deactivation time | `disconnectUserSockets()` |
 | New logins: password, TOTP verify, Google, Microsoft, field-tech OTP | `403 "This account has been deactivated…"`, **only after** the credential checks out (no enumeration oracle). The Google/Microsoft check runs before the provider-link UPDATE, so a refused login changes nothing | [`routes/auth.js`](../server/routes/auth.js), [`routes/field-auth.js`](../server/routes/field-auth.js) |
 | SCIM token itself | **Not** affected by its creator's deactivation | [`middleware/scimAuth.js`](../server/middleware/scimAuth.js). It acts as no user, so an admin leaving doesn't stop provisioning. Revoke the token instead |

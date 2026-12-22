@@ -423,12 +423,12 @@ test('screenshots follow workspace access, not who paired the device', async () 
   await db.prepare('DELETE FROM workspace_members WHERE user_id IN (?, ?)').run(member.id, member2.id);
   await db.prepare("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_viewer')").run(W, member2.id);
   const dev = await addDevice('ref7-shot', member.id, W); // paired by member, who has since left
-  const shot = (u) => j('GET', `/api/devices/${dev}/screenshot?token=${u.token}`).then((r) => [r.status, r.body && r.body.error]);
+  const shot = (u) => j('GET', `/api/devices/${dev}/screenshot`, { token: u.token }).then((r) => [r.status, r.body && r.body.error]);
   assert.deepEqual(await shot(member), [403, 'Access denied'], 'the former member who paired it');
   assert.deepEqual(await shot(other), [403, 'Access denied'], 'another org');
   for (const u of [member2, wsAdmin, owner]) assert.deepEqual(await shot(u), [404, 'No screenshot available'], 'current members pass the gate');
   const orphan = await addDevice('ref7-orphan', null, null);
-  assert.equal((await j('GET', `/api/devices/${orphan}/screenshot?token=${owner.token}`)).status, 403, 'unclaimed device');
+  assert.equal((await j('GET', `/api/devices/${orphan}/screenshot`, { token: owner.token })).status, 403, 'unclaimed device');
 });
 
 test('a demoted platform admin\'s old token opens no foreign content, and no foreign socket room', async () => {
@@ -470,7 +470,7 @@ test('a pre-TOTP token (password only) opens no screenshot, content file or sock
   const pending = login.body.mfa_token;
   assert.ok(pending && jwt.decode(pending).mfa_pending, JSON.stringify(login.body));
   const dev = await addDevice('ref7-mfa', owner.id, W);
-  assert.equal((await j('GET', `/api/devices/${dev}/screenshot?token=${pending}`)).status, 401);
+  assert.equal((await j('GET', `/api/devices/${dev}/screenshot`, { token: pending })).status, 401);
   const content = crypto.randomUUID();
   await db.prepare("INSERT INTO content (id, user_id, workspace_id, filename, filepath, mime_type) VALUES (?, ?, ?, 'm.png', 'ref7-mfa.png', 'image/png')").run(content, owner.id, W);
   assert.notEqual((await j('GET', `/api/content/${content}/file`, { token: u.token })).status, 403, 'the full session opens it');
@@ -487,7 +487,7 @@ test('a session still owing its forced password change opens no screenshot, cont
   const dev = await addDevice('ref7-mcp', owner.id, W);
   const content = crypto.randomUUID();
   await db.prepare("INSERT INTO content (id, user_id, workspace_id, filename, filepath, mime_type) VALUES (?, ?, ?, 'c.png', 'ref7-mcp.png', 'image/png')").run(content, owner.id, W);
-  const shot = () => j('GET', `/api/devices/${dev}/screenshot?token=${u.token}`).then((r) => r.status);
+  const shot = () => j('GET', `/api/devices/${dev}/screenshot`, { token: u.token }).then((r) => r.status);
   const file = () => j('GET', `/api/content/${content}/file`, { token: u.token }).then((r) => r.status);
   const socket = () => new Promise((r) => {
     const s = ioClient(`${srv.base}/dashboard`, { auth: { token: u.token }, transports: ['websocket'], forceNew: true, reconnection: false });

@@ -18,10 +18,6 @@ export function getAuthHeaders() {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-// Fetch a binary resource (e.g. a field-visit photo) as an object URL. An <img>
-// tag can't carry the Authorization header, and unlike /api/devices/:id/screenshot
-// the field-visit photo route has no ?token= fallback — so pull the bytes with a
-// normal authed fetch and hand back a blob: URL. Caller must revokeObjectURL it.
 // A 401: clears the stored session and returns the error to throw. When the session
 // was refused because the organization requires Microsoft sign-in (SSO_REQUIRED), the
 // server's message is kept for the sign-in page (frontend/js/views/login.js).
@@ -36,6 +32,9 @@ export async function unauthenticated(resp) {
   return new UnauthenticatedError();
 }
 
+// Fetch a binary resource (e.g. a field-visit photo or a device screenshot) as an
+// object URL. An <img> tag can't carry the Authorization header, so pull the bytes
+// with a normal authed fetch and hand back a blob: URL. Caller must revokeObjectURL it.
 export async function apiObjectUrl(path, { signal } = {}) {
   const resp = await fetch(path, { headers: getAuthHeaders(), signal });
   if (resp.status === 401) throw await unauthenticated(resp);

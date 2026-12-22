@@ -15,6 +15,21 @@ const { requireScope } = require('../middleware/apiToken');
 const commandQueue = require('../lib/command-queue');
 const config = require('../config');
 const { auditOrWarn, getClientIp } = require('../services/activity');
+const { signScreenshotUrl } = require('../lib/screenshot-url');
+
+// Signed <img> URL for the device's screenshot route (lib/screenshot-url.js), standing
+// for the caller's session (set by requireAuth). Session callers only: an API token or
+// service principal reads screenshots with its Authorization header. null when signing
+// is disabled (no usable secret) or there is no session (e.g. a recovery token).
+function screenshotUrlFor(req, deviceId) {
+  if (req.viaToken || !req.user || !req.sessionId) return null;
+  return signScreenshotUrl(deviceId, {
+    userId: req.user.id,
+    sessionId: req.sessionId,
+    authMethod: req.authMethod,
+    sessionExp: req.sessionExp,
+  });
+}
 
 // List devices in the caller's current workspace.
 // Phase 2.2a: filter by workspace_id instead of user_id. The caller's current
@@ -52,7 +67,7 @@ router.get('/', asyncHandler(async (req, res) => {
   // #zone-orphan: lightweight per-device count of playlist items whose zone_id isn't in
   // the device's active layout, so the dashboard can flag screens that need attention.
   const orphanCounts = await orphanCountsByDevice(devices.map(d => d.id));
-  res.json(devices.map(d => ({ ...stripDeviceSecrets(d), orphan_count: orphanCounts[d.id] || 0 })));
+  res.json(devices.map(d => ({ ...stripDeviceSecrets(d), orphan_count: orphanCounts[d.id] || 0, screenshot_url: screenshotUrlFor(req, d.id) })));
 }));
 
 // #106: reorder display tiles (cosmetic, within-section). Writes devices.sort_order
@@ -163,7 +178,7 @@ router.get('/:id', asyncHandler(async (req, res) => {
     'SELECT reported_at FROM device_telemetry WHERE device_id = ? AND reported_at > ? ORDER BY reported_at ASC'
   ).all(req.params.id, dayAgo)).map(r => r.reported_at);
 
-  res.json({ ...stripDeviceSecrets(device), telemetry, screenshot, assignments, active_layout_zones, playlist_status, playlist_has_published, uptimeData, statusLog });
+  res.json({ ...stripDeviceSecrets(device), telemetry, screenshot, screenshot_url: screenshotUrlFor(req, device.id), assignments, active_layout_zones, playlist_status, playlist_has_published, uptimeData, statusLog });
 }));
 
 // Helper: check device write access via the workspace the device belongs to.
