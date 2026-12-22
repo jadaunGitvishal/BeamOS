@@ -12,6 +12,7 @@ import {
 import { showToast } from "../components/toast.js";
 import { esc } from "../utils.js";
 import { t, tn } from "../i18n.js";
+import { canInWorkspace } from "../permissions.js"; // Ref 7
 
 let currentDevice = null;
 let statusHandler = null;
@@ -184,7 +185,7 @@ async function loadDevice(deviceId, activeTab = null) {
     let storedUser = {};
     try { storedUser = JSON.parse(localStorage.getItem("user") || "{}"); } catch { /* */ }
     const canAdminDeviceWs = (storedUser.accessible_workspaces || []).some(
-      (w) => w.id === device.workspace_id && w.can_admin,
+      (w) => w.id === device.workspace_id && canInWorkspace(w, "devices.lockdown"),
     );
 
     contentEl.innerHTML = `
@@ -196,7 +197,7 @@ async function loadDevice(deviceId, activeTab = null) {
         </div>
         <div style="display:flex;gap:8px">
           <button class="btn btn-secondary btn-sm" id="devicePreviewBtn">${t("device.preview_btn")}</button>
-          <button class="btn btn-secondary btn-sm" id="renameBtn">${t("device.rename")}</button>
+          <button class="btn btn-secondary btn-sm" id="renameBtn" data-perm="devices.edit">${t("device.rename")}</button>
           <button class="btn btn-secondary btn-sm" id="screenshotBtn">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/>
@@ -204,8 +205,8 @@ async function loadDevice(deviceId, activeTab = null) {
             </svg>
             ${t("device.screenshot_btn")}
           </button>
-          <button class="btn btn-secondary btn-sm" id="blockDeviceBtn">${device.blocked ? "Unblock" : "Block"}</button>
-          <button class="btn btn-danger btn-sm" id="deleteDeviceBtn">${t("device.remove")}</button>
+          <button class="btn btn-secondary btn-sm" id="blockDeviceBtn" data-perm="devices.control">${device.blocked ? "Unblock" : "Block"}</button>
+          <button class="btn btn-danger btn-sm" id="deleteDeviceBtn" data-perm="devices.delete">${t("device.remove")}</button>
         </div>
       </div>
 
@@ -251,8 +252,8 @@ async function loadDevice(deviceId, activeTab = null) {
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-shrink:0">
-            ${device.playlist_has_published ? `<button class="btn btn-secondary btn-sm" id="deviceDiscardDraftBtn" style="color:#fbbf24;border-color:#92400e">${t("device.draft.discard")}</button>` : ""}
-            <button class="btn btn-sm" id="devicePublishBtn" style="background:#f59e0b;color:#000;font-weight:600;border:none">${t("device.draft.publish")}</button>
+            ${device.playlist_has_published ? `<button class="btn btn-secondary btn-sm" id="deviceDiscardDraftBtn" data-perm="playlists.edit" style="color:#fbbf24;border-color:#92400e">${t("device.draft.discard")}</button>` : ""}
+            <button class="btn btn-sm" id="devicePublishBtn" data-perm="playlists.publish" style="background:#f59e0b;color:#000;font-weight:600;border:none">${t("device.draft.publish")}</button>
           </div>
         </div>
         `
@@ -269,7 +270,7 @@ async function loadDevice(deviceId, activeTab = null) {
               <option value="">${t("device.layout.fullscreen_default")}</option>
             </select>
           </div>
-          <button class="btn btn-secondary btn-sm" id="applyLayoutBtn">${t("device.layout.apply")}</button>
+          <button class="btn btn-secondary btn-sm" id="applyLayoutBtn" data-perm="devices.assign">${t("device.layout.apply")}</button>
         </div>
 
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
@@ -280,8 +281,8 @@ async function loadDevice(deviceId, activeTab = null) {
             </select>
           </div>
           <div style="display:flex;gap:6px">
-            <button class="btn btn-secondary btn-sm" id="copyPlaylistBtn">${t("device.playlist.copy_to_btn")}</button>
-            <button class="btn btn-primary btn-sm" id="addContentBtn">
+            <button class="btn btn-secondary btn-sm" id="copyPlaylistBtn" data-perm="devices.assign">${t("device.playlist.copy_to_btn")}</button>
+            <button class="btn btn-primary btn-sm" id="addContentBtn" data-perm="devices.assign">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
             </svg>
@@ -451,7 +452,7 @@ async function loadDevice(deviceId, activeTab = null) {
             <label>${t("device.form.notes_label")}</label>
             <textarea id="deviceNotes" class="input" rows="3" placeholder="${t("device.form.notes_placeholder")}" style="resize:vertical">${esc(device.notes || "")}</textarea>
           </div>
-          <button class="btn btn-secondary btn-sm" id="saveNotesBtn">${t("device.form.save_settings")}</button>
+          <button class="btn btn-secondary btn-sm" id="saveNotesBtn" data-perm="devices.edit">${t("device.form.save_settings")}</button>
         </div>
 
         <div style="margin-top:20px">
@@ -463,19 +464,19 @@ async function loadDevice(deviceId, activeTab = null) {
         </div>
 
         <div style="margin-top:20px;display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn btn-secondary btn-sm" id="rebootBtn">
+          <button class="btn btn-secondary btn-sm" id="rebootBtn" data-perm="devices.control">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
             </svg>
             ${t("device.ctl.reboot_device")}
           </button>
-          <button class="btn btn-secondary btn-sm" id="screenOffBtn">
+          <button class="btn btn-secondary btn-sm" id="screenOffBtn" data-perm="devices.control">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
             </svg>
             ${t("device.ctl.screen_off")}
           </button>
-          <button class="btn btn-secondary btn-sm" id="screenOnBtn">
+          <button class="btn btn-secondary btn-sm" id="screenOnBtn" data-perm="devices.control">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
             </svg>
@@ -499,25 +500,25 @@ async function loadDevice(deviceId, activeTab = null) {
           `
               : ""
           }
-          <button class="btn btn-secondary btn-sm" id="launchAppBtn">
+          <button class="btn btn-secondary btn-sm" id="launchAppBtn" data-perm="devices.control">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polygon points="5 3 19 12 5 21 5 3"/>
             </svg>
             ${t("device.ctl.launch_player")}
           </button>
-          <button class="btn btn-secondary btn-sm" id="forceUpdateBtn">
+          <button class="btn btn-secondary btn-sm" id="forceUpdateBtn" data-perm="devices.control">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
             </svg>
             ${t("device.ctl.force_update")}
           </button>
-          <button class="btn btn-secondary btn-sm" id="requestLocationBtn" title="${t("device.ctl.request_location_hint")}">
+          <button class="btn btn-secondary btn-sm" id="requestLocationBtn" data-perm="devices.control" title="${t("device.ctl.request_location_hint")}">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>
             </svg>
             ${t("device.ctl.request_location")}
           </button>
-          <button class="btn btn-danger btn-sm" id="shutdownBtn">
+          <button class="btn btn-danger btn-sm" id="shutdownBtn" data-perm="devices.control">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>
             </svg>
@@ -543,8 +544,8 @@ async function loadDevice(deviceId, activeTab = null) {
               <option value="center">center</option>
             </select>
             <input id="pipDuration" type="number" min="0" value="30" title="seconds (0 = until cleared)" style="width:90px;padding:6px 8px;background:#0b0f1a;border:1px solid var(--border);border-radius:6px;color:var(--text)">
-            <button class="btn btn-primary btn-sm" id="sendPipBtn">Send overlay</button>
-            <button class="btn btn-secondary btn-sm" id="clearPipBtn">Clear overlay</button>
+            <button class="btn btn-primary btn-sm" id="sendPipBtn" data-perm="devices.control">Send overlay</button>
+            <button class="btn btn-secondary btn-sm" id="clearPipBtn" data-perm="devices.control">Clear overlay</button>
           </div>
         </div>
       </div>
@@ -566,7 +567,7 @@ async function loadDevice(deviceId, activeTab = null) {
             </div>
           </div>
           <div class="remote-controls">
-            <button class="btn btn-primary" id="startRemoteBtn">${t("device.remote.start")}</button>
+            <button class="btn btn-primary" id="startRemoteBtn" data-perm="devices.control">${t("device.remote.start")}</button>
             <button class="btn btn-secondary" id="stopRemoteBtn" style="display:none">${t("device.remote.stop")}</button>
             <hr style="border-color:var(--border);margin:8px 0">
             <!-- Always available -->
@@ -595,7 +596,7 @@ async function loadDevice(deviceId, activeTab = null) {
                 <button class="btn btn-secondary btn-sm" style="flex:1" onclick="window._sendCmd('screen_on')">${t("device.remote.scrn_on")}</button>
               </div>
             </div>
-            <button class="btn btn-primary btn-sm" id="enableSystemCaptureBtn" onclick="window._enableSystemView()" title="${t("device.remote.system_view_tooltip")}" style="margin-top:8px">
+            <button class="btn btn-primary btn-sm" id="enableSystemCaptureBtn" data-perm="devices.control" onclick="window._enableSystemView()" title="${t("device.remote.system_view_tooltip")}" style="margin-top:8px">
               ${t("device.remote.enable_system_view")}
             </button>
             <span id="systemViewHint" style="font-size:10px;color:var(--text-muted);line-height:1.2;display:block;margin-top:4px">${t("device.remote.system_view_hint")}</span>
@@ -715,14 +716,14 @@ function renderPlaylist(assignments) {
         <select class="input zone-select" data-assignment-id="${a.id}" data-current-zone-id="${a.zone_id || ""}" style="width:100px;font-size:11px;padding:2px 4px;background:var(--bg-input);display:none">
           <option value="">${t("device.pl_item.no_zone")}</option>
         </select>
-        <button class="btn-icon mute-toggle" data-mute-assignment="${a.id}" data-muted="${a.muted ? "1" : "0"}" title="${a.muted ? t("device.pl_item.unmute") : t("device.pl_item.mute")}" style="color:${a.muted ? "var(--danger)" : "var(--text-muted)"}">
+        <button class="btn-icon mute-toggle" data-mute-assignment="${a.id}" data-perm="playlists.edit" data-muted="${a.muted ? "1" : "0"}" title="${a.muted ? t("device.pl_item.unmute") : t("device.pl_item.mute")}" style="color:${a.muted ? "var(--danger)" : "var(--text-muted)"}">
           ${
             a.muted
               ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>'
               : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>'
           }
         </button>
-        <button class="btn-icon" title="${t("device.pl_item.remove")}" data-remove-assignment="${a.id}">
+        <button class="btn-icon" title="${t("device.pl_item.remove")}" data-remove-assignment="${a.id}" data-perm="playlists.edit">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
           </svg>

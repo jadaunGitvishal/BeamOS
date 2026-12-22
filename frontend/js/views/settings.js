@@ -9,6 +9,8 @@ import {
 } from "../i18n.js";
 import { esc, isPlatformAdmin } from "../utils.js";
 import { resetBranding } from "../branding.js";
+import { canInWorkspace } from "../permissions.js"; // Ref 7
+import { roleOptionsHtml } from "../components/role-options.js";
 
 // Ref 30: blob URLs for the Device Provisioning QR images, revoked on view exit.
 let provObjectUrls = [];
@@ -29,7 +31,7 @@ export async function render(container) {
   // Drives the Device Provisioning section — generating registration codes is
   // workspace-admin+ only, enforced again server-side (canAdminWorkspace).
   const adminWorkspaces = (user.accessible_workspaces || []).filter(
-    (w) => w.can_admin,
+    (w) => canInWorkspace(w, "registration_codes.manage"),
   );
   // #14: the legacy 'admin' platform role was normalized away; platform-level
   // admin is now just isPlatformAdmin. (Elevated capability otherwise comes from
@@ -109,6 +111,7 @@ export async function render(container) {
       <h3>${t("settings.organization")}</h3>
       <p style="color:var(--text-muted);font-size:12px;margin-bottom:12px">${t("settings.organization_desc", { org: esc(user.current_organization?.name || "") })}</p>
       <a href="#/organizations/${esc(user.current_organization?.id || "")}/members?name=${encodeURIComponent(user.current_organization?.name || "")}" class="btn btn-secondary btn-sm" style="text-decoration:none">${t("settings.manage_org_members")}</a>
+      <a href="#/organizations/${esc(user.current_organization?.id || "")}/roles?name=${encodeURIComponent(user.current_organization?.name || "")}" class="btn btn-secondary btn-sm" style="text-decoration:none">${t("roles.manage")}</a>
     </div>
     `
         : ""
@@ -132,7 +135,7 @@ export async function render(container) {
             <option value="agency">${esc(t("apitoken.scope_agency"))}</option>
           </select>
         </div>
-        <button class="btn btn-primary btn-sm" id="createTokenBtn">${t("apitoken.create")}</button>
+        <button class="btn btn-primary btn-sm" id="createTokenBtn" data-perm="api_tokens.manage">${t("apitoken.create")}</button>
       </div>
       <div id="agencyPlaylistPicker" style="display:none;margin-bottom:16px;padding:12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg-secondary)">
         <label style="display:block;font-weight:500;margin-bottom:4px">${t("apitoken.agency_playlists_label")}</label>
@@ -1232,12 +1235,25 @@ export async function render(container) {
     const ORG_TARGET_ROLES = ["org_admin"];
     const WS_TARGET_ROLES = ["workspace_admin", "workspace_editor", "workspace_viewer"];
     const roleLabel = (r) => t(`members.role.${r}`);
+    // Custom roles can be mapped like a workspace role; without them the built-in ones stay.
+    let customRoles = [];
+    api.getOrgRoles(orgId).then((r) => {
+      customRoles = r.custom;
+      if (entraTarget.value) renderEntraRoleOptions();
+    }).catch(() => {});
 
     function renderEntraRoleOptions() {
-      const roles = entraTarget.value ? WS_TARGET_ROLES : ORG_TARGET_ROLES;
-      entraRole.innerHTML = roles
-        .map((r) => `<option value="${esc(r)}">${esc(roleLabel(r))}</option>`)
-        .join("");
+      if (entraTarget.value) {
+        const all = [
+          ...WS_TARGET_ROLES.map((value) => ({ value, builtin: true, assignable: true })),
+          ...customRoles.map((r) => ({ value: r.value, name: r.name, assignable: true })),
+        ];
+        entraRole.innerHTML = roleOptionsHtml(all, "workspace_viewer");
+      } else {
+        entraRole.innerHTML = ORG_TARGET_ROLES
+          .map((r) => `<option value="${esc(r)}">${esc(roleLabel(r))}</option>`)
+          .join("");
+      }
     }
 
     async function loadEntraMappings() {
@@ -1269,7 +1285,7 @@ export async function render(container) {
               <tr style="border-bottom:1px solid var(--border)">
                 <td style="padding:8px 12px;font-family:monospace">${esc(m.claim_value)}</td>
                 <td style="padding:8px 12px">${esc(m.workspace_id ? m.workspace_name || m.workspace_id : t("entraroles.target_org", { name: orgName }))}</td>
-                <td style="padding:8px 12px">${esc(roleLabel(m.role))}</td>
+                <td style="padding:8px 12px">${esc(m.custom_role_name || roleLabel(m.role))}</td>
                 <td style="padding:8px 12px">
                   <button class="btn btn-danger btn-sm entra-role-del-btn" data-id="${esc(String(m.id))}">${t("entraroles.remove")}</button>
                 </td>

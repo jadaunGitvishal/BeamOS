@@ -1,5 +1,6 @@
 const express = require("express");
 const router = express.Router();
+const { requirePermission } = require("../lib/permissions"); // Ref 7
 const { db } = require("../db/database");
 const { asyncHandler } = require("../lib/async-handler");
 const { getWorkspaceDeviceSubquery } = require("../lib/workspace-scope");
@@ -110,6 +111,7 @@ function fmtPct(v) {
 
 router.get(
   "/export",
+  requirePermission("data.export"),
   asyncHandler(async (req, res) => {
     const overview = await buildOverview(req);
 

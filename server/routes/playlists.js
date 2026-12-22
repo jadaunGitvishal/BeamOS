@@ -8,6 +8,8 @@ const { asyncHandler } = require('../lib/async-handler');
 // Phase 2.2k: workspace-aware access. requirePlaylistOwnership is replaced
 // by read/write helpers gated on the playlist's workspace_id.
 const { accessContext } = require('../lib/tenancy');
+const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { requirePermission } = require('../lib/permissions');
 const { toCsvRow } = require('../lib/csv');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
 
@@ -50,15 +52,15 @@ async function probeAndUpdateDuration(content) {
 }
 
 // Phase 2.2k: workspace-aware playlist access. Returns the playlist row (with
-// req.playlistCtx populated) or sends 403/404. requireWrite=false for reads.
-async function loadPlaylistAccess(req, res, requireWrite) {
+// req.playlistCtx populated) or sends 403/404. permission: what a write needs (Ref 7); null for reads.
+async function loadPlaylistAccess(req, res, permission) {
   const playlist = await db.prepare('SELECT * FROM playlists WHERE id = ?').get(req.params.id);
   if (!playlist) { res.status(404).json({ error: 'playlist not found' }); return null; }
   if (!playlist.workspace_id) { res.status(403).json({ error: 'Playlist not assigned to a workspace' }); return null; }
   const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(playlist.workspace_id);
   const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
   if (!ctx) { res.status(403).json({ error: 'Access denied' }); return null; }
-  if (requireWrite && !ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  if (permission && !can(ctx, permission)) {
     res.status(403).json({ error: 'Read-only access' }); return null;
   }
   req.playlist = playlist;
@@ -67,12 +69,12 @@ async function loadPlaylistAccess(req, res, requireWrite) {
 }
 
 const requirePlaylistRead = asyncHandler(async (req, res, next) => {
-  if (!await loadPlaylistAccess(req, res, false)) return;
+  if (!await loadPlaylistAccess(req, res, null)) return;
   next();
 });
 
-const requirePlaylistWrite = asyncHandler(async (req, res, next) => {
-  if (!await loadPlaylistAccess(req, res, true)) return;
+const requirePlaylistWrite = (permission) => asyncHandler(async (req, res, next) => {
+  if (!await loadPlaylistAccess(req, res, permission)) return;
   next();
 });
 
@@ -196,7 +198,7 @@ router.get('/', asyncHandler(async (req, res) => {
 // GET /export?format=csv|xlsx|pdf|json - mirrors GET /'s exact scoping
 // (p.workspace_id = ? - no shared/platform-template exception for playlists)
 // and source aggregation query, just adds format branching on top.
-router.get('/export', asyncHandler(async (req, res) => {
+router.get('/export', requirePermission('data.export'), asyncHandler(async (req, res) => {
   let playlists = [];
   if (req.workspaceId) {
     playlists = await db.prepare(`
@@ -265,7 +267,7 @@ router.post('/', asyncHandler(async (req, res) => {
   const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(req.workspaceId);
   const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
   if (!ctx) return res.status(403).json({ error: 'Access denied' });
-  if (!ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  if (!can(ctx, 'playlists.create')) {
     return res.status(403).json({ error: 'Read-only access' });
   }
   const { name, description } = req.body;
@@ -311,7 +313,7 @@ router.get('/:id/preview-payload', requirePlaylistRead, asyncHandler(async (req,
 }));
 
 // Update playlist
-router.put('/:id', requirePlaylistWrite, asyncHandler(async (req, res) => {
+router.put('/:id', requirePlaylistWrite('playlists.edit'), asyncHandler(async (req, res) => {
   const { name, description } = req.body;
   const updates = [];
   const values = [];
@@ -333,7 +335,7 @@ router.put('/:id', requirePlaylistWrite, asyncHandler(async (req, res) => {
 }));
 
 // Publish playlist — snapshot current items and push to devices
-router.post('/:id/publish', requirePlaylistWrite, asyncHandler(async (req, res) => {
+router.post('/:id/publish', requirePlaylistWrite('playlists.publish'), asyncHandler(async (req, res) => {
   // Snapshot shape (no pi.id) is intentional — published_snapshot is consumed
   // by devices and stored as JSON; row IDs there would be misleading.
   await publishPlaylist(req.params.id, req);
@@ -356,7 +358,7 @@ router.post('/:id/publish', requirePlaylistWrite, asyncHandler(async (req, res) 
 }));
 
 // Discard draft — revert playlist_items to match published_snapshot
-router.post('/:id/discard', requirePlaylistWrite, asyncHandler(async (req, res) => {
+router.post('/:id/discard', requirePlaylistWrite('playlists.edit'), asyncHandler(async (req, res) => {
   const playlist = req.playlist;
   if (!playlist.published_snapshot) {
     return res.status(400).json({ error: 'No published version to revert to' });
@@ -406,7 +408,7 @@ router.post('/:id/discard', requirePlaylistWrite, asyncHandler(async (req, res) 
 }));
 
 // Delete playlist
-router.delete('/:id', requirePlaylistWrite, asyncHandler(async (req, res) => {
+router.delete('/:id', requirePlaylistWrite('playlists.delete'), asyncHandler(async (req, res) => {
   await db.prepare('DELETE FROM playlists WHERE id = ?').run(req.params.id);
   res.json({ success: true });
 }));
@@ -458,7 +460,7 @@ router.get('/:id/items/:itemId/schedules', requirePlaylistRead, asyncHandler(asy
 }));
 
 // Replace an item's schedule blocks wholesale ([] = no schedule = always on).
-router.put('/:id/items/:itemId/schedules', requirePlaylistWrite, asyncHandler(async (req, res) => {
+router.put('/:id/items/:itemId/schedules', requirePlaylistWrite('playlists.edit'), asyncHandler(async (req, res) => {
   const item = await itemInPlaylist(req.params.itemId, req.params.id);
   if (!item) return res.status(404).json({ error: 'Item not found' });
   const blocks = req.body.blocks;
@@ -485,7 +487,7 @@ router.put('/:id/items/:itemId/schedules', requirePlaylistWrite, asyncHandler(as
 //   2. Widget gate: today checks ONLY existence - any user could attach any
 //      widget UUID to a playlist they could reach. Now: widget must be in
 //      playlist's workspace (or be a platform-template).
-router.post('/:id/items', requirePlaylistWrite, async (req, res) => {
+router.post('/:id/items', requirePlaylistWrite('playlists.edit'), async (req, res) => {
   try {
     const { content_id, widget_id, sort_order, zone_id } = req.body;
     let { duration_sec } = req.body;
@@ -565,7 +567,7 @@ router.post('/:id/items', requirePlaylistWrite, async (req, res) => {
 });
 
 // Update item
-router.put('/:id/items/:itemId', requirePlaylistWrite, asyncHandler(async (req, res) => {
+router.put('/:id/items/:itemId', requirePlaylistWrite('playlists.edit'), asyncHandler(async (req, res) => {
   const item = await db.prepare('SELECT * FROM playlist_items WHERE id = ? AND playlist_id = ?')
     .get(req.params.itemId, req.params.id);
   if (!item) return res.status(404).json({ error: 'item not found' });
@@ -644,7 +646,7 @@ router.put('/:id/items/:itemId', requirePlaylistWrite, asyncHandler(async (req, 
 }));
 
 // Delete item
-router.delete('/:id/items/:itemId', requirePlaylistWrite, asyncHandler(async (req, res) => {
+router.delete('/:id/items/:itemId', requirePlaylistWrite('playlists.edit'), asyncHandler(async (req, res) => {
   const item = await db.prepare('SELECT * FROM playlist_items WHERE id = ? AND playlist_id = ?')
     .get(req.params.itemId, req.params.id);
   if (!item) return res.status(404).json({ error: 'item not found' });
@@ -656,7 +658,7 @@ router.delete('/:id/items/:itemId', requirePlaylistWrite, asyncHandler(async (re
 
 // #105 duplicate: append a copy of an item (same content/widget + zone + duration)
 // plus its schedule rows (new ids). One transaction so a half-copied item can't exist.
-router.post('/:id/items/:itemId/duplicate', requirePlaylistWrite, asyncHandler(async (req, res) => {
+router.post('/:id/items/:itemId/duplicate', requirePlaylistWrite('playlists.edit'), asyncHandler(async (req, res) => {
   const item = await db.prepare('SELECT * FROM playlist_items WHERE id = ? AND playlist_id = ?')
     .get(req.params.itemId, req.params.id);
   if (!item) return res.status(404).json({ error: 'item not found' });
@@ -692,7 +694,7 @@ router.post('/:id/items/:itemId/duplicate', requirePlaylistWrite, asyncHandler(a
 }));
 
 // Reorder items
-router.post('/:id/items/reorder', requirePlaylistWrite, asyncHandler(async (req, res) => {
+router.post('/:id/items/reorder', requirePlaylistWrite('playlists.edit'), asyncHandler(async (req, res) => {
   const { order } = req.body;
   if (!Array.isArray(order)) return res.status(400).json({ error: 'order must be an array of item IDs' });
 
@@ -725,7 +727,7 @@ router.post('/:id/items/reorder', requirePlaylistWrite, asyncHandler(async (req,
 // leak. Today checks device.user_id only; a caller with reach into a foreign
 // workspace could assign their own playlist to a device in that workspace
 // (or vice versa). Now: device must be in the playlist's workspace.
-router.post('/:id/assign', requirePlaylistWrite, asyncHandler(async (req, res) => {
+router.post('/:id/assign', requirePlaylistWrite('devices.assign'), asyncHandler(async (req, res) => {
   const { device_id } = req.body;
   if (!device_id) return res.status(400).json({ error: 'device_id required' });
 

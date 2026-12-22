@@ -1,5 +1,9 @@
 const express = require("express");
 const router = express.Router();
+const { requireReports } = require('../lib/permissions');
+// Ref 7: every built-in role passes; a custom role needs reports.view (and data.export
+// to download a file).
+router.use(requireReports);
 const { db } = require('../db/database');
 const { asyncHandler } = require('../lib/async-handler');
 const {

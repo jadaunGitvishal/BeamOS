@@ -18,6 +18,12 @@ const { listLayoutGeometry } = require('../lib/agency-layouts');
 const { publishPlaylist } = require('./playlists'); // #73: shared publish path for auto-publish
 const { isConfigured } = require('../services/email'); // #73: gate digest enqueue on SMTP being set
 const { asyncHandler } = require('../lib/async-handler');
+const { can } = require('../lib/workspace-permissions');
+
+// Ref 7: a token acts as its owner, so it stops writing when the owner's role no longer
+// allows it (req.permissions is the owner's, resolved on this request).
+const ownerMay = (permission) => (req, res, next) =>
+  (can(req, permission) ? next() : res.status(403).json({ error: 'This key\'s owner no longer has permission to do this' }));
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -55,7 +61,7 @@ router.param('playlistId', asyncHandler(async (req, res, next, playlistId) => {
 
 // Upload to the bound workspace via the SHARED ingest -> first-class content (identical
 // thumbnail/dimensions/duration to a dashboard upload).
-router.post('/content', checkStorageLimit, upload.single('file'), async (req, res) => {
+router.post('/content', ownerMay('content.create'), checkStorageLimit, upload.single('file'), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
     const content = await ingestUploadedFile({ file: req.file, userId: req.user.id, workspaceId: req.workspaceId });
@@ -69,7 +75,7 @@ router.post('/content', checkStorageLimit, upload.single('file'), async (req, re
 // Add a date-bounded item to a DESIGNATED playlist (#74/#75 schedule block). The playlist
 // is already gate-verified. Lands as DRAFT (markDraft) so the admin's re-publish is the
 // approval gate for external-party content - same draft-on-change behavior as the dashboard.
-router.post('/playlists/:playlistId/items', asyncHandler(async (req, res) => {
+router.post('/playlists/:playlistId/items', ownerMay('playlists.edit'), asyncHandler(async (req, res) => {
   const { content_id } = req.body;
   if (!content_id) return res.status(400).json({ error: 'content_id required' });
 
@@ -113,7 +119,8 @@ router.post('/playlists/:playlistId/items', asyncHandler(async (req, res) => {
   // req.apiToken - NEVER req.body, so the agency can't opt itself out of approval). Default
   // 0 -> draft for admin re-publish. 1 -> the SHARED publishPlaylist path (snapshot + push).
   let published = false;
-  if (req.apiToken.auto_publish) {
+  // Ref 7: an owner who may no longer publish gets the draft path.
+  if (req.apiToken.auto_publish && can(req, 'playlists.publish')) {
     await publishPlaylist(req.params.playlistId, req);
     published = true;
   } else {

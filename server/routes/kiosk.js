@@ -5,6 +5,8 @@ const { db } = require('../db/database');
 const { PLATFORM_ROLES, ELEVATED_ROLES } = require('../middleware/auth');
 // Phase 2.2e: workspace-aware access. Same pattern as content/widgets/folders.
 const { accessContext } = require('../lib/tenancy');
+const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { requirePermission } = require('../lib/permissions');
 const { asyncHandler } = require('../lib/async-handler');
 const { toCsvRow } = require('../lib/csv');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
@@ -54,7 +56,7 @@ router.get('/', asyncHandler(async (req, res) => {
 // plus platform-template rows shared with every workspace, same pattern as
 // Widgets/Content Library) and its "no workspace context" behavior (empty/
 // headers-only export rather than an error).
-router.get('/export', asyncHandler(async (req, res) => {
+router.get('/export', requirePermission('data.export'), asyncHandler(async (req, res) => {
   let pages = [];
   if (req.workspaceId) {
     pages = await db.prepare(
@@ -115,7 +117,7 @@ async function checkKioskRead(req, res) {
   return page;
 }
 
-async function checkKioskWrite(req, res) {
+async function checkKioskWrite(req, res, permission = 'kiosk.edit') {
   const page = await db.prepare('SELECT * FROM kiosk_pages WHERE id = ?').get(req.params.id);
   if (!page) { res.status(404).json({ error: 'Page not found' }); return null; }
   if (!page.workspace_id) {
@@ -127,7 +129,7 @@ async function checkKioskWrite(req, res) {
   const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(page.workspace_id);
   const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
   if (!ctx) { res.status(403).json({ error: 'Access denied' }); return null; }
-  if (!ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  if (!can(ctx, permission)) {
     res.status(403).json({ error: 'Read-only access' }); return null;
   }
   return page;
@@ -260,7 +262,7 @@ router.post('/', asyncHandler(async (req, res) => {
   // (PUT/DELETE) already has - a workspace_viewer (and an org-wide
   // field_technician, which now resolves to a viewer-equivalent context) could
   // create kiosk pages. Match the sibling routes.
-  if (!req.actingAs && req.workspaceRole === 'workspace_viewer') {
+  if (!can(req, 'kiosk.edit')) {
     return res.status(403).json({ error: 'Read-only access' });
   }
   const { name, config: pageConfig } = req.body;
@@ -288,7 +290,7 @@ router.put('/:id', asyncHandler(async (req, res) => {
 
 // Delete kiosk page
 router.delete('/:id', asyncHandler(async (req, res) => {
-  const page = await checkKioskWrite(req, res);
+  const page = await checkKioskWrite(req, res, 'kiosk.delete');
   if (!page) return;
   await db.prepare('DELETE FROM kiosk_pages WHERE id = ?').run(req.params.id);
   res.json({ success: true });

@@ -1,5 +1,7 @@
+import { can } from "../lib/permissions"; // Ref 7
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../hooks/useApi";
+import { useSession } from "../hooks/useSession";
 import { usePeriod } from "../hooks/usePeriod";
 import { apiFetch } from "../lib/api";
 import { n0, cCol, formatDuration, periodWindow, periodLabel } from "../lib/format";
@@ -31,6 +33,7 @@ async function downloadContent(format, startISO) {
 }
 
 export default function ContentView() {
+  const { me } = useSession();
   const { period } = usePeriod();
 
   const [exportOpen, setExportOpen] = useState(false);
@@ -92,7 +95,7 @@ export default function ContentView() {
       <p className="sub">Delivery measured against plays logged for each piece of content in this period.</p>
 
       <div className="ctl mb10" style={{ justifyContent: "flex-end" }}>
-        <div className="export-menu-wrap" ref={exportRef}>
+        <div className="export-menu-wrap" ref={exportRef} style={can(me, "data.export") ? undefined : { display: "none" }}>
           <button
             className="btn"
             onClick={() => setExportOpen((v) => !v)}

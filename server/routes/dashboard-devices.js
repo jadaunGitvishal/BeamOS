@@ -1,5 +1,6 @@
 const express = require("express");
 const router = express.Router();
+const { requirePermission } = require("../lib/permissions"); // Ref 7
 const { db } = require("../db/database");
 const { asyncHandler } = require("../lib/async-handler");
 const { stripDeviceSecrets } = require("../lib/device-sanitize");
@@ -137,6 +138,7 @@ function formatMergedPair(free, total) {
 
 router.get(
   "/export",
+  requirePermission("data.export"),
   asyncHandler(async (req, res) => {
     const scope = getWorkspaceDeviceFilter(req);
     const sql = `

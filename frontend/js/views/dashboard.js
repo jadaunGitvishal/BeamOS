@@ -276,8 +276,8 @@ function renderGroupSection(group, devices, playlists) {
           `
               : ""
           }
-          <button class="btn" data-group-manage="${group.id}" style="padding:4px 10px;font-size:12px" title="${t("dashboard.manage_tooltip")}">${t("dashboard.manage")}</button>
-          <button class="btn" data-group-delete="${group.id}" style="padding:4px 8px;font-size:12px;color:var(--danger)" title="${t("dashboard.delete_group_tooltip")}">&#x2715;</button>
+          <button class="btn" data-group-manage="${group.id}" data-perm="groups.edit" style="padding:4px 10px;font-size:12px" title="${t("dashboard.manage_tooltip")}">${t("dashboard.manage")}</button>
+          <button class="btn" data-group-delete="${group.id}" data-perm="groups.delete" style="padding:4px 8px;font-size:12px;color:var(--danger)" title="${t("dashboard.delete_group_tooltip")}">&#x2715;</button>
         </div>
       </div>
       <div class="device-grid">
@@ -295,8 +295,8 @@ export function render(container) {
         <div class="subtitle">${t("dashboard.subtitle")}</div>
       </div>
       <div style="display:flex;gap:8px">
-        <button class="btn" id="createGroupBtn">${t("dashboard.create_group")}</button>
-        <button class="btn btn-primary" id="addDeviceBtn">
+        <button class="btn" id="createGroupBtn" data-perm="groups.edit">${t("dashboard.create_group")}</button>
+        <button class="btn btn-primary" id="addDeviceBtn" data-perm="devices.pair">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
           </svg>
@@ -306,7 +306,7 @@ export function render(container) {
     </div>
     <div id="selectionBar" style="display:none;align-items:center;gap:10px;padding:8px 12px;margin-bottom:12px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px">
       <span id="selectionCount" style="font-weight:500;font-size:13px"></span>
-      <button class="btn btn-primary btn-sm" id="createWallBtn">
+      <button class="btn btn-primary btn-sm" id="createWallBtn" data-perm="walls.edit">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-2px;margin-right:4px">
           <rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="12" y1="3" x2="12" y2="21"/>
         </svg>

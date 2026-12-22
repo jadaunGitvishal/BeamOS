@@ -6,6 +6,7 @@ import { useToast } from "../hooks/useToast";
 import { apiFetch, UnauthenticatedError } from "../lib/api";
 import { SIM_STATUSES, SIM_STATUS } from "../lib/sim-inventory";
 import CategoryBarChart from "../components/CategoryBarChart";
+import { can } from "../lib/permissions";
 
 // Ref 65 — SIM inventory: a manual stock ledger for physical SIM cards
 // (in_stock -> assigned -> active -> retired), no carrier API integration.
@@ -40,11 +41,7 @@ export default function SimInventoryView() {
   const { toast } = useToast();
   const wsId = me?.current_workspace_id || null;
   const wsName = me?.current_workspace?.name || "";
-  const canWrite =
-    !!me?.is_platform_admin ||
-    me?.current_org_role === "org_owner" ||
-    me?.current_org_role === "org_admin" ||
-    me?.current_workspace_role === "workspace_admin";
+  const canWrite = can(me, "sim_inventory.manage"); // Ref 7
 
   const [statusFilter, setStatusFilter] = useState("");
   const [carrierFilter, setCarrierFilter] = useState("");

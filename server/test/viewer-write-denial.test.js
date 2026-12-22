@@ -267,6 +267,7 @@ async function buildFixtures() {
   F.sim = (await ok('POST', '/api/sim-inventory', { token: T, body: { iccid: `8991${crypto.randomInt(1e9, 1e10)}` } })).id;
   F.code = (await ok('POST', '/api/provisioning/registration-codes', { token: T, body: { workspace_id: W } })).id;
   F.invite = (await ok('POST', `/api/workspaces/${W}/invites`, { token: T, body: { email: `vwd-invitee-${TAG}@vwd.local`, role: 'workspace_viewer' } })).id;
+  F.customRole = (await ok('POST', `/api/organizations/${O}/roles`, { token: T, body: { name: `vwd-${TAG}`, permissions: [] } })).id;
   for (const [k, v] of Object.entries(F)) assert.ok(v, `fixture ${k} has an id`);
 }
 
@@ -290,7 +291,7 @@ function fillPath(route) {
   const named = {
     deviceId: F.device, targetDeviceId: F.device2, zoneId: F.zone, itemId: F.item, inviteId: F.invite,
     userId: editor.id, ticketId: F.ticket, campaignId: F.campaign, visitId: F.visit, orgId: O,
-    workspaceId: W, playlistId: F.playlist,
+    workspaceId: W, playlistId: F.playlist, roleId: F.customRole,
   };
   return p.replace(/:(\w+)/g, (_, name) => {
     const v = name === 'id' ? idVal : named[name];

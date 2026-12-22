@@ -31,7 +31,7 @@ async function renderList(container) {
     <div class="page-header">
       <div><h1>${t('wall.title')} <span class="help-tip" data-tip="${t('wall.help_tip')}">?</span></h1><div class="subtitle">${t('wall.subtitle')}</div></div>
       <div style="display:flex;gap:8px;align-items:center">
-        <div class="export-menu-wrap" id="exportMenuWrap">
+        <div class="export-menu-wrap" id="exportMenuWrap" data-perm="data.export">
           <button type="button" class="btn btn-secondary" id="exportBtn" aria-haspopup="true" aria-expanded="false">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
@@ -44,7 +44,7 @@ async function renderList(container) {
             <button type="button" class="export-menu-item" data-format="pdf" role="menuitem">PDF</button>
           </div>
         </div>
-        <button class="btn btn-primary" id="newWallBtn">
+        <button class="btn btn-primary" id="newWallBtn" data-perm="walls.edit">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           ${t('wall.new_wall')}
         </button>
@@ -242,14 +242,14 @@ async function renderWallEditor(container, wallId) {
     <div class="page-header" style="margin-bottom:12px">
       <h1 style="display:flex;align-items:center;gap:10px">
         <span id="wallTitleText">${esc(wall.name)}</span>
-        <button class="btn btn-sm" id="renameWallBtn" title="Rename wall" style="padding:2px 8px;font-size:12px">✎</button>
+        <button class="btn btn-sm" id="renameWallBtn" data-perm="walls.edit" title="Rename wall" style="padding:2px 8px;font-size:12px">✎</button>
       </h1>
       <div style="display:flex;gap:8px">
         <button class="btn btn-sm" id="centerViewBtn" title="Re-center and fit content to the viewport">Center</button>
         <button class="btn btn-sm" id="autoArrangeBtn" title="Lay out screens in a grid using the columns/rows/bezel below">Auto-arrange</button>
         <button class="btn btn-sm" id="fitPlayerBtn" title="Snap the player rect to the bounding box of all screens">Fit player to screens</button>
-        <button class="btn btn-sm" id="saveLayoutBtn" disabled>Save layout</button>
-        <button class="btn btn-danger btn-sm" id="deleteWallBtn">${t('wall.delete_wall')}</button>
+        <button class="btn btn-sm" id="saveLayoutBtn" data-perm="walls.edit" disabled>Save layout</button>
+        <button class="btn btn-danger btn-sm" id="deleteWallBtn" data-perm="walls.delete">${t('wall.delete_wall')}</button>
       </div>
     </div>
 
@@ -272,7 +272,7 @@ async function renderWallEditor(container, wallId) {
             <option value="">${t('wall.no_playlist') || 'No playlist'}</option>
             ${(playlists || []).map(p => `<option value="${esc(p.id)}" ${p.id === wall.playlist_id ? 'selected' : ''}>${esc(p.name)}${p.status === 'draft' ? ' (draft)' : ''}</option>`).join('')}
           </select>
-          <button class="btn btn-primary btn-sm" id="setPlaylistBtn" style="margin-left:8px">${t('wall.set_playlist') || 'Set Playlist'}</button>
+          <button class="btn btn-primary btn-sm" id="setPlaylistBtn" data-perm="walls.edit" style="margin-left:8px">${t('wall.set_playlist') || 'Set Playlist'}</button>
         </div>
       </div>
 

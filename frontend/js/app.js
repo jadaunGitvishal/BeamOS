@@ -21,6 +21,8 @@ import * as designer from "./views/designer.js";
 import * as playlists from "./views/playlists.js";
 import * as workspaceMembers from "./views/workspace-members.js";
 import * as orgMembers from "./views/org-members.js";
+import * as orgRoles from "./views/org-roles.js";
+import { applyPermissions } from "./permissions.js"; // Ref 7
 import * as forcePasswordChange from "./views/force-password-change.js";
 import * as noWorkspace from "./views/no-workspace.js";
 import { applyBranding } from "./branding.js";
@@ -260,6 +262,7 @@ async function refreshCurrentUser() {
     if (!res.ok) return;
     const fresh = await res.json();
     localStorage.setItem("user", JSON.stringify(fresh));
+    applyPermissions(fresh);
     // Re-render the workspace switcher on every /me refresh - cheap, and keeps
     // the dropdown in sync if a workspace was added/removed in another tab.
     renderWorkspaceSwitcher(fresh);
@@ -504,6 +507,9 @@ function route() {
     const wsId = hash.split("#/workspace/")[1].split("/")[0];
     currentView = workspaceMembers;
     workspaceMembers.render(app, wsId);
+  } else if (/^#\/organizations\/[^/]+\/roles(\?|$)/.test(hash)) {
+    currentView = orgRoles;
+    orgRoles.render(app, decodeURIComponent(hash.split("/")[2]));
   } else if (hash.startsWith("#/organizations/") && hash.includes("/members")) {
     const orgId = hash.split("#/organizations/")[1].split("/")[0];
     currentView = orgMembers;

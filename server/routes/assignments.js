@@ -8,6 +8,7 @@ const { asyncHandler } = require('../lib/async-handler');
 // already carry workspace_id from Phase 1; this route can use them even
 // though playlists.js itself isn't yet workspace-filtered.
 const { accessContext } = require('../lib/tenancy');
+const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
 const { zoneInLayout } = require('../lib/zone-validate');
 
 // Mark playlist as draft (called after any item mutation)
@@ -31,16 +32,20 @@ async function validZoneForLayout(zoneId, deviceLayoutId, ctx) {
   return null;
 }
 
+// Ref 7: a device's assignments ARE its playlist's items, and adding the first one also
+// creates and assigns that playlist.
+const DEVICE_WRITE = ['devices.assign', 'playlists.edit'];
+
 // Phase 2.2j: workspace-aware device access check. Returns access context
-// (with workspaceRole/actingAs) or null. Caller decides if read or write.
-async function checkDeviceAccess(req, res, paramName = 'deviceId', requireWrite = true) {
+// or null. `permissions`: what a write needs, all of them (Ref 7); none = a read.
+async function checkDeviceAccess(req, res, paramName = 'deviceId', permissions = []) {
   const device = await db.prepare('SELECT workspace_id FROM devices WHERE id = ?').get(req.params[paramName]);
   if (!device) { res.status(404).json({ error: 'Device not found' }); return null; }
   if (!device.workspace_id) { res.status(403).json({ error: 'Device not assigned to a workspace' }); return null; }
   const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(device.workspace_id);
   const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
   if (!ctx) { res.status(403).json({ error: 'Access denied' }); return null; }
-  if (requireWrite && !ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  if (!permissions.every((p) => can(ctx, p))) {
     res.status(403).json({ error: 'Read-only access' }); return null;
   }
   return { device, ctx };
@@ -75,7 +80,7 @@ const ITEM_SELECT = `
 
 // Get assignments (playlist items) for a device
 router.get('/device/:deviceId', asyncHandler(async (req, res) => {
-  if (!await checkDeviceAccess(req, res, 'deviceId', false)) return;
+  if (!await checkDeviceAccess(req, res, 'deviceId')) return;
   const device = await db.prepare('SELECT playlist_id FROM devices WHERE id = ?').get(req.params.deviceId);
   if (!device?.playlist_id) return res.json([]);
 
@@ -94,7 +99,7 @@ router.get('/device/:deviceId', asyncHandler(async (req, res) => {
 //      widget UUID to their own device's playlist. Now: widget must be in
 //      device's workspace (or be a platform-template).
 router.post('/device/:deviceId', asyncHandler(async (req, res) => {
-  const access = await checkDeviceAccess(req, res, 'deviceId', true);
+  const access = await checkDeviceAccess(req, res, 'deviceId', DEVICE_WRITE);
   if (!access) return;
   const { content_id, widget_id, zone_id, duration_sec = 10, sort_order } = req.body;
 
@@ -155,9 +160,10 @@ async function checkItemWrite(req, res) {
   const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(item.pl_workspace_id);
   const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
   if (!ctx) { res.status(403).json({ error: 'Access denied' }); return null; }
-  if (!ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  if (!can(ctx, 'playlists.edit')) {
     res.status(403).json({ error: 'Read-only access' }); return null;
   }
+  req.itemCtx = ctx;
   return item;
 }
 
@@ -249,7 +255,9 @@ router.put('/:id', asyncHandler(async (req, res) => {
     values.push(req.params.id);
     await db.prepare(`UPDATE playlist_items SET ${updates.join(', ')} WHERE id = ?`).run(...values);
     await markDraft(item.playlist_id);
-    if (mutedChanged) await emitMuteChanged(req, item, muted ? 1 : 0);
+    // Ref 7: muting reaches screens at once, i.e. it publishes. Without that right it stays
+    // in the draft like any other edit.
+    if (mutedChanged && can(req.itemCtx, 'playlists.publish')) await emitMuteChanged(req, item, muted ? 1 : 0);
   }
 
   const updated = await db.prepare(`${ITEM_SELECT} WHERE pi.id = ?`).get(req.params.id);
@@ -269,7 +277,7 @@ router.delete('/:id', asyncHandler(async (req, res) => {
 
 // Reorder items for a device's playlist
 router.post('/device/:deviceId/reorder', asyncHandler(async (req, res) => {
-  if (!await checkDeviceAccess(req, res, 'deviceId', true)) return;
+  if (!await checkDeviceAccess(req, res, 'deviceId', ['playlists.edit'])) return;
   const { order } = req.body;
   if (!Array.isArray(order)) return res.status(400).json({ error: 'order must be an array of item IDs' });
 
@@ -298,9 +306,9 @@ router.post('/device/:deviceId/reorder', asyncHandler(async (req, res) => {
 // workspace (or vice versa). Now: both devices must be in the same workspace,
 // and the caller must have write access there.
 router.post('/device/:deviceId/copy-to/:targetDeviceId', asyncHandler(async (req, res) => {
-  const sourceAccess = await checkDeviceAccess(req, res, 'deviceId', true);
+  const sourceAccess = await checkDeviceAccess(req, res, 'deviceId', DEVICE_WRITE);
   if (!sourceAccess) return;
-  const targetAccess = await checkDeviceAccess(req, res, 'targetDeviceId', true);
+  const targetAccess = await checkDeviceAccess(req, res, 'targetDeviceId', DEVICE_WRITE);
   if (!targetAccess) return;
   if (sourceAccess.device.workspace_id !== targetAccess.device.workspace_id) {
     return res.status(403).json({ error: 'Source and target devices must be in the same workspace' });

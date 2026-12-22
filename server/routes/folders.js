@@ -5,6 +5,7 @@ const { db } = require('../db/database');
 const { PLATFORM_ROLES } = require('../middleware/auth');
 // Phase 2.2c: workspace-aware access. Mirrors devices.js / content.js.
 const { accessContext } = require('../lib/tenancy');
+const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
 const { asyncHandler } = require('../lib/async-handler');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -36,7 +37,7 @@ async function accessibleFolder(req, folderId, requireWrite = false) {
   const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(row.workspace_id);
   const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
   if (!ctx) return null;
-  if (requireWrite && !ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') return null;
+  if (requireWrite && !can(ctx, requireWrite)) return null;
   return { row, ctx };
 }
 
@@ -56,7 +57,7 @@ router.post('/', asyncHandler(async (req, res) => {
   const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(req.workspaceId);
   const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
   if (!ctx) return res.status(403).json({ error: 'Access denied' });
-  if (!ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  if (!can(ctx, 'content.create')) {
     return res.status(403).json({ error: 'Read-only access' });
   }
   const name = (req.body.name || '').trim();
@@ -75,7 +76,7 @@ router.post('/', asyncHandler(async (req, res) => {
 
   const parentId = req.body.parent_id || null;
   if (parentId) {
-    const parent = await accessibleFolder(req, parentId, true);
+    const parent = await accessibleFolder(req, parentId, 'content.create');
     if (!parent || parent.row.id === null) return res.status(400).json({ error: 'Invalid parent_id' });
     // Parent must be in the same workspace as the new folder.
     if (parent.row.workspace_id !== req.workspaceId) {
@@ -93,7 +94,7 @@ router.post('/', asyncHandler(async (req, res) => {
 
 // Rename / move a folder.
 router.put('/:id', asyncHandler(async (req, res) => {
-  const access = await accessibleFolder(req, req.params.id, true);
+  const access = await accessibleFolder(req, req.params.id, 'content.edit');
   if (!access || access.row.id === null) return res.status(404).json({ error: 'Folder not found' });
   const folder = access.row;
 
@@ -112,7 +113,7 @@ router.put('/:id', asyncHandler(async (req, res) => {
     const newParent = req.body.parent_id || null;
     if (newParent === folder.id) return res.status(400).json({ error: 'Folder cannot be its own parent' });
     if (newParent) {
-      const parent = await accessibleFolder(req, newParent, true);
+      const parent = await accessibleFolder(req, newParent, 'content.edit');
       if (!parent || parent.row.id === null) return res.status(400).json({ error: 'Invalid parent_id' });
       // New parent must be in the same workspace as this folder.
       if (parent.row.workspace_id !== folder.workspace_id) {
@@ -143,7 +144,7 @@ router.put('/:id', asyncHandler(async (req, res) => {
 // Delete a folder. Content inside it falls back to root via ON DELETE SET NULL.
 // Subfolders cascade-delete; if the user wants to keep them they should move them first.
 router.delete('/:id', asyncHandler(async (req, res) => {
-  const access = await accessibleFolder(req, req.params.id, true);
+  const access = await accessibleFolder(req, req.params.id, 'content.delete');
   if (!access || access.row.id === null) return res.status(404).json({ error: 'Folder not found' });
 
   await db.prepare('DELETE FROM content_folders WHERE id = ?').run(access.row.id);

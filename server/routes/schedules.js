@@ -9,6 +9,8 @@ const { asyncHandler } = require('../lib/async-handler');
 // the target. This closes a long-standing leak where POST accepted those
 // payload refs with no ownership check at all (only the target was checked).
 const { accessContext } = require('../lib/tenancy');
+const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { requirePermission } = require('../lib/permissions');
 const { toCsvRow } = require('../lib/csv');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
 
@@ -46,14 +48,14 @@ function getDeviceSchedulesQuery() {
 }
 
 // Load a schedule + access context, sending 403/404 on failure.
-async function loadScheduleAccess(req, res, requireWrite) {
+async function loadScheduleAccess(req, res, permission) {
   const schedule = await db.prepare('SELECT * FROM schedules WHERE id = ?').get(req.params.id);
   if (!schedule) { res.status(404).json({ error: 'Schedule not found' }); return null; }
   if (!schedule.workspace_id) { res.status(403).json({ error: 'Schedule not assigned to a workspace' }); return null; }
   const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(schedule.workspace_id);
   const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
   if (!ctx) { res.status(403).json({ error: 'Access denied' }); return null; }
-  if (requireWrite && !ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  if (permission && !can(ctx, permission)) {
     res.status(403).json({ error: 'Read-only access' }); return null;
   }
   req.schedule = schedule;
@@ -61,8 +63,8 @@ async function loadScheduleAccess(req, res, requireWrite) {
   return schedule;
 }
 
-const requireScheduleWrite = asyncHandler(async (req, res, next) => {
-  if (!await loadScheduleAccess(req, res, true)) return;
+const requireSchedule = (permission) => asyncHandler(async (req, res, next) => {
+  if (!await loadScheduleAccess(req, res, permission)) return;
   next();
 });
 
@@ -127,7 +129,7 @@ router.get('/', asyncHandler(async (req, res) => {
 // single "Content" column would silently hide that. Separate Content Name /
 // Widget Name / Playlist Name columns (blank when unset) represent this
 // safely instead of guessing at exclusivity that isn't actually enforced.
-router.get('/export', asyncHandler(async (req, res) => {
+router.get('/export', requirePermission('data.export'), asyncHandler(async (req, res) => {
   let schedules = [];
   if (req.workspaceId) {
     const { device_id, group_id, start, end } = req.query;
@@ -272,7 +274,7 @@ router.post('/', asyncHandler(async (req, res) => {
   }
   const ctx = await workspaceAccess(req, targetWorkspaceId);
   if (!ctx) return res.status(403).json({ error: 'Access denied' });
-  if (!ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  if (!can(ctx, 'schedules.edit')) {
     return res.status(403).json({ error: 'Read-only access' });
   }
 
@@ -306,7 +308,7 @@ router.post('/', asyncHandler(async (req, res) => {
 // Update schedule. Phase 2.2m: every polymorphic target that is changing must
 // live in the schedule's workspace. Closes the pre-existing leak where
 // verifyOwnership keyed only on user_id (workspace-blind).
-router.put('/:id', requireScheduleWrite, asyncHandler(async (req, res) => {
+router.put('/:id', requireSchedule('schedules.edit'), asyncHandler(async (req, res) => {
   const schedule = req.schedule;
 
   const newDeviceId = req.body.device_id !== undefined ? req.body.device_id : schedule.device_id;
@@ -361,7 +363,7 @@ router.put('/:id', requireScheduleWrite, asyncHandler(async (req, res) => {
 }));
 
 // Delete schedule
-router.delete('/:id', requireScheduleWrite, asyncHandler(async (req, res) => {
+router.delete('/:id', requireSchedule('schedules.delete'), asyncHandler(async (req, res) => {
   await db.prepare('DELETE FROM schedules WHERE id = ?').run(req.params.id);
   res.json({ success: true });
 }));

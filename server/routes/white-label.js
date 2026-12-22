@@ -2,9 +2,9 @@ const express = require("express");
 const router = express.Router();
 const { v4: uuidv4 } = require("uuid");
 const { db } = require("../db/database");
-// Phase 2.2f: workspace-scoped branding. POST gated by requireWorkspaceAdmin
+// Phase 2.2f: workspace-scoped branding. POST gated by requireWorkspaceAdminOr
 // per the design doc (branding is a workspace_admin power, not editor).
-const { requireWorkspaceAdmin } = require("../lib/permissions");
+const { requireWorkspaceAdminOr } = require("../lib/permissions");
 const { resolveBranding, publicBranding } = require("../lib/branding");
 const { asyncHandler } = require("../lib/async-handler");
 
@@ -25,7 +25,7 @@ router.get("/domain/:domain", asyncHandler(async (req, res) => {
 
 // Create or update the current workspace's white-label config. Restricted to
 // workspace_admin / org_owner / org_admin / platform_admin.
-router.post("/", requireWorkspaceAdmin, asyncHandler(async (req, res) => {
+router.post("/", requireWorkspaceAdminOr("workspace.settings"), asyncHandler(async (req, res) => {
   if (!req.workspaceId)
     return res
       .status(403)

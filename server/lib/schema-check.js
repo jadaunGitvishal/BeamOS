@@ -28,6 +28,7 @@ const REQUIRED_TABLES = [
   'ticket_escalations', // Ref 58: ticket response-time SLA breach escalation dedup
   'scim_tokens', // Ref 8: SCIM provisioning bearer secrets (hashed)
   'entra_role_mappings', // Ref 7: Entra app role -> org/workspace role (repairable, below)
+  'custom_roles', 'custom_role_permissions', // Ref 7: custom workspace roles (repairable, below)
   'region_viewer_scopes', // Refs 49/67: regional_viewer scopes (repairable, below)
   'app_locks', // named row locks, e.g. 'platform_admins' (repairable + re-seeded, below)
 ];
@@ -48,6 +49,25 @@ const REPAIRABLE_TABLES = [
     FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE,
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
     FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`],
+  // Ref 7: custom roles. Before the custom_role_id column repairs, whose FKs need them.
+  ['custom_roles', `CREATE TABLE IF NOT EXISTS custom_roles (
+    id              VARCHAR(64) PRIMARY KEY,
+    organization_id VARCHAR(64) NOT NULL,
+    name            VARCHAR(80) NOT NULL,
+    description     VARCHAR(500) NULL,
+    created_by      VARCHAR(64) NULL,
+    created_at      BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+    updated_at      BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+    UNIQUE KEY uniq_custom_roles_org_name (organization_id, name),
+    FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE,
+    FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`],
+  ['custom_role_permissions', `CREATE TABLE IF NOT EXISTS custom_role_permissions (
+    role_id    VARCHAR(64) NOT NULL,
+    permission VARCHAR(64) NOT NULL,
+    PRIMARY KEY (role_id, permission),
+    FOREIGN KEY (role_id) REFERENCES custom_roles(id) ON DELETE CASCADE
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`],
   // Refs 49/67. Needs regions(organization_id, id) unique - repairRegionTree() runs first.
   ['region_viewer_scopes', `CREATE TABLE IF NOT EXISTS region_viewer_scopes (
@@ -105,6 +125,11 @@ const REQUIRED_COLUMNS = [
   // managed by lib/entra-role-sync.js. The manual member routes write NULL.
   ['organization_members', 'source', "ALTER TABLE organization_members ADD COLUMN source VARCHAR(16) NULL"],
   ['workspace_members', 'source', "ALTER TABLE workspace_members ADD COLUMN source VARCHAR(16) NULL"],
+  // Ref 7: custom roles. NULL = the built-in role in `role`, i.e. every existing row is
+  // unchanged. accessContext SELECTs the workspace_members one on every request.
+  ['workspace_members', 'custom_role_id', "ALTER TABLE workspace_members ADD COLUMN custom_role_id VARCHAR(64) NULL, ADD CONSTRAINT fk_workspace_members_custom_role FOREIGN KEY (custom_role_id) REFERENCES custom_roles(id) ON DELETE SET NULL"],
+  ['workspace_invites', 'custom_role_id', "ALTER TABLE workspace_invites ADD COLUMN custom_role_id VARCHAR(64) NULL, ADD CONSTRAINT fk_workspace_invites_custom_role FOREIGN KEY (custom_role_id) REFERENCES custom_roles(id) ON DELETE SET NULL"],
+  ['entra_role_mappings', 'custom_role_id', "ALTER TABLE entra_role_mappings ADD COLUMN custom_role_id VARCHAR(64) NULL, ADD CONSTRAINT fk_entra_role_mappings_custom_role FOREIGN KEY (custom_role_id) REFERENCES custom_roles(id) ON DELETE CASCADE"],
   // Refs 49/67: region tree. Added (with the rest of the tree shape) by
   // repairRegionTree() below; listed here so their absence is still caught.
   ['regions', 'level', "ALTER TABLE regions ADD COLUMN level VARCHAR(16) NULL"],

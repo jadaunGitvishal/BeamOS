@@ -5,6 +5,7 @@ const { PLATFORM_ROLES, ELEVATED_ROLES, isPlatformStaff } = require('../middlewa
 // Phase 2.2a: workspace-aware access. accessContext returns { workspaceRole, actingAs }
 // or null based on the caller's reach into a specific workspace.
 const { accessContext } = require('../lib/tenancy');
+const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
 const { stripDeviceSecrets } = require('../lib/device-sanitize');
 const { layoutZones, orphanCountsByDevice } = require('../lib/zone-validate');
 const { asyncHandler } = require('../lib/async-handler');
@@ -63,7 +64,7 @@ router.get('/', asyncHandler(async (req, res) => {
 // are independent). Mirrors the playlist items reorder.
 router.post('/reorder', asyncHandler(async (req, res) => {
   if (!req.workspaceId) return res.status(403).json({ error: 'No workspace' });
-  if (!req.actingAs && req.workspaceRole === 'workspace_viewer') {
+  if (!can(req, 'devices.edit')) {
     return res.status(403).json({ error: 'Read-only access' });
   }
   const { order } = req.body;
@@ -169,16 +170,15 @@ router.get('/:id', asyncHandler(async (req, res) => {
 // Phase 2.2a: replaces user_id + team_members check. Allows: platform_admin,
 // org_owner/admin of the device's org (acting-as), workspace_admin/editor of
 // the device's workspace. Denies workspace_viewer and non-members.
-async function checkDeviceOwnership(req, res) {
+async function checkDeviceOwnership(req, res, permission) {
   const device = await db.prepare('SELECT * FROM devices WHERE id = ?').get(req.params.id);
   if (!device) { res.status(404).json({ error: 'Device not found' }); return null; }
   if (!device.workspace_id) { res.status(403).json({ error: 'Device not assigned to a workspace' }); return null; }
   const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(device.workspace_id);
   const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
   if (!ctx) { res.status(403).json({ error: 'Access denied' }); return null; }
-  // ctx.actingAs covers platform_admin and org_owner/admin paths (always writable).
-  // Direct workspace members: workspace_viewer is read-only.
-  if (!ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  // Ref 7: `permission` names the action (lib/workspace-permissions.js).
+  if (!can(ctx, permission)) {
     res.status(403).json({ error: 'Read-only access' }); return null;
   }
   return device;
@@ -207,10 +207,15 @@ router.get('/:id/preview-payload', asyncHandler(async (req, res) => {
 
 // Update device
 router.put('/:id', asyncHandler(async (req, res) => {
-  const device = await checkDeviceOwnership(req, res);
-  if (!device) return;
-
   const { name, notes, timezone, orientation, default_content_id, layout_id } = req.body;
+  // Ref 7: what a screen plays (layout, default content) needs devices.assign, the
+  // screen's own details devices.edit; a body with both needs both.
+  const assigns = default_content_id !== undefined || layout_id !== undefined;
+  const edits = [name, notes, timezone, orientation].some((v) => v !== undefined);
+  const device = await checkDeviceOwnership(req, res, assigns && !edits ? 'devices.assign' : 'devices.edit');
+  if (!device) return;
+  if (assigns && edits && !await checkDeviceOwnership(req, res, 'devices.assign')) return;
+
   // Whitelist allowed fields to prevent SQL injection via field names
   const ALLOWED_FIELDS = ['name', 'notes', 'timezone', 'orientation', 'default_content_id'];
   const updates = [];
@@ -248,14 +253,14 @@ router.put('/:id', asyncHandler(async (req, res) => {
 // direct SQLite — `UPDATE devices SET blocked = 1 WHERE id = '<device_id>';` (0 to
 // unblock) — same column, same next-register effect.
 router.post('/:id/block', asyncHandler(async (req, res) => {
-  const device = await checkDeviceOwnership(req, res);
+  const device = await checkDeviceOwnership(req, res, 'devices.control');
   if (!device) return;
   await db.prepare("UPDATE devices SET blocked = 1, updated_at = UNIX_TIMESTAMP() WHERE id = ?").run(req.params.id);
   console.warn(`[blocked] device ${req.params.id} blocked via dashboard (user ${req.user.id})`);
   res.json({ success: true, id: req.params.id, blocked: true });
 }));
 router.post('/:id/unblock', asyncHandler(async (req, res) => {
-  const device = await checkDeviceOwnership(req, res);
+  const device = await checkDeviceOwnership(req, res, 'devices.control');
   if (!device) return;
   await db.prepare("UPDATE devices SET blocked = 0, updated_at = UNIX_TIMESTAMP() WHERE id = ?").run(req.params.id);
   console.log(`[blocked] device ${req.params.id} unblocked via dashboard (user ${req.user.id})`);
@@ -271,7 +276,7 @@ router.post('/:id/unblock', asyncHandler(async (req, res) => {
 // flaps (config.commandQueueTtlMs, 30s default), not long outages, so the response
 // carries queue_ttl_seconds and the dashboard tells the operator it may expire.
 router.post('/:id/command', requireScope('full'), asyncHandler(async (req, res) => {
-  const device = await checkDeviceOwnership(req, res);
+  const device = await checkDeviceOwnership(req, res, 'devices.control');
   if (!device) return;
   const { type, payload } = req.body || {};
   if (!type) return res.status(400).json({ error: 'command type required' });
@@ -280,7 +285,7 @@ router.post('/:id/command', requireScope('full'), asyncHandler(async (req, res) 
   // above on the DEVICE's own workspace (platform_operator excluded, see canAdminWorkspace).
   if (LOCKDOWN_COMMANDS.includes(type)) {
     const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(device.workspace_id);
-    if (!(await canAdminWorkspace(db, req.user, ws))) {
+    if (!(await canAdminWorkspace(db, req.user, ws, 'devices.lockdown'))) {
       return res.status(403).json({ error: 'Kiosk lockdown commands require workspace admin access' });
     }
   }
@@ -311,7 +316,7 @@ router.post('/:id/command', requireScope('full'), asyncHandler(async (req, res) 
 
 // Delete device
 router.delete('/:id', asyncHandler(async (req, res) => {
-  const device = await checkDeviceOwnership(req, res);
+  const device = await checkDeviceOwnership(req, res, 'devices.delete');
   if (!device) return;
 
   // Clean up related data (playlist is NOT deleted — may be shared with other devices)

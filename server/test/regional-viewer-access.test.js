@@ -226,7 +226,9 @@ test('canAccessWorkspace: scoped reads of tickets / campaigns / members; field_t
   assert.deepEqual((await accessibleWorkspaceIds(tech.id, 'user')).sort(), orgAWs);
   for (const wk of ['T1', 'None']) {
     const ws = await wsRow(wk);
-    assert.deepEqual(await accessContext(tech.id, 'user', ws), { workspaceRole: 'workspace_viewer', actingAs: false });
+    const ctx = await accessContext(tech.id, 'user', ws);
+    assert.deepEqual({ workspaceRole: ctx.workspaceRole, actingAs: ctx.actingAs }, { workspaceRole: 'workspace_viewer', actingAs: false });
+    assert.deepEqual([...ctx.permissions].sort(), ['data.export', 'members.view', 'reports.view', 'workspace.view'], 'no write permission');
     assert.equal(await canAccessWorkspace(app.db, { id: tech.id, role: 'user' }, ws), false);
   }
   assert.equal((await j('GET', `/api/workspaces/${W.T1}/tickets`, { token: tech.token })).status, 403);

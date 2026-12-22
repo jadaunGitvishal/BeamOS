@@ -3,7 +3,7 @@ const router = express.Router();
 const crypto = require("crypto");
 const { db } = require("../db/database");
 const { asyncHandler } = require("../lib/async-handler");
-const { requireWorkspaceAdmin } = require("../lib/permissions");
+const { requireWorkspaceAdminOr } = require("../lib/permissions");
 const { logActivity, getClientIp } = require("../services/activity");
 // SIM_SELECT / simRow live in lib/sim-query.js so Ref 28's data-platform export
 // reuses this exact read shape (same split as lib/ticket-query.js).
@@ -16,14 +16,14 @@ const { SIM_SELECT, simRow } = require("../lib/sim-query");
 // active workspace, the same mechanism dashboard-devices.js's GET routes use.
 //
 // Ref 73: this router is on the PUBLIC (token-reachable) door. Its GETs need
-// only 'read' scope; POST/PATCH below are already gated by requireWorkspaceAdmin
+// only 'read' scope; POST/PATCH below are already gated by requireWorkspaceAdminOr
 // AND now additionally by tokenScopeGate (write/full scope) - a bare 'read'
 // token cannot reach them.
 //
 // Read = any workspace member (tenancy alone gates it, same rationale as
 // dashboard-devices.js: nothing here exposes more than a viewer could already
 // see on the Devices page). Write (create/update) = workspace_admin+
-// (requireWorkspaceAdmin) — a physical-asset/stock ledger with real carrier-
+// (requireWorkspaceAdminOr) — a physical-asset/stock ledger with real carrier-
 // billing exposure is closer to white-label.js's admin-gated branding config
 // than to tickets/campaigns' editor+ bar, so this deliberately sits one tier
 // above how devices.js itself is edited today (workspace_editor+).
@@ -99,7 +99,7 @@ router.get(
 // assignment/activation/retirement flow below, never set directly here.
 router.post(
   "/",
-  requireWorkspaceAdmin,
+  requireWorkspaceAdminOr('sim_inventory.manage'),
   asyncHandler(async (req, res) => {
     if (!req.workspaceId) return res.status(403).json({ error: "No workspace context" });
 
@@ -174,7 +174,7 @@ router.post(
 // the caller's workspace; moving to 'in_stock'/'retired' always clears it.
 router.patch(
   "/:id",
-  requireWorkspaceAdmin,
+  requireWorkspaceAdminOr('sim_inventory.manage'),
   asyncHandler(async (req, res) => {
     if (!req.workspaceId) return res.status(403).json({ error: "No workspace context" });
     const row = await db.prepare("SELECT * FROM sim_inventory WHERE id = ? AND workspace_id = ?").get(req.params.id, req.workspaceId);

@@ -24,7 +24,7 @@ export async function render(container) {
     <div class="page-header">
       <div><h1>${t("report.title")} <span class="help-tip" data-tip="${t("report.help_tip")}">?</span></h1><div class="subtitle">${t("report.subtitle")}</div></div>
       <div style="display:flex;gap:8px;align-items:center">
-        <div class="export-menu-wrap" id="exportMenuWrap">
+        <div class="export-menu-wrap" id="exportMenuWrap" data-perm="data.export">
           <button type="button" class="btn btn-secondary" id="exportBtn" aria-haspopup="true" aria-expanded="false">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>

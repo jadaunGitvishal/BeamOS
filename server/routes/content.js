@@ -11,6 +11,8 @@ const { sanitizeString } = require('../middleware/sanitize');
 const { PLATFORM_ROLES, ELEVATED_ROLES } = require('../middleware/auth');
 // Phase 2.2b: workspace-aware access. Mirrors the pattern from devices.js.
 const { accessContext } = require('../lib/tenancy');
+const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { requirePermission } = require('../lib/permissions');
 // #73: the upload ingest (processing + insert) is now shared with the agency router.
 const { ingestUploadedFile } = require('../lib/content-ingest');
 const { asyncHandler } = require('../lib/async-handler');
@@ -99,7 +101,7 @@ router.get('/', asyncHandler(async (req, res) => {
 // plus the same optional folder/folder_id filters. Mirrors GET /'s "no
 // workspace context" behavior too: rather than erroring, it exports an empty
 // (headers-only) file, matching GET /'s res.json([]).
-router.get('/export', asyncHandler(async (req, res) => {
+router.get('/export', requirePermission('data.export'), asyncHandler(async (req, res) => {
   const folder = req.query.folder;
   const folderId = req.query.folder_id;
   let content = [];
@@ -183,7 +185,7 @@ router.post('/', checkStorageLimit, upload.single('file'), async (req, res) => {
     const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(req.workspaceId);
     const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
     if (!ctx) return res.status(403).json({ error: 'Access denied' });
-    if (!ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+    if (!can(ctx, 'content.create')) {
       return res.status(403).json({ error: 'Read-only access' });
     }
     if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
@@ -204,7 +206,7 @@ router.post('/remote', checkRemoteUrl, asyncHandler(async (req, res) => {
     const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(req.workspaceId);
     const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
     if (!ctx) return res.status(403).json({ error: 'Access denied' });
-    if (!ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+    if (!can(ctx, 'content.create')) {
       return res.status(403).json({ error: 'Read-only access' });
     }
     const { url, name, mime_type } = req.body;
@@ -236,7 +238,7 @@ router.post('/youtube', async (req, res) => {
     const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(req.workspaceId);
     const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
     if (!ctx) return res.status(403).json({ error: 'Access denied' });
-    if (!ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+    if (!can(ctx, 'content.create')) {
       return res.status(403).json({ error: 'Read-only access' });
     }
     const { url, name } = req.body;
@@ -306,7 +308,7 @@ async function checkContentRead(req, res) {
   return content;
 }
 
-async function checkContentWrite(req, res) {
+async function checkContentWrite(req, res, permission) {
   const content = await db.prepare('SELECT * FROM content WHERE id = ?').get(req.params.id);
   if (!content) { res.status(404).json({ error: 'Content not found' }); return null; }
   // Platform-template row: only platform_admin may write.
@@ -319,8 +321,7 @@ async function checkContentWrite(req, res) {
   const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(content.workspace_id);
   const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
   if (!ctx) { res.status(403).json({ error: 'Access denied' }); return null; }
-  // Workspace_viewer is read-only; acting-as (platform_admin or org owner/admin) and editor/admin pass.
-  if (!ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  if (!can(ctx, permission)) {
     res.status(403).json({ error: 'Read-only access' }); return null;
   }
   return content;
@@ -335,7 +336,7 @@ router.get('/:id', asyncHandler(async (req, res) => {
 
 // Update content metadata
 router.put('/:id', asyncHandler(async (req, res) => {
-  const content = await checkContentWrite(req, res);
+  const content = await checkContentWrite(req, res, 'content.edit');
   if (!content) return;
 
   const { filename, mime_type, remote_url, folder, folder_id } = req.body;
@@ -379,7 +380,7 @@ router.put('/:id', asyncHandler(async (req, res) => {
 
 // Replace content file
 router.put('/:id/replace', upload.single('file'), asyncHandler(async (req, res) => {
-  const content = await checkContentWrite(req, res);
+  const content = await checkContentWrite(req, res, 'content.edit');
   if (!content) return;
   if (!req.file) return res.status(400).json({ error: 'No file provided' });
 
@@ -441,7 +442,7 @@ router.get('/:id/thumbnail', asyncHandler(async (req, res) => {
 
 // Delete content
 router.delete('/:id', asyncHandler(async (req, res) => {
-  const content = await checkContentWrite(req, res);
+  const content = await checkContentWrite(req, res, 'content.delete');
   if (!content) return;
 
   // Delete file from disk (skip for remote URL content)

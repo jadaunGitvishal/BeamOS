@@ -5,6 +5,7 @@ const { db } = require('../db/database');
 const { PLATFORM_ROLES, ELEVATED_ROLES } = require('../middleware/auth');
 // Phase 2.2i: workspace-aware access. Same pattern as devices/content/widgets.
 const { accessContext } = require('../lib/tenancy');
+const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
 // #public-api: operational fleet commands (reboot/shutdown/...) need the 'full' token
 // scope. No-op for JWT sessions; for tokens a read/write scope is rejected.
 const { requireScope } = require('../middleware/apiToken');
@@ -33,10 +34,11 @@ const requireGroupRead = asyncHandler(async (req, res, next) => {
   next();
 });
 
-const requireGroupWrite = asyncHandler(async (req, res, next) => {
+// Ref 7: needs every permission named.
+const requireGroupWrite = (...permissions) => asyncHandler(async (req, res, next) => {
   const access = await loadGroupAccessCtx(req, res);
   if (!access) return;
-  if (!access.ctx.actingAs && access.ctx.workspaceRole === 'workspace_viewer') {
+  if (!permissions.every((p) => can(access.ctx, p))) {
     return res.status(403).json({ error: 'Read-only access' });
   }
   req.group = access.group;
@@ -63,7 +65,7 @@ router.post('/', asyncHandler(async (req, res) => {
   const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(req.workspaceId);
   const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
   if (!ctx) return res.status(403).json({ error: 'Access denied' });
-  if (!ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  if (!can(ctx, 'groups.edit')) {
     return res.status(403).json({ error: 'Read-only access' });
   }
   const { name, color } = req.body;
@@ -76,7 +78,7 @@ router.post('/', asyncHandler(async (req, res) => {
 }));
 
 // Update group
-router.put('/:id', requireGroupWrite, asyncHandler(async (req, res) => {
+router.put('/:id', requireGroupWrite('groups.edit'), asyncHandler(async (req, res) => {
   const { name, color } = req.body;
   if (color && !VALID_COLOR.test(color)) return res.status(400).json({ error: 'invalid color format, use #RRGGBB' });
   if (name) await db.prepare('UPDATE device_groups SET name = ? WHERE id = ?').run(name, req.params.id);
@@ -85,7 +87,7 @@ router.put('/:id', requireGroupWrite, asyncHandler(async (req, res) => {
 }));
 
 // Delete group — converts group schedules to per-device schedules first
-router.delete('/:id', requireGroupWrite, asyncHandler(async (req, res) => {
+router.delete('/:id', requireGroupWrite('groups.delete'), asyncHandler(async (req, res) => {
   const groupId = req.params.id;
 
   // db.transaction()'s callback gets a transaction-scoped handle (tx) - statements
@@ -156,7 +158,7 @@ router.get('/:id/devices', requireGroupRead, asyncHandler(async (req, res) => {
 // checked device.user_id == caller; a workspace_admin who happened to own a
 // device in another workspace could add it to a group in this workspace.
 // Now: the device must belong to the same workspace as the group.
-router.post('/:id/devices', requireGroupWrite, asyncHandler(async (req, res) => {
+router.post('/:id/devices', requireGroupWrite('groups.edit'), asyncHandler(async (req, res) => {
   const { device_id } = req.body;
   if (!device_id) return res.status(400).json({ error: 'device_id required' });
   const device = await db.prepare('SELECT workspace_id FROM devices WHERE id = ?').get(device_id);
@@ -188,7 +190,7 @@ router.post('/:id/devices', requireGroupWrite, asyncHandler(async (req, res) => 
 // - Remaining group(s) but none have a playlist → clear playlist.
 // Without this, a device dragged out of a group keeps stale playlist state
 // from the group it just left.
-router.delete('/:id/devices/:deviceId', requireGroupWrite, asyncHandler(async (req, res) => {
+router.delete('/:id/devices/:deviceId', requireGroupWrite('groups.edit'), asyncHandler(async (req, res) => {
   const deviceId = req.params.deviceId;
   const device = await db.prepare('SELECT workspace_id FROM devices WHERE id = ?').get(deviceId);
   if (!device) return res.status(404).json({ error: 'Device not found' });
@@ -243,7 +245,7 @@ async function pushPlaylistToDevice(req, deviceId) {
 // checked content.user_id == caller; the content could live in any workspace
 // the caller had any reach into. Now: content must live in the group's
 // workspace (or be a platform-template content row, workspace_id IS NULL).
-router.post('/:id/assign-content', requireGroupWrite, asyncHandler(async (req, res) => {
+router.post('/:id/assign-content', requireGroupWrite('devices.assign', 'playlists.edit'), asyncHandler(async (req, res) => {
   const { content_id, duration_sec } = req.body;
   if (!content_id) return res.status(400).json({ error: 'content_id required' });
 
@@ -285,7 +287,7 @@ router.post('/:id/assign-content', requireGroupWrite, asyncHandler(async (req, r
 // workspace. Playlists don't currently have a NULL/template path - playlists.js
 // migration is deferred, so this check uses the raw workspace_id column that
 // 2.2i's ensureDevicePlaylist loop-closer also writes to.
-router.post('/:id/assign-playlist', requireGroupWrite, asyncHandler(async (req, res) => {
+router.post('/:id/assign-playlist', requireGroupWrite('devices.assign'), asyncHandler(async (req, res) => {
   const { playlist_id } = req.body;
   if (!playlist_id) return res.status(400).json({ error: 'playlist_id required' });
 
@@ -311,7 +313,7 @@ router.post('/:id/assign-playlist', requireGroupWrite, asyncHandler(async (req, 
 }));
 
 // Send command to all devices in a group (reboot/shutdown/screen on/off etc.)
-router.post('/:id/command', requireScope('full'), requireGroupWrite, asyncHandler(async (req, res) => {
+router.post('/:id/command', requireScope('full'), requireGroupWrite('devices.control'), asyncHandler(async (req, res) => {
   const { type, payload } = req.body;
   if (!type) return res.status(400).json({ error: 'command type required' });
   if (!ALLOWED_COMMANDS.includes(type)) return res.status(400).json({ error: 'invalid command type' });
@@ -319,7 +321,7 @@ router.post('/:id/command', requireScope('full'), requireGroupWrite, asyncHandle
   // on the GROUP's own workspace (platform_operator excluded, see canAdminWorkspace).
   if (LOCKDOWN_COMMANDS.includes(type)) {
     const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(req.group.workspace_id);
-    if (!(await canAdminWorkspace(db, req.user, ws))) {
+    if (!(await canAdminWorkspace(db, req.user, ws, 'devices.lockdown'))) {
       return res.status(403).json({ error: 'Kiosk lockdown commands require workspace admin access' });
     }
   }

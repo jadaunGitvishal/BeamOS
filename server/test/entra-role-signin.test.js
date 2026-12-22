@@ -349,3 +349,82 @@ test('manual takeover: platform admin re-add and role change (admin.js) set sour
   assert.equal((await msSignIn(email, [])).status, 200);
   assert.deepEqual(await memberships(u.id), [`ws:${W1}:workspace_editor:manual`, `ws:${W2}:workspace_viewer:manual`].sort());
 });
+
+// ---- Ref 7: custom roles through Entra, and the SSO session limit ----
+
+const jwt = require('jsonwebtoken');
+const customOf = (userId, ws) =>
+  app.db.prepare('SELECT role, custom_role_id, source FROM workspace_members WHERE user_id = ? AND workspace_id = ?').get(userId, ws);
+async function customRole(name, permissions) {
+  const r = await j('POST', `/api/organizations/${O}/roles`, { token: owner.token, body: { name: `${name} ${TAG}`, permissions } });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  return r.body;
+}
+async function mapCustom(claim, role, ws) {
+  const r = await j('POST', `/api/organizations/${O}/entra-role-mappings`, { token: owner.token, body: { claim_value: R(claim), role: role.value, workspace_id: ws } });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+}
+
+test('a mapped custom role is granted, replaced and removed; the strongest mapping wins', async () => {
+  const small = await customRole('Small', ['tickets.manage']);
+  const big = await customRole('Big', ['tickets.manage', 'content.create', 'playlists.edit']);
+  await mapCustom('Small', small, W1);
+  await mapCustom('Big', big, W1);
+  const email = newEmail('ref7sicustom');
+  const u = (await msSignIn(email, [R('Small')])).body.user;
+  assert.deepEqual({ ...(await customOf(u.id, W1)) }, { role: 'workspace_viewer', custom_role_id: small.id, source: 'entra' });
+  await msSignIn(email, [R('Small'), R('Big')]);
+  assert.equal((await customOf(u.id, W1)).custom_role_id, big.id);
+  await msSignIn(email, [R('Small'), R('Big'), R('Editors')]); // an editor holds more than either
+  assert.deepEqual({ ...(await customOf(u.id, W1)) }, { role: 'workspace_editor', custom_role_id: null, source: 'entra' });
+  await msSignIn(email, [R('Big')]);
+  assert.equal((await customOf(u.id, W1)).custom_role_id, big.id);
+  await msSignIn(email, []);
+  assert.equal(await customOf(u.id, W1), undefined);
+  const audit = (await syncAudit(u.id)).map((a) => JSON.parse(a.details));
+  assert.deepEqual(audit[0].added, [`ws:${W1}:custom:${small.id}`]);
+  assert.deepEqual(audit[1].updated, [`ws:${W1}:custom:${big.id}`]);
+  assert.deepEqual(audit[4].removed, [`ws:${W1}:custom:${big.id}`]);
+});
+
+test('a custom mapping needs a workspace, and a role of this org', async () => {
+  const role = await customRole('NeedsWs', []);
+  const post = (body) => j('POST', `/api/organizations/${O}/entra-role-mappings`, { token: owner.token, body: { claim_value: R('Bad'), ...body } }).then((r) => r.status);
+  assert.equal(await post({ role: role.value }), 400);
+  assert.equal(await post({ role: 'custom:nope', workspace_id: W1 }), 400);
+});
+
+test('Entra removing a workspace\'s last admin applies, and the audit row says so', async () => {
+  const ws = crypto.randomUUID();
+  await app.db.prepare('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)').run(ws, O, `ref7si-w3-${TAG}`);
+  await app.db.prepare("INSERT INTO entra_role_mappings (organization_id, claim_value, workspace_id, role) VALUES (?, ?, ?, 'workspace_admin')").run(O, R('W3Admins'), ws);
+  const email = newEmail('ref7silast');
+  const u = (await msSignIn(email, [R('W3Admins')])).body.user;
+  assert.equal((await customOf(u.id, ws)).role, 'workspace_admin');
+  await msSignIn(email, []);
+  assert.equal(await customOf(u.id, ws), undefined);
+  const audit = (await syncAudit(u.id)).map((a) => JSON.parse(a.details));
+  assert.equal(audit[0].left_without_admin, undefined);
+  assert.deepEqual(audit[1].left_without_admin, [ws]);
+});
+
+test('a Microsoft session ends SSO_SESSION_HOURS after sign-in; switching workspace does not extend it', async () => {
+  const before = config.ssoSessionHours;
+  try {
+    config.ssoSessionHours = 2;
+    const r = await msSignIn(newEmail('ref7sicap'), [R('Editors')]);
+    const c = jwt.decode(r.body.token);
+    assert.ok(Math.abs(c.exp - c.iat - 7200) <= 2, `${c.exp - c.iat}`);
+    const sw = await j('POST', '/api/auth/switch-workspace', { token: r.body.token, body: { workspace_id: W1 } });
+    assert.equal(sw.status, 200, JSON.stringify(sw.body));
+    assert.equal(jwt.decode(sw.body.token).exp, c.exp);
+    config.ssoSessionHours = 0; // off: the normal session length
+    const long = jwt.decode((await msSignIn(newEmail('ref7sicap0'), [R('Editors')])).body.token);
+    assert.equal(long.exp - long.iat, 7 * 86400);
+  } finally {
+    config.ssoSessionHours = before;
+  }
+  // Password sign-ins are never shortened.
+  const pw = jwt.decode(owner.token);
+  assert.equal(pw.exp - pw.iat, 7 * 86400);
+});

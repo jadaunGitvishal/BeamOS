@@ -1,3 +1,4 @@
+import { can } from "../lib/permissions"; // Ref 7
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useApi } from "../hooks/useApi";
@@ -36,7 +37,7 @@ async function downloadDevices(format) {
 }
 
 export default function DevicesView() {
-  const { setDeviceCount } = useSession();
+  const { me, setDeviceCount } = useSession();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const view = searchParams.get("view") === "table" ? "table" : "tiles";
@@ -198,7 +199,7 @@ export default function DevicesView() {
             </button>
           ))}
         </div>
-        <div className="export-menu-wrap" ref={exportRef}>
+        <div className="export-menu-wrap" ref={exportRef} style={can(me, "data.export") ? undefined : { display: "none" }}>
           <button className="btn" onClick={() => setExportOpen((v) => !v)} aria-haspopup="true" aria-expanded={exportOpen}>
             Export
           </button>

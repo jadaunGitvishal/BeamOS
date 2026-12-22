@@ -5,7 +5,7 @@ const path = require("path");
 const fs = require("fs");
 const config = require("../config");
 const { db } = require("../db/database");
-const { canAdminWorkspace, canAccessWorkspace, canWriteWorkspace, canManageOrgRegions, canLogFieldVisit, canReadFieldVisits } = require("../lib/permissions");
+const { canAdminWorkspace, canAccessWorkspace, canWriteWorkspace, canManageOrgRegions, canLogFieldVisit, canReadFieldVisits, hasWorkspacePermission, workspacePermissionsOf } = require("../lib/permissions");
 const fieldVisitUpload = require("../middleware/fieldVisitUpload");
 const { sanitizeString } = require("../middleware/sanitize");
 const { sanitizeCoords } = require("../lib/geo");
@@ -29,7 +29,10 @@ const {
 const { campaignStatus, todayStr } = require("../lib/campaign-status");
 const { computeCampaignDelivery } = require("../lib/campaign-delivery");
 const { logActivity, auditOrWarn, auditInTx, getClientIp, auditRead } = require("../services/activity");
-const { isWorkspaceDemotion } = require("../lib/grant-direction"); // Phase 1C
+// Ref 7: custom roles + granular permissions
+const { BUILTIN_ROLES, CATALOGUE, BUILTIN_PERMISSIONS, isSubset } = require("../lib/workspace-permissions");
+const { resolveRow, PREFIX, ESCALATION_ERROR } = require("../lib/custom-roles");
+const { loadRoleToGrant, compareRole } = require("../lib/member-roles");
 const { sendEmail } = require("../services/email");
 const { asyncHandler } = require("../lib/async-handler");
 const { toCsvRow } = require("../lib/csv");
@@ -51,11 +54,6 @@ function formatTimestamp(epochSeconds) {
 const SLUG_MAX = 60;
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const WORKSPACE_ROLES = [
-  "workspace_admin",
-  "workspace_editor",
-  "workspace_viewer",
-];
 
 // Operational policy - env-configurable with conservative defaults. Restart
 // required to take effect. The guarded parseInt rejects garbage strings
@@ -81,7 +79,7 @@ router.patch(
       .prepare("SELECT * FROM workspaces WHERE id = ?")
       .get(req.params.id);
     if (!ws) return res.status(404).json({ error: "Workspace not found" });
-    if (!(await canAdminWorkspace(db, req.user, ws))) {
+    if (!(await canAdminWorkspace(db, req.user, ws, "workspace.settings"))) {
       return res.status(403).json({ error: "Admin access required" });
     }
 
@@ -177,6 +175,9 @@ router.patch(
 // appropriate response and returns null - caller bails on null. Also stamps
 // req.workspaceId so the activityLogger middleware captures the right
 // tenant attribution (mirrors the rename pattern).
+//
+// Ref 7: requireAdmin may be a permission key - a custom role holding it is admitted
+// alongside the admin tier; `true` stays admin tier only.
 async function loadWorkspace(req, res, requireAdmin) {
   const ws = await db
     .prepare("SELECT * FROM workspaces WHERE id = ?")
@@ -186,7 +187,7 @@ async function loadWorkspace(req, res, requireAdmin) {
     return null;
   }
   const allowed = requireAdmin
-    ? await canAdminWorkspace(db, req.user, ws)
+    ? await canAdminWorkspace(db, req.user, ws, typeof requireAdmin === "string" ? requireAdmin : null)
     : await canAccessWorkspace(db, req.user, ws);
   if (!allowed) {
     res.status(403).json({
@@ -214,8 +215,9 @@ async function listMembers(workspaceId, organizationId) {
   const direct = await db
     .prepare(
       `
-    SELECT u.id AS user_id, u.email, u.name, u.role AS platform_role, wm.role, wm.joined_at, om.role AS org_role
+    SELECT u.id AS user_id, u.email, u.name, u.role AS platform_role, wm.role, wm.custom_role_id, cr.name AS custom_role_name, wm.joined_at, om.role AS org_role
     FROM workspace_members wm
+    LEFT JOIN custom_roles cr ON cr.id = wm.custom_role_id
     JOIN users u ON u.id = wm.user_id
     LEFT JOIN organization_members om ON om.organization_id = ? AND om.user_id = u.id
     WHERE wm.workspace_id = ?
@@ -266,6 +268,37 @@ function buildInviteEmail({
   return { subject, text };
 }
 
+const denyView = (res) => res.status(403).json({ error: "Your role does not allow this" });
+
+// GET /:id/roles - the roles a workspace can use, for the people who assign them. Each
+// carries `assignable`: whether the CALLER may give it here (no more permissions than
+// their own). `value` is what the member / invite routes take as `role`.
+router.get(
+  "/:id/roles",
+  asyncHandler(async (req, res) => {
+    const ws = await loadWorkspace(req, res, "members.manage");
+    if (!ws) return;
+    const mine = await workspacePermissionsOf(db, req.user, ws);
+    const custom = await db
+      .prepare(
+        `SELECT r.id, r.name, r.description, p.permission FROM custom_roles r
+         LEFT JOIN custom_role_permissions p ON p.role_id = r.id
+         WHERE r.organization_id = ? ORDER BY r.name, r.id`,
+      )
+      .all(ws.organization_id);
+    const byId = new Map();
+    for (const r of custom) {
+      if (!byId.has(r.id)) byId.set(r.id, { value: PREFIX + r.id, name: r.name, description: r.description, builtin: false, permissions: [] });
+      if (r.permission) byId.get(r.id).permissions.push(r.permission);
+    }
+    const builtin = BUILTIN_ROLES.map((r) => ({
+      value: r, name: r, description: null, builtin: true,
+      permissions: CATALOGUE.filter((p) => BUILTIN_PERMISSIONS[r].has(p.key)).map((p) => p.key),
+    }));
+    res.json([...builtin, ...byId.values()].map((r) => ({ ...r, assignable: isSubset(r.permissions, mine) })));
+  }),
+);
+
 // GET /:id/members - any member (or org-level/platform admin) of the workspace
 router.get(
   "/:id/members",
@@ -273,6 +306,7 @@ router.get(
   asyncHandler(async (req, res) => {
     const ws = await loadWorkspace(req, res, false);
     if (!ws) return;
+    if (!(await hasWorkspacePermission(db, req.user, ws, "members.view"))) return denyView(res);
     res.json(await listMembers(ws.id, ws.organization_id));
   }),
 );
@@ -285,6 +319,9 @@ router.get(
   asyncHandler(async (req, res) => {
     const ws = await loadWorkspace(req, res, false);
     if (!ws) return;
+    for (const p of ["members.view", "data.export"]) {
+      if (!(await hasWorkspacePermission(db, req.user, ws, p))) return denyView(res);
+    }
     const members = await listMembers(ws.id, ws.organization_id);
 
     const format = ["csv", "xlsx", "pdf", "json"].includes(req.query.format)
@@ -295,7 +332,7 @@ router.get(
     const dataRows = members.map((m) => [
       m.name || "",
       m.email,
-      m.role,
+      m.custom_role_name || m.role,
       m.via_org ? "Via Org" : "Direct",
       formatTimestamp(m.joined_at),
       m.user_id,
@@ -340,15 +377,16 @@ router.get(
 router.get(
   "/:id/invites",
   asyncHandler(async (req, res) => {
-    const ws = await loadWorkspace(req, res, true);
+    const ws = await loadWorkspace(req, res, "members.manage");
     if (!ws) return;
     const invites = await db
       .prepare(
         `
-    SELECT i.id, i.email, i.role, i.expires_at, i.created_at,
+    SELECT i.id, i.email, i.role, i.custom_role_id, cr.name AS custom_role_name, i.expires_at, i.created_at,
            inv.email AS invited_by_email
     FROM workspace_invites i
     LEFT JOIN users inv ON inv.id = i.invited_by
+    LEFT JOIN custom_roles cr ON cr.id = i.custom_role_id
     WHERE i.workspace_id = ? AND i.expires_at > UNIX_TIMESTAMP()
     ORDER BY i.created_at DESC
   `,
@@ -366,22 +404,17 @@ router.get(
 router.post(
   "/:id/invites",
   asyncHandler(async (req, res) => {
-    const ws = await loadWorkspace(req, res, true);
+    const ws = await loadWorkspace(req, res, "members.manage");
     if (!ws) return;
 
     const email = String(req.body?.email || "")
       .trim()
       .toLowerCase();
-    const role = String(req.body?.role || "").trim();
     if (!email || !EMAIL_RE.test(email)) {
       return res.status(400).json({ error: "Valid email required" });
     }
-    if (!WORKSPACE_ROLES.includes(role)) {
-      return res.status(400).json({
-        error:
-          "Role must be workspace_admin, workspace_editor, or workspace_viewer",
-      });
-    }
+    const role = await loadRoleToGrant(req, res, ws, req.body?.role);
+    if (!role) return;
 
     // Block invite to existing direct member of this workspace. (Org-level
     // members are not "members" of this specific workspace via workspace_members,
@@ -433,7 +466,7 @@ router.post(
     // accept link. The email goes out only after the commit, never inside it.
     const inviteAudit = {
       userId: req.user.id,
-      details: `workspace: ${ws.name} (${ws.id}), email: ${email}, role: ${role}, expires_at: ${expiresAt}`,
+      details: `workspace: ${ws.name} (${ws.id}), email: ${email}, role: ${role.label}, expires_at: ${expiresAt}`,
       ipAddress: getClientIp(req),
       workspaceId: ws.id,
       organizationId: ws.organization_id,
@@ -451,11 +484,11 @@ router.post(
       await tx
         .prepare(
           `
-      INSERT INTO workspace_invites (id, workspace_id, email, role, invited_by, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO workspace_invites (id, workspace_id, email, role, custom_role_id, invited_by, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `,
         )
-        .run(inviteId, ws.id, email, role, req.user.id, expiresAt);
+        .run(inviteId, ws.id, email, role.role, role.custom_role_id, req.user.id, expiresAt);
       await auditInTx(tx, { ...inviteAudit, action: "workspace_invite_created" });
       return { collision: false };
     });
@@ -487,7 +520,7 @@ router.post(
       workspaceName: ws.name,
       organizationName: org?.name || "",
       inviterName: req.user.name || req.user.email,
-      role,
+      role: role.name || role.value,
       acceptUrl,
     });
 
@@ -508,7 +541,7 @@ router.post(
         .json({ error: "Email send failed - invite not created" });
     }
 
-    res.status(201).json({ id: inviteId, email, role, expires_at: expiresAt });
+    res.status(201).json({ id: inviteId, email, role: role.value, expires_at: expiresAt });
   }),
 );
 
@@ -516,14 +549,19 @@ router.post(
 router.delete(
   "/:id/invites/:inviteId",
   asyncHandler(async (req, res) => {
-    const ws = await loadWorkspace(req, res, true);
+    const ws = await loadWorkspace(req, res, "members.manage");
     if (!ws) return;
     const invite = await db
       .prepare(
-        "SELECT id, email, role FROM workspace_invites WHERE id = ? AND workspace_id = ?",
+        "SELECT id, email, role, custom_role_id FROM workspace_invites WHERE id = ? AND workspace_id = ?",
       )
       .get(req.params.inviteId, ws.id);
     if (!invite) return res.status(404).json({ error: "Invite not found" });
+    // Ref 7: no reaching up - an invite stronger than the caller's own role is not theirs.
+    const invited = await resolveRow(db, invite, ws.organization_id);
+    if (!isSubset(invited.permissions, await workspacePermissionsOf(db, req.user, ws))) {
+      return res.status(403).json({ error: ESCALATION_ERROR });
+    }
     await db
       .prepare("DELETE FROM workspace_invites WHERE id = ?")
       .run(invite.id);
@@ -532,7 +570,7 @@ router.delete(
     await auditOrWarn({
       userId: req.user.id,
       action: "workspace_invite_cancelled",
-      details: `workspace: ${ws.name} (${ws.id}), email: ${invite.email}, role: ${invite.role}`,
+      details: `workspace: ${ws.name} (${ws.id}), email: ${invite.email}, role: ${invited.label}`,
       target: invite.email,
       ipAddress: getClientIp(req),
       workspaceId: ws.id,
@@ -546,15 +584,11 @@ router.delete(
 router.put(
   "/:id/members/:userId",
   asyncHandler(async (req, res) => {
-    const ws = await loadWorkspace(req, res, true);
+    const ws = await loadWorkspace(req, res, "members.manage");
     if (!ws) return;
-    const newRole = String(req.body?.role || "").trim();
-    if (!WORKSPACE_ROLES.includes(newRole)) {
-      return res.status(400).json({
-        error:
-          "Role must be workspace_admin, workspace_editor, or workspace_viewer",
-      });
-    }
+    const newRole = await loadRoleToGrant(req, res, ws, req.body?.role);
+    if (!newRole) return;
+    const mine = await workspacePermissionsOf(db, req.user, ws);
     // Checks + change in ONE transaction that first locks all of this workspace's
     // member rows (FOR UPDATE): the last-admin count and the audited "before" role are
     // then exact, so two concurrent demotions can't both see "2 admins".
@@ -565,35 +599,37 @@ router.put(
     const memberAudit = (before) => ({
       userId: req.user.id,
       action: "workspace_member_role_changed",
-      details: `workspace: ${ws.name} (${ws.id}), target: ${target?.email}, role: ${before} -> ${newRole}`,
+      details: `workspace: ${ws.name} (${ws.id}), target: ${target?.email}, role: ${before} -> ${newRole.label}`,
       ipAddress: getClientIp(req),
       workspaceId: ws.id,
       organizationId: ws.organization_id,
     });
     const outcome = await db.retryOnDeadlock(() => db.transaction(async (tx) => {
       const rows = await tx
-        .prepare("SELECT user_id, role FROM workspace_members WHERE workspace_id = ? FOR UPDATE")
+        .prepare("SELECT user_id, role, custom_role_id FROM workspace_members WHERE workspace_id = ? FOR UPDATE")
         .all(ws.id);
       const member = rows.find((r) => r.user_id === req.params.userId);
       if (!member) return { status: 404, body: { error: "Member not found" } };
-      if (member.role === "workspace_admin" && newRole !== "workspace_admin"
+      const change = await compareRole(tx, member, newRole, ws.organization_id);
+      // Ref 7: nor may the caller change someone stronger than themselves.
+      if (!isSubset(change.before.permissions, mine)) return { status: 403, body: { error: ESCALATION_ERROR } };
+      if (member.role === "workspace_admin" && newRole.role !== "workspace_admin"
         && rows.filter((r) => r.role === "workspace_admin").length <= 1) {
         return { status: 409, body: { error: "Cannot demote the last admin" } };
       }
       // Ref 7: a manual role change makes the membership manual (source NULL), so
       // the Entra role sync never changes or removes it afterwards.
       await tx
-        .prepare("UPDATE workspace_members SET role = ?, source = NULL WHERE workspace_id = ? AND user_id = ?")
-        .run(newRole, ws.id, req.params.userId);
-      const grant = member.role !== newRole && !isWorkspaceDemotion(member.role, newRole);
-      if (grant) await auditInTx(tx, memberAudit(member.role));
-      return { before: member.role, grant };
+        .prepare("UPDATE workspace_members SET role = ?, custom_role_id = ?, source = NULL WHERE workspace_id = ? AND user_id = ?")
+        .run(newRole.role, newRole.custom_role_id, ws.id, req.params.userId);
+      if (change.grant) await auditInTx(tx, memberAudit(change.before.label));
+      return { before: change.before.label, changed: change.changed, grant: change.grant };
     })());
     if (outcome.status) return res.status(outcome.status).json(outcome.body);
-    if (outcome.before !== newRole && !outcome.grant) {
+    if (outcome.changed && !outcome.grant) {
       await auditOrWarn({ ...memberAudit(outcome.before), target: req.params.userId });
     }
-    res.json({ user_id: req.params.userId, role: newRole });
+    res.json({ user_id: req.params.userId, role: newRole.value });
   }),
 );
 
@@ -604,16 +640,19 @@ router.put(
 router.delete(
   "/:id/members/:userId",
   asyncHandler(async (req, res) => {
-    const ws = await loadWorkspace(req, res, true);
+    const ws = await loadWorkspace(req, res, "members.manage");
     if (!ws) return;
+    const mine = await workspacePermissionsOf(db, req.user, ws);
     // Same locked check-then-act as PUT: the last-admin count is taken with every
     // member row of this workspace locked, in the transaction that deletes.
     const outcome = await db.transaction(async (tx) => {
       const rows = await tx
-        .prepare("SELECT user_id, role FROM workspace_members WHERE workspace_id = ? FOR UPDATE")
+        .prepare("SELECT user_id, role, custom_role_id FROM workspace_members WHERE workspace_id = ? FOR UPDATE")
         .all(ws.id);
       const member = rows.find((r) => r.user_id === req.params.userId);
       if (!member) return { status: 404, body: { error: "Member not found" } };
+      const held = await resolveRow(tx, member, ws.organization_id);
+      if (!isSubset(held.permissions, mine)) return { status: 403, body: { error: ESCALATION_ERROR } };
       const orgOwner = await tx
         .prepare(
           "SELECT 1 FROM organization_members WHERE organization_id = ? AND user_id = ? AND role = 'org_owner'",
@@ -626,7 +665,7 @@ router.delete(
       await tx
         .prepare("DELETE FROM workspace_members WHERE workspace_id = ? AND user_id = ?")
         .run(ws.id, req.params.userId);
-      return { role: member.role };
+      return { role: held.label };
     })();
     if (outcome.status) return res.status(outcome.status).json(outcome.body);
     const target = await db.prepare("SELECT email FROM users WHERE id = ?").get(req.params.userId);
@@ -724,13 +763,13 @@ const TICKET_DONE_STATUSES = new Set(["resolved", "closed"]);
 // 404 unknown workspace, 403 unless caller is workspace_editor+ (or org/platform).
 // Stamps req.workspaceId for audit attribution (no resolveTenancy on this
 // router). Shared by the ticket (Phase 4) and campaign (Phase 5) write routes.
-async function loadWorkspaceForWrite(req, res) {
+async function loadWorkspaceForWrite(req, res, permission) {
   const ws = await db.prepare("SELECT * FROM workspaces WHERE id = ?").get(req.params.id);
   if (!ws) {
     res.status(404).json({ error: "Workspace not found" });
     return null;
   }
-  if (!(await canWriteWorkspace(db, req.user, ws))) {
+  if (!(await canWriteWorkspace(db, req.user, ws, permission))) {
     res.status(403).json({ error: "Workspace editor or admin required" });
     return null;
   }
@@ -742,7 +781,7 @@ async function loadWorkspaceForWrite(req, res) {
 router.post(
   "/:id/tickets",
   asyncHandler(async (req, res) => {
-    const ws = await loadWorkspaceForWrite(req, res);
+    const ws = await loadWorkspaceForWrite(req, res, "tickets.manage");
     if (!ws) return;
 
     const title = String(req.body?.title || "").trim();
@@ -906,7 +945,7 @@ router.get(
 router.patch(
   "/:id/tickets/:ticketId",
   asyncHandler(async (req, res) => {
-    const ws = await loadWorkspaceForWrite(req, res);
+    const ws = await loadWorkspaceForWrite(req, res, "tickets.manage");
     if (!ws) return;
     const ticket = await db
       .prepare("SELECT * FROM tickets WHERE id = ? AND workspace_id = ?")
@@ -1092,7 +1131,7 @@ function parseTarget(res, raw) {
 router.post(
   "/:id/campaigns",
   asyncHandler(async (req, res) => {
-    const ws = await loadWorkspaceForWrite(req, res);
+    const ws = await loadWorkspaceForWrite(req, res, "campaigns.manage");
     if (!ws) return;
 
     const name = String(req.body?.name || "").trim();
@@ -1185,7 +1224,7 @@ router.get(
 router.patch(
   "/:id/campaigns/:campaignId",
   asyncHandler(async (req, res) => {
-    const ws = await loadWorkspaceForWrite(req, res);
+    const ws = await loadWorkspaceForWrite(req, res, "campaigns.manage");
     if (!ws) return;
     const campaign = await db
       .prepare("SELECT * FROM campaigns WHERE id = ? AND workspace_id = ?")
@@ -1300,7 +1339,7 @@ router.patch(
 router.delete(
   "/:id/campaigns/:campaignId",
   asyncHandler(async (req, res) => {
-    const ws = await loadWorkspaceForWrite(req, res);
+    const ws = await loadWorkspaceForWrite(req, res, "campaigns.manage");
     if (!ws) return;
     const campaign = await db
       .prepare("SELECT * FROM campaigns WHERE id = ? AND workspace_id = ?")
@@ -1915,7 +1954,7 @@ router.get(
 router.get(
   "/:id/data-platform-export/status",
   asyncHandler(async (req, res) => {
-    const ws = await loadWorkspace(req, res, true);
+    const ws = await loadWorkspace(req, res, "integrations.manage");
     if (!ws) return;
     res.json(await getExportStatus(db, ws.id));
   }),
@@ -1928,7 +1967,7 @@ router.get(
 router.post(
   "/:id/data-platform-export/run-now",
   asyncHandler(async (req, res) => {
-    const ws = await loadWorkspace(req, res, true);
+    const ws = await loadWorkspace(req, res, "integrations.manage");
     if (!ws) return;
     if (!config.dataPlatformExport.enabled) {
       return res.status(409).json({

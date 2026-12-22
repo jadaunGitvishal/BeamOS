@@ -1,3 +1,5 @@
+const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { requirePermission } = require('../lib/permissions');
 const express = require("express");
 const router = express.Router();
 const { db } = require("../db/database");
@@ -110,7 +112,7 @@ router.get("/backup", requireAuth, requirePlatformAdmin, asyncHandler(async (req
 }));
 
 // User data export (own data only)
-router.get("/export", requireAuth, resolveTenancy, asyncHandler(async (req, res) => {
+router.get("/export", requireAuth, resolveTenancy, requirePermission("data.export"), asyncHandler(async (req, res) => {
   const userId = req.user.id;
   // resolveTenancy already re-validates any candidate workspace against live
   // membership/accessContext (and applies the same first-accessible-workspace
@@ -331,7 +333,7 @@ const importUpload = multer({
 // route uses. Runs as middleware BEFORE multer, so a refused upload is never
 // stored in the import temp dir.
 function denyReadOnlyImport(req, res, next) {
-  if (req.workspaceId && !req.actingAs && req.workspaceRole === "workspace_viewer") {
+  if (req.workspaceId && !can(req, 'data.import')) {
     return res.status(403).json({ error: "Read-only access" });
   }
   next();

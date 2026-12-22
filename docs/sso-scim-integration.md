@@ -388,6 +388,7 @@ mappings*. Each row maps an **app role value** to a **target** and a **role**:
 |---|---|
 | `org_admin` | the organization itself |
 | `workspace_admin`, `workspace_editor`, `workspace_viewer` | one workspace of this organization |
+| a **custom role** of this organization (`custom:<role id>` in the API) | one workspace |
 
 The role list in the form changes with the target. The same API:
 
@@ -428,8 +429,9 @@ line with their `roles` claim in one database transaction
   by SCIM, by org bootstrap) or `'entra'` = created by the sync.
 - **No membership yet** where a mapping points → created with `source = 'entra'`.
 - **An `'entra'` membership with a different role** → its role is updated.
-  If several mappings point at the same workspace, the highest role wins
-  (admin > editor > viewer).
+  If several mappings point at the same workspace, the one with the most
+  permissions wins (admin > editor > viewer; a custom role ranks by how many
+  permissions it holds).
 - **A manual membership** where a mapping points → **left exactly as it is**
   (role and source). Manual wins.
 - **An `'entra'` membership no mapping points at any more** (the user left the
@@ -461,8 +463,9 @@ their next attempt signs in normally.
 ### Timing
 
 - Changes apply at the user's **next Microsoft sign-in**, not immediately.
-- An existing BeamOS session stays valid for up to **7 days** (the session
-  JWT lifetime) with the memberships it had. Membership checks read the
+- A Microsoft session lasts at most **`SSO_SESSION_HOURS`** (default **12**,
+  `0` = the normal 7 days), counted from sign-in; switching workspace doesn't
+  extend it. Until it ends, the user keeps the memberships they had. Membership checks read the
   database on each request, so a removal or role change takes effect as soon
   as the user signs in again.
 - For leavers, don't wait for the next sign-in: deactivate them through SCIM

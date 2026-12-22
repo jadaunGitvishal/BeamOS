@@ -14,6 +14,8 @@
 
 const express = require('express');
 const router = express.Router();
+const { sessionUser, isPlatformRole } = require('../middleware/auth');
+const { accessContext } = require('../lib/tenancy');
 const path = require('path');
 const config = require('../config');
 const { asyncHandler } = require('../lib/async-handler');
@@ -28,22 +30,14 @@ async function requesterCanAccessContent(req, content) {
   try {
     const m = (req.headers.authorization || '').match(/^Bearer (.+)$/);
     if (!m) return false;
-    const jwt = require('jsonwebtoken');
-    const decoded = jwt.verify(m[1], config.jwtSecret, {
-      algorithms: ['HS256'],
-    });
-    if (!decoded || !decoded.id) return false;
+    // Ref 7: current role and access from the DB, never the token's own role claim.
+    const { user } = await sessionUser(m[1]);
+    if (!user) return false;
+    if (isPlatformRole(user.role)) return true;
+    if (!content.workspace_id) return false;
     const { db } = require('../db/database');
-    // Ref 5/8: this JWT check bypasses requireAuth, so apply the same per-request
-    // deactivation rule (a deactivated user's token unlocks nothing here).
-    const u = await db.prepare('SELECT deactivated_at FROM users WHERE id = ?').get(decoded.id);
-    if (!u || u.deactivated_at) return false;
-    if (decoded.role === 'platform_admin') return true;
-    return !!(await db
-      .prepare(
-        'SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ?',
-      )
-      .get(content.workspace_id, decoded.id));
+    const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(content.workspace_id);
+    return !!(ws && (await accessContext(user.id, user.role, ws)));
   } catch {
     return false;
   }

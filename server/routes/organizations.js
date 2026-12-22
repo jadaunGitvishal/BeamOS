@@ -14,6 +14,7 @@ const { renderXlsx, renderPdf } = require("../lib/report-export");
 const { parseLifetimeDays } = require("../lib/token-lifetime"); // Ref 34
 const config = require("../config"); // Ref 5: ssoTenantId gates SSO-only mode
 const { MAPPABLE_ROLES, MAX_CLAIM_LENGTH } = require("../lib/entra-role-sync"); // Ref 7
+const { parseRole, resolveRow, PREFIX } = require("../lib/custom-roles"); // Ref 7: custom roles
 const { REGION_LEVELS, MAX_REGION_DEPTH, REGIONAL_VIEWER, levelRank } = require("../lib/region-scope"); // Refs 49/67
 const { isDuplicateKeyError } = require("../lib/outage-format");
 const {
@@ -1122,9 +1123,11 @@ router.get(
     if (!org) return;
     const rows = await db
       .prepare(
-        `SELECT m.id, m.claim_value, m.workspace_id, w.name AS workspace_name, m.role, m.created_at
+        `SELECT m.id, m.claim_value, m.workspace_id, w.name AS workspace_name, m.role,
+                m.custom_role_id, cr.name AS custom_role_name, m.created_at
          FROM entra_role_mappings m
          LEFT JOIN workspaces w ON w.id = m.workspace_id
+         LEFT JOIN custom_roles cr ON cr.id = m.custom_role_id
          WHERE m.organization_id = ?
          ORDER BY m.claim_value, m.workspace_id IS NOT NULL, w.name, m.id`,
       )
@@ -1149,9 +1152,11 @@ router.post(
     }
 
     const role = typeof body.role === "string" ? body.role : "";
-    const level = Object.prototype.hasOwnProperty.call(MAPPABLE_ROLES, role) ? MAPPABLE_ROLES[role] : null;
+    // A custom role of this org ('custom:<id>') maps like a workspace role.
+    const custom = role.startsWith(PREFIX) ? await parseRole(db, role, org.id) : null;
+    const level = custom ? "workspace" : Object.prototype.hasOwnProperty.call(MAPPABLE_ROLES, role) ? MAPPABLE_ROLES[role] : null;
     if (!level) {
-      return res.status(400).json({ error: `role must be one of: ${Object.keys(MAPPABLE_ROLES).join(", ")}` });
+      return res.status(400).json({ error: `role must be one of: ${Object.keys(MAPPABLE_ROLES).join(", ")}, or a custom role of this organization` });
     }
 
     const rawWs = body.workspace_id;
@@ -1188,13 +1193,13 @@ router.post(
       result = await db.retryOnDeadlock(() => db.transaction(async (tx) => {
         const r = await tx
           .prepare(
-            "INSERT INTO entra_role_mappings (organization_id, claim_value, workspace_id, role, created_by) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO entra_role_mappings (organization_id, claim_value, workspace_id, role, custom_role_id, created_by) VALUES (?, ?, ?, ?, ?, ?)",
           )
-          .run(org.id, claimValue, ws ? ws.id : null, role, req.user.id);
+          .run(org.id, claimValue, ws ? ws.id : null, custom ? custom.role : role, custom ? custom.custom_role_id : null, req.user.id);
         await auditInTx(tx, {
           userId: req.user.id,
           action: "entra_role_mapping_created",
-          details: `org: ${org.name} (${org.id}), claim: ${claimValue}, role: ${role}, workspace: ${ws ? ws.id : "org-level"}`,
+          details: `org: ${org.name} (${org.id}), claim: ${claimValue}, role: ${custom ? custom.label : role}, workspace: ${ws ? ws.id : "org-level"}`,
           ipAddress: getClientIp(req),
           workspaceId: ws ? ws.id : null,
           organizationId: org.id,
@@ -1212,7 +1217,9 @@ router.post(
       claim_value: claimValue,
       workspace_id: ws ? ws.id : null,
       workspace_name: ws ? ws.name : null,
-      role,
+      role: custom ? custom.role : role,
+      custom_role_id: custom ? custom.custom_role_id : null,
+      custom_role_name: custom ? custom.name : null,
     });
   }),
 );
@@ -1227,7 +1234,7 @@ router.delete(
     const mapping =
       id &&
       (await db
-        .prepare("SELECT id, claim_value, role, workspace_id FROM entra_role_mappings WHERE id = ? AND organization_id = ?")
+        .prepare("SELECT id, claim_value, role, custom_role_id, workspace_id FROM entra_role_mappings WHERE id = ? AND organization_id = ?")
         .get(id, org.id));
     if (!mapping) return res.status(404).json({ error: "Mapping not found" });
     await db.prepare("DELETE FROM entra_role_mappings WHERE id = ? AND organization_id = ?").run(mapping.id, org.id);
@@ -1236,7 +1243,7 @@ router.delete(
     await auditOrWarn({
       userId: req.user.id,
       action: "entra_role_mapping_deleted",
-      details: `org: ${org.name} (${org.id}), claim: ${mapping.claim_value}, role: ${mapping.role}, workspace: ${mapping.workspace_id || "org-level"}`,
+      details: `org: ${org.name} (${org.id}), claim: ${mapping.claim_value}, role: ${(await resolveRow(db, mapping, org.id)).label}, workspace: ${mapping.workspace_id || "org-level"}`,
       target: String(mapping.id),
       ipAddress: getClientIp(req),
       workspaceId: mapping.workspace_id || null,
@@ -1245,5 +1252,8 @@ router.delete(
     res.json({ success: true });
   }),
 );
+
+// Ref 7: custom roles (/:orgId/roles).
+require("./organization-roles")(router);
 
 module.exports = router;

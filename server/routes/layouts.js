@@ -8,6 +8,8 @@ const { asyncHandler } = require('../lib/async-handler');
 // platform-shared pair (NULL user_id, NULL workspace_id) and are visible
 // everywhere, writable only by platform_admin.
 const { accessContext } = require('../lib/tenancy');
+const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { requirePermission } = require('../lib/permissions');
 const { toCsvRow } = require('../lib/csv');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
 
@@ -51,7 +53,7 @@ router.get('/', asyncHandler(async (req, res) => {
 // summarized as a count (Zone Count column) rather than exported row-by-row -
 // the full zones array is nested detail data, not summary table data, and
 // doesn't fit a flat export row.
-router.get('/export', asyncHandler(async (req, res) => {
+router.get('/export', requirePermission('data.export'), asyncHandler(async (req, res) => {
   const showTemplates = req.query.templates === 'true';
 
   let layouts;
@@ -136,7 +138,7 @@ async function checkLayoutRead(req, res) {
   return layout;
 }
 
-async function checkLayoutWrite(req, res) {
+async function checkLayoutWrite(req, res, permission = 'layouts.edit') {
   const layout = await db.prepare('SELECT * FROM layouts WHERE id = ?').get(req.params.id);
   if (!layout) { res.status(404).json({ error: 'Layout not found' }); return null; }
   if (layout.is_template) {
@@ -153,7 +155,7 @@ async function checkLayoutWrite(req, res) {
   const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(layout.workspace_id);
   const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
   if (!ctx) { res.status(403).json({ error: 'Access denied' }); return null; }
-  if (!ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  if (!can(ctx, permission)) {
     res.status(403).json({ error: 'Read-only access' }); return null;
   }
   return layout;
@@ -175,7 +177,7 @@ router.post('/', asyncHandler(async (req, res) => {
   // checkLayoutWrite() (PUT/DELETE/zones) already has - so a workspace_viewer
   // (and, once org-wide field_technician resolves to a viewer-equivalent
   // context, a technician) could create layouts. Match the sibling routes.
-  if (!req.actingAs && req.workspaceRole === 'workspace_viewer') {
+  if (!can(req, 'layouts.edit')) {
     return res.status(403).json({ error: 'Read-only access' });
   }
   const { name, width, height, zones } = req.body;
@@ -245,7 +247,7 @@ router.put('/:id', asyncHandler(async (req, res) => {
 
 // Delete layout
 router.delete('/:id', asyncHandler(async (req, res) => {
-  const layout = await checkLayoutWrite(req, res);
+  const layout = await checkLayoutWrite(req, res, 'layouts.delete');
   if (!layout) return;
   if (layout.is_template && !PLATFORM_ROLES.includes(req.user.role)) return res.status(403).json({ error: 'Cannot delete templates' });
 
@@ -318,7 +320,7 @@ router.post('/:id/duplicate', asyncHandler(async (req, res) => {
   // same viewer guard as POST / (create). The source only needs read access
   // (checkLayoutRead): "Use template" duplicates a platform template, which
   // checkLayoutWrite would reserve for platform admins.
-  if (!req.actingAs && req.workspaceRole === 'workspace_viewer') {
+  if (!can(req, 'layouts.edit')) {
     return res.status(403).json({ error: 'Read-only access' });
   }
   const source = await checkLayoutRead(req, res);
@@ -373,7 +375,7 @@ router.put('/device/:deviceId', asyncHandler(async (req, res) => {
   const deviceWs = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(device.workspace_id);
   const ctx = deviceWs && await accessContext(req.user.id, req.user.role, deviceWs);
   if (!ctx) return res.status(403).json({ error: 'Access denied' });
-  if (!ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  if (!can(ctx, 'devices.assign')) {
     return res.status(403).json({ error: 'Read-only access' });
   }
 

@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { showToast } from './toast.js';
 import { t, tn } from '../i18n.js';
+import { canInWorkspace } from '../permissions.js'; // Ref 7
 
 // Reusable resource-count formatter. Returns localized "1 device" / "N devices"
 // / "No devices" based on n. Generic so the same shape can wire users /
@@ -19,8 +20,10 @@ function formatResourceCount(n, keyBase, zeroKey) {
 // dropdown items so the two never drift - #19: the single view was missing these,
 // locking single-workspace users out of org settings (invite users, perms, slug).
 function adminIconsHtml(w) {
-  if (!w.can_admin) return '';
-  return `
+  // Ref 7: a custom role gets the icon of each permission it holds there.
+  const members = canInWorkspace(w, 'members.manage');
+  const rename = canInWorkspace(w, 'workspace.settings');
+  return `${members ? `
     <button class="workspace-switcher-members" type="button" data-members-id="${esc(w.id)}" aria-label="Manage members" title="Manage members">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
@@ -28,12 +31,12 @@ function adminIconsHtml(w) {
         <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
         <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
       </svg>
-    </button>
+    </button>` : ''}${rename ? `
     <button class="workspace-switcher-pencil" type="button" data-rename-id="${esc(w.id)}" aria-label="Rename workspace" title="Rename">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/>
       </svg>
-    </button>`;
+    </button>` : ''}`;
 }
 
 // Wire the manage-members + rename buttons within `scope`. `list` resolves a

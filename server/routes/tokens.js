@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const { db } = require('../db/database');
 const { generateToken, hashToken, displayPrefix } = require('../middleware/apiToken');
 const { accessContext } = require('../lib/tenancy');
+const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
 const { isZonedPlaylist } = require('../lib/agency-targets'); // #73: full-screen-only guardrail
 const { isPlatformRole } = require('../middleware/auth');       // #146: billing:read mint gate
 const { asyncHandler } = require('../lib/async-handler');
@@ -54,7 +55,7 @@ router.post('/', asyncHandler(async (req, res) => {
   if (!req.workspaceId || !req.workspace) return res.status(403).json({ error: 'No active workspace' });
   const ctx = await accessContext(req.user.id, req.user.role, req.workspace);
   if (!ctx) return res.status(403).json({ error: 'Access denied' });
-  if (!ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  if (!can(ctx, 'api_tokens.manage')) {
     return res.status(403).json({ error: 'Read-only access' });
   }
   const name = (req.body.name || '').trim();
@@ -148,6 +149,11 @@ router.delete('/:id', asyncHandler(async (req, res) => {
 router.put('/:id/targets', asyncHandler(async (req, res) => {
   const tok = await db.prepare('SELECT id, scope, workspace_id FROM api_tokens WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
   if (!tok) return res.status(404).json({ error: 'Token not found' });
+  // Ref 7: changing what a token reaches needs the same right as creating one, now.
+  const tokWs = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(tok.workspace_id);
+  if (!can(tokWs && await accessContext(req.user.id, req.user.role, tokWs), 'api_tokens.manage')) {
+    return res.status(403).json({ error: 'Read-only access' });
+  }
   if (tok.scope !== 'agency') return res.status(400).json({ error: 'only agency tokens have targets' });
   const ids = Array.isArray(req.body.target_playlist_ids) ? req.body.target_playlist_ids : [];
   if (!ids.length) return res.status(400).json({ error: 'target_playlist_ids must be a non-empty array' });
