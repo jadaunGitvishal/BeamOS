@@ -109,6 +109,7 @@ export async function render(container, workspaceId) {
         roles,
         onSuccess: (result) => {
           showToast(t('members.success.user_created', { email: result.email }), 'success');
+          window.dispatchEvent(new CustomEvent('members-changed')); // Ref 7: refresh /me (admin-needed banner)
           render(container, workspaceId);
         },
         mapError: mapMutationError,
@@ -266,6 +267,7 @@ function attachMutationHandlers(container, workspaceId) {
       try {
         await api.updateWorkspaceMemberRole(workspaceId, userId, newRole);
         showToast(t('members.success.role_changed'), 'success');
+        window.dispatchEvent(new CustomEvent('members-changed')); // Ref 7: refresh /me (admin-needed banner)
         render(container, workspaceId);
       } catch (err) {
         showToast(mapMutationError(err), 'error');
@@ -283,6 +285,7 @@ function attachMutationHandlers(container, workspaceId) {
       try {
         await api.removeWorkspaceMember(workspaceId, userId);
         showToast(t('members.success.member_removed', { name }), 'success');
+        window.dispatchEvent(new CustomEvent('members-changed')); // Ref 7: refresh /me (admin-needed banner)
         render(container, workspaceId);
       } catch (err) {
         showToast(mapMutationError(err), 'error');

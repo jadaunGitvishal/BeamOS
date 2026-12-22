@@ -573,6 +573,10 @@ export default {
   "authpolicy.disabled_toast": "SSO-only mode disabled",
 
   // Ref 7: Entra ID app role -> org/workspace role mappings
+  "admin_needed.title_one": "1 workspace has no workspace admin.",
+  "admin_needed.title_other": "{n} workspaces have no workspace admin.",
+  "admin_needed.body": "As an organization owner or admin you can still manage them. Open the members page to appoint one:",
+  "admin_needed.more": "and {n} more.",
   "roles.title": "Roles",
   "roles.subtitle": "Create roles for this organization, then give them to people in each workspace.",
   "roles.back": "Organization members",

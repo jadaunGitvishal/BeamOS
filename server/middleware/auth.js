@@ -113,9 +113,12 @@ async function sessionUser(token) {
   }
   if (decoded.recovery) return { user: recoveryUser(decoded) };
   if (decoded.mfa_pending || !decoded.id) return { user: null, error: 'mfa_required' };
-  const row = await db.prepare('SELECT id, email, role, deactivated_at FROM users WHERE id = ?').get(decoded.id);
+  const row = await db.prepare('SELECT id, email, role, must_change_password, deactivated_at FROM users WHERE id = ?').get(decoded.id);
   if (!row) return { user: null, error: 'User not found' };
   if (row.deactivated_at) return { user: null, error: 'account_deactivated' };
+  // As in requireAuth (#7): until the forced password change is done, the session opens
+  // nothing but the profile routes - none of which come through here.
+  if (row.must_change_password) return { user: null, error: 'password_change_required' };
   return { user: { id: row.id, email: row.email, role: row.role } };
 }
 

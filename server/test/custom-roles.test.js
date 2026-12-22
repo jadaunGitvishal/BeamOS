@@ -370,6 +370,31 @@ test('an API token never does more than its owner\'s custom role', async () => {
   assert.equal((await j('POST', '/api/playlists', { token: tok.body.token, body: { name: 'tok' } })).status, 403);
 });
 
+test('an agency key never does more than its owner\'s custom role, now', async () => {
+  const pl = (await j('POST', `/api/playlists?workspace_id=${W}`, { token: owner.token, body: { name: 'ref7-agency' } })).body.id;
+  assert.ok(pl, 'playlist created');
+  const content = crypto.randomUUID();
+  await db.prepare("INSERT INTO content (id, user_id, workspace_id, filename, filepath, mime_type) VALUES (?, ?, ?, 'ag.png', 'ref7-ag.png', 'image/png')").run(content, owner.id, W);
+  await hold(member, ['api_tokens.manage', 'playlists.edit', 'playlists.publish']);
+  const tok = await j('POST', `/api/tokens?workspace_id=${W}`, {
+    token: member.token, body: { name: 'agency', scope: 'agency', target_playlist_ids: [pl], auto_publish: true },
+  });
+  assert.equal(tok.status, 201, JSON.stringify(tok.body));
+  const add = () => j('POST', `/api/agency/playlists/${pl}/items`, { token: tok.body.token, body: { content_id: content } });
+  let r = await add();
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal(r.body.published, true, 'owner may publish: auto-publish applies');
+  await hold(member, ['api_tokens.manage', 'playlists.edit']);
+  r = await add();
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal(r.body.published, false, 'owner lost playlists.publish: lands as a draft');
+  await hold(member, ['api_tokens.manage']);
+  assert.equal((await add()).status, 403, 'owner lost playlists.edit: refused');
+  await hold(member, ['api_tokens.manage', 'playlists.edit']);
+  const up = await j('POST', '/api/agency/content', { token: tok.body.token });
+  assert.equal(up.status, 403, `owner lacks content.create: upload refused before the file is read (${JSON.stringify(up.body)})`);
+});
+
 test('fail-safe: an unknown role string, or a role of another org, is read-only', async () => {
   const post = () => j('POST', `/api/playlists?workspace_id=${W}`, { token: member.token, body: { name: 'no' } });
   await hold(member, PERMISSION_KEYS);
@@ -443,8 +468,35 @@ test('a pre-TOTP token (password only) opens no screenshot, content file or sock
   assert.ok(pending && jwt.decode(pending).mfa_pending, JSON.stringify(login.body));
   const dev = await addDevice('ref7-mfa', owner.id, W);
   assert.equal((await j('GET', `/api/devices/${dev}/screenshot?token=${pending}`)).status, 401);
+  const content = crypto.randomUUID();
+  await db.prepare("INSERT INTO content (id, user_id, workspace_id, filename, filepath, mime_type) VALUES (?, ?, ?, 'm.png', 'ref7-mfa.png', 'image/png')").run(content, owner.id, W);
+  assert.notEqual((await j('GET', `/api/content/${content}/file`, { token: u.token })).status, 403, 'the full session opens it');
+  assert.equal((await j('GET', `/api/content/${content}/file`, { token: pending })).status, 403, 'the pre-TOTP token does not');
   const s = ioClient(`${srv.base}/dashboard`, { auth: { token: pending }, transports: ['websocket'], forceNew: true, reconnection: false });
   sockets.push(s);
   const outcome = await new Promise((r) => { s.on('connect', () => r('connected')); s.on('connect_error', () => r('refused')); });
   assert.equal(outcome, 'refused');
+});
+
+test('a session still owing its forced password change opens no screenshot, content file or socket', async () => {
+  const u = await register('ref7mustchange', false);
+  await db.prepare("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_viewer')").run(W, u.id);
+  const dev = await addDevice('ref7-mcp', owner.id, W);
+  const content = crypto.randomUUID();
+  await db.prepare("INSERT INTO content (id, user_id, workspace_id, filename, filepath, mime_type) VALUES (?, ?, ?, 'c.png', 'ref7-mcp.png', 'image/png')").run(content, owner.id, W);
+  const shot = () => j('GET', `/api/devices/${dev}/screenshot?token=${u.token}`).then((r) => r.status);
+  const file = () => j('GET', `/api/content/${content}/file`, { token: u.token }).then((r) => r.status);
+  const socket = () => new Promise((r) => {
+    const s = ioClient(`${srv.base}/dashboard`, { auth: { token: u.token }, transports: ['websocket'], forceNew: true, reconnection: false });
+    sockets.push(s);
+    s.on('connect', () => r('connected'));
+    s.on('connect_error', () => r('refused'));
+  });
+  assert.equal(await shot(), 404, 'member passes the screenshot gate (no screenshot stored)');
+  assert.notEqual(await file(), 403);
+  assert.equal(await socket(), 'connected');
+  await db.prepare('UPDATE users SET must_change_password = 1 WHERE id = ?').run(u.id);
+  assert.equal(await shot(), 401);
+  assert.equal(await file(), 403);
+  assert.equal(await socket(), 'refused');
 });

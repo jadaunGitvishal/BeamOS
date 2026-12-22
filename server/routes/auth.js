@@ -1044,7 +1044,26 @@ router.get("/me", requireAuth, resolveTenancy, asyncHandler(async (req, res) => 
   // Refs 49/67: `access` says how the workspace is reached - 'direct' (a
   // workspace_members row; always wins), 'regional' (a regional_viewer scope),
   // 'org' (org_owner / org_admin / field_technician, org-wide) or 'platform'.
+  //
+  // Ref 7: needs_admin - the workspace has no workspace_admin (e.g. the Entra role sync
+  // removed the last one, which it always applies). Told only to the org owners and
+  // admins of its organization, who can still manage it and appoint one.
+  const orgManaged = accessible
+    .filter((w) => w.org_role === "org_owner" || w.org_role === "org_admin")
+    .map((w) => w.id);
+  const adminless = new Set(
+    orgManaged.length
+      ? (await db
+          .prepare(
+            `SELECT w.id FROM workspaces w
+             WHERE w.id IN (${orgManaged.map(() => "?").join(",")})
+               AND NOT EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id = w.id AND m.role = 'workspace_admin')`,
+          )
+          .all(...orgManaged)).map((r) => r.id)
+      : [],
+  );
   for (const w of accessible) {
+    if (adminless.has(w.id)) w.needs_admin = true;
     w.can_admin =
       isPlatformAdmin ||
       w.org_role === "org_owner" ||

@@ -437,6 +437,15 @@ line with their `roles` claim in one database transaction
 - **An `'entra'` membership no mapping points at any more** (the user left the
   group, the app role was unassigned, or the mapping was deleted, including an
   org's last mapping) → removed.
+- **The last workspace admin is not protected from the sync.** The manual
+  member routes refuse to remove or demote a workspace's last
+  `workspace_admin`; the sync applies the change anyway, because the identity
+  provider's revocation must win. The audit entry lists that workspace under
+  `left_without_admin`. Org owners and org admins of the organization still
+  manage the workspace, and until it has an admin again the app shows them a
+  warning banner with a link to its members page (`needs_admin: true` on that
+  workspace in `GET /api/auth/me`). Appointing an admin there clears it. See
+  [docs/rbac.md](rbac.md#entra-id-role-mapping-ref-7).
 - One audit entry, `entra_role_sync`, lists what was added, updated, removed
   or skipped, as org/workspace ids and roles only. It never contains the
   token, the claim values, the email or the `oid`. Nothing is written when
@@ -570,6 +579,7 @@ to them on its enterprise app. See [Part 4 → Entra setup](#entra-setup).
 ```bash
 SSO_TENANT_ID=<Directory (tenant) ID>          # enables Ref 5 tenant restriction (independent of Ref 9's ENTRA_TENANT_ID)
 MICROSOFT_CLIENT_ID=<login app's client ID>    # required id_token audience
+SSO_SESSION_HOURS=12                           # optional; Microsoft session length in hours (0-168, 0 = 7 days). Only with SSO_TENANT_ID
 ENTRA_REQUIRE_MFA=true                         # optional; requires the amr optional claim
 SCIM_DEFAULT_ORG_ROLE=field_technician         # optional; org role for provisioned users
 PUBLIC_BASE_URL=https://signage.example.com    # optional; used in SCIM meta.location
@@ -781,7 +791,10 @@ sending.
   Org/workspace roles from Entra app roles (Part 4) are applied at the user's
   next Microsoft sign-in, not when the group changes in Entra, and need
   `SSO_TENANT_ID`. `org_owner`, `field_technician` and platform roles can't be
-  mapped. The sync doesn't apply the manual routes' "last admin" guards.
+  mapped. The sync doesn't apply the manual routes' "last admin" guard: it can
+  leave a workspace without a `workspace_admin` (audited as
+  `left_without_admin`; org owners and admins see a warning until they appoint
+  one).
 - **No UI** for SCIM tokens or for deactivating/reactivating a user by hand.
   Both are API/SCIM only (`setUserDeactivated` is ready for an admin toggle).
 - **First SSO login of a provisioned user can mint a personal org.**

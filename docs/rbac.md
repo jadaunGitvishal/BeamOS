@@ -450,11 +450,28 @@ then on.
 **What the sync does not do.** It does not map `org_owner`,
 `field_technician` or platform roles. It does not read SCIM groups
 (`/scim/v2/Groups` is still `501`). It does not run for API tokens or service
-principals. It does not apply the "last admin" guards that the manual member
-routes apply, so an Entra change can remove the last `'entra'`
-`workspace_admin` of a workspace. The revocation must win, and org owners and admins
-still administer the workspace; the audit row lists it under
-`left_without_admin`.
+principals.
+
+**Entra wins over the last-admin rule.** The manual member routes refuse to
+demote or remove a workspace's last `workspace_admin` (`409`). The sync does not:
+when a user's `roles` claim no longer maps to `workspace_admin`, their `'entra'`
+admin membership is removed or demoted even if it was the last admin there.
+The identity provider's revocation always applies. Then:
+
+- The sync's `entra_role_sync` audit row lists the workspace under
+  `left_without_admin` (and the server logs a warning).
+- **Org owners and org admins** of that organization still manage the workspace
+  (they reach every workspace of their org) and can appoint a new admin from its
+  members page.
+- Until they do, the app shows them a **warning banner** naming each such
+  workspace, with a link to its members page. `GET /api/auth/me` marks those
+  workspaces `needs_admin: true` in `accessible_workspaces`, and only for org
+  owners and org admins of that organization. The banner clears as soon as the
+  workspace has a `workspace_admin` again.
+
+Tests: [`server/test/entra-role-signin.test.js`](../server/test/entra-role-signin.test.js)
+(removal applied and audited, warning shown and cleared, org admin appoints a
+new admin).
 
 Note: [`docs/entra-auth.md`](entra-auth.md) (Ref 9) is a separate feature:
 Entra ID service principal (machine-to-machine) API authentication. SCIM

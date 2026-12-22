@@ -394,18 +394,51 @@ test('a custom mapping needs a workspace, and a role of this org', async () => {
   assert.equal(await post({ role: 'custom:nope', workspace_id: W1 }), 400);
 });
 
-test('Entra removing a workspace\'s last admin applies, and the audit row says so', async () => {
+test('Entra removing a workspace\'s last admin applies and is audited; org owners/admins are warned, can appoint one, and the warning clears', async () => {
   const ws = crypto.randomUUID();
   await app.db.prepare('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)').run(ws, O, `ref7si-w3-${TAG}`);
   await app.db.prepare("INSERT INTO entra_role_mappings (organization_id, claim_value, workspace_id, role) VALUES (?, ?, ?, 'workspace_admin')").run(O, R('W3Admins'), ws);
   const email = newEmail('ref7silast');
   const u = (await msSignIn(email, [R('W3Admins')])).body.user;
   assert.equal((await customOf(u.id, ws)).role, 'workspace_admin');
+  // An org admin of O, and a plain viewer of the workspace (no org role).
+  const orgAdmin = await registerUser('ref7sioa', false);
+  await app.db.prepare("INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, 'org_admin')").run(O, orgAdmin.id);
+  const viewer = await registerUser('ref7siview', false);
+  await app.db.prepare("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_viewer')").run(ws, viewer.id);
+  const needsAdmin = async (who) => {
+    const me = await j('GET', '/api/auth/me', { token: who.token });
+    assert.equal(me.status, 200, JSON.stringify(me.body));
+    const entry = me.body.accessible_workspaces.find((w) => w.id === ws);
+    assert.ok(entry, 'workspace listed');
+    return entry.needs_admin === true;
+  };
+  assert.equal(await needsAdmin(orgAdmin), false, 'no warning while the workspace has an admin');
+
+  // The removal is applied and audited.
   await msSignIn(email, []);
   assert.equal(await customOf(u.id, ws), undefined);
   const audit = (await syncAudit(u.id)).map((a) => JSON.parse(a.details));
   assert.equal(audit[0].left_without_admin, undefined);
+  assert.deepEqual(audit[1].removed, [`ws:${ws}:workspace_admin`]);
   assert.deepEqual(audit[1].left_without_admin, [ws]);
+
+  // The warning: org owners and org admins see it; a workspace member does not.
+  assert.equal(await needsAdmin(orgAdmin), true, 'org admin is warned');
+  assert.equal(await needsAdmin(owner), true, 'org owner is warned');
+  assert.equal(await needsAdmin(viewer), false, 'a plain member is not told');
+
+  // The org admin can still manage the workspace and appoint a new admin.
+  const rename = await j('PATCH', `/api/workspaces/${ws}`, { token: orgAdmin.token, body: { name: `ref7si-w3b-${TAG}` } });
+  assert.equal(rename.status, 200, JSON.stringify(rename.body));
+  assert.equal((await j('GET', `/api/workspaces/${ws}/members`, { token: orgAdmin.token })).status, 200);
+  const appoint = await j('PUT', `/api/workspaces/${ws}/members/${viewer.id}`, { token: orgAdmin.token, body: { role: 'workspace_admin' } });
+  assert.equal(appoint.status, 200, JSON.stringify(appoint.body));
+  assert.equal((await customOf(viewer.id, ws)).role, 'workspace_admin');
+
+  // ...and the warning clears.
+  assert.equal(await needsAdmin(orgAdmin), false, 'warning gone once an admin is appointed');
+  assert.equal(await needsAdmin(owner), false);
 });
 
 test('a Microsoft session ends SSO_SESSION_HOURS after sign-in; switching workspace does not extend it', async () => {
