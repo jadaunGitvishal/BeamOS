@@ -36,6 +36,7 @@ const { verifyChain } = require('../lib/activity-chain');
 const { startInProcessApp } = require('./helpers/inprocess-app');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
 const { maxAuditId, waitForAuditRows } = require('./helpers/wait-for-audit');
+const { assertChain } = require('./helpers/audit-chain');
 
 const P = `ait-${randTag()}`;
 const id = (n) => `${P}-${n}`;
@@ -287,15 +288,8 @@ test('burst: 20 concurrent credential requests + 20 fire-and-forget rows -> no 5
   assert.deepEqual(byAction('registration_code_created').map((r) => /^code_id: ([^,]+),/.exec(r.details)[1]).sort(), kind('code').map((r) => r.json.id).sort());
   // Targets: every change is recorded and they chain [p1] -> ... -> final.
   const steps = byAction('api_token_targets_changed').map((r) => /targets: (\[[^\]]*\]) -> (\[[^\]]*\])$/.exec(r.details)).map((m) => ({ from: m[1], to: m[2] }));
-  let cur = list([F.pl[0]]);
-  const left = [...steps];
-  while (left.length) {
-    const i = left.findIndex((s) => s.from === cur);
-    assert.notEqual(i, -1, `targets chain broken at ${cur}: ${JSON.stringify(steps)}`);
-    cur = left.splice(i, 1)[0].to;
-  }
   const final = list((await app.db.prepare('SELECT playlist_id FROM api_token_targets WHERE token_id = ?').all(agency.json.id)).map((r) => r.playlist_id));
-  assert.equal(cur, final);
+  assertChain(steps, list([F.pl[0]]), final, 'targets');
   assert.equal(rows.filter((r) => r.action === 'burst_fire_and_forget' && r.details.startsWith(marker)).length, 20);
   // And the DB holds exactly what was answered.
   for (const t of tokenIds) assert.ok(await app.db.prepare('SELECT 1 FROM api_tokens WHERE id = ?').get(t));

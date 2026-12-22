@@ -52,6 +52,7 @@ const setupDashboardSocket = require('../ws/dashboardSocket');
 const { startInProcessApp } = require('./helpers/inprocess-app');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
 const { maxAuditId, waitForAuditRows } = require('./helpers/wait-for-audit');
+const { assertChain } = require('./helpers/audit-chain');
 
 const P = `cd-${randTag()}`;
 const id = (n) => `${P}-${n}`;
@@ -165,18 +166,6 @@ const step = (details) => {
   assert.ok(m, `targets row format: ${details}`);
   return { from: m[1], to: m[2] };
 };
-// Steps must chain from `start` to `final` with no gap (row ids follow the order the audit
-// writes landed, not commit order, so chain by value).
-function assertChain(steps, start, final) {
-  let cur = start;
-  const left = [...steps];
-  while (left.length) {
-    const i = left.findIndex((s) => s.from === cur);
-    assert.notEqual(i, -1, `a change from "${cur}" is missing: ${JSON.stringify(steps)}`);
-    cur = left.splice(i, 1)[0].to;
-  }
-  assert.equal(cur, final, `the recorded changes end at the final value (${JSON.stringify(steps)})`);
-}
 async function mkAgencyToken(targets) {
   const r = await call('POST', '/api/tokens', F.ownerToken, { name: `${P} agency ${randTag()}`, scope: 'agency', target_playlist_ids: targets });
   assert.equal(r.status, 201, r.text);

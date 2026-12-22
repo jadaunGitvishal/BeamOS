@@ -16,6 +16,9 @@ const config = require("../config"); // Ref 5: ssoTenantId gates SSO-only mode
 const { MAPPABLE_ROLES, MAX_CLAIM_LENGTH } = require("../lib/entra-role-sync"); // Ref 7
 const { REGION_LEVELS, MAX_REGION_DEPTH, REGIONAL_VIEWER, levelRank } = require("../lib/region-scope"); // Refs 49/67
 const { isDuplicateKeyError } = require("../lib/outage-format");
+const {
+  validateWorkspaceName, lockOrgForWorkspaceNames, workspaceNameTaken, DUP_WORKSPACE_NAME,
+} = require("../lib/workspace-name");
 
 function formatTimestamp(epochSeconds) {
   if (epochSeconds === null || epochSeconds === undefined) return "";
@@ -772,6 +775,65 @@ router.delete(
       null,
     );
     res.json({ success: true, workspaces_unassigned: unassigned });
+  }),
+);
+
+// ---- Workspaces ----
+// POST /:orgId/workspaces  { name, region_id? } - create a named workspace in this org
+// (PMI: one per territory). Same gate as regions: platform owner-role, or org_owner /
+// org_admin of THIS org (canManageOrgRegions); platform_operator, field_technician,
+// regional_viewer and workspace-level roles get 403. No workspace_members row is
+// added: org owners/admins already administer every workspace of their org, and
+// platform admins see them all.
+//
+// Names are unique per org, ignoring case and surrounding spaces (lib/workspace-name.js,
+// shared with PATCH /api/workspaces/:id). One transaction: the org row is locked so a
+// concurrent create/rename can't take the same name, region_id (optional) must be a
+// region of this org, and the workspace_created audit row comes last. Creating a
+// workspace is a grant - in a region it is visible to that region's viewers, and it
+// is visible to the org's admins either way - so no audit row means no workspace (503).
+router.post(
+  "/:orgId/workspaces",
+  asyncHandler(async (req, res) => {
+    const org = await loadOrgForRegions(req, res);
+    if (!org) return;
+    const body = req.body || {};
+    const { name, error } = validateWorkspaceName(body.name);
+    if (error) return res.status(400).json({ error });
+    const regionId = isBlank(body.region_id) ? null : body.region_id;
+    if (regionId !== null && typeof regionId !== "string") {
+      return res.status(400).json({ error: "region_id must be a region id or null" });
+    }
+
+    const id = crypto.randomUUID();
+    const refused = await db.retryOnDeadlock(() => db.transaction(async (tx) => {
+      await lockOrgForWorkspaceNames(tx, org.id);
+      if (await workspaceNameTaken(tx, org.id, name)) {
+        return { status: 409, body: { error: DUP_WORKSPACE_NAME } };
+      }
+      if (regionId) {
+        const region = await tx
+          .prepare("SELECT id FROM regions WHERE id = ? AND organization_id = ? FOR UPDATE")
+          .get(regionId, org.id);
+        if (!region) return { status: 400, body: { error: "Region not found in this organization" } };
+      }
+      await tx
+        .prepare("INSERT INTO workspaces (id, organization_id, name, created_by, region_id) VALUES (?, ?, ?, ?, ?)")
+        .run(id, org.id, name, req.user.id, regionId);
+      await auditInTx(tx, {
+        userId: req.user.id,
+        action: "workspace_created",
+        details: `org: ${org.name} (${org.id}), workspace: ${name} (${id}), region: ${regionId || "none"}`,
+        ipAddress: getClientIp(req),
+        workspaceId: id,
+        organizationId: org.id,
+      });
+      return null;
+    })());
+    if (refused) return res.status(refused.status).json(refused.body);
+
+    req.workspaceId = id; // attribute the generic request row to the new workspace
+    res.status(201).json({ id, organization_id: org.id, name, region_id: regionId });
   }),
 );
 

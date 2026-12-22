@@ -27,6 +27,7 @@ const { generateToken } = require('../middleware/auth');
 const { startInProcessApp } = require('./helpers/inprocess-app');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
 const { maxAuditId, waitForAuditRows } = require('./helpers/wait-for-audit');
+const { assertChain } = require('./helpers/audit-chain');
 
 // Before any router is required: routes/workspaces.js destructures sendEmail at load.
 let emailResult = { sent: false, reason: 'not_configured' };
@@ -115,19 +116,6 @@ async function assertNoSecrets(since, secrets) {
   for (const s of [...tokens, ...secrets].filter(Boolean).map(String)) {
     for (const r of rows) assert.ok(!`${r.action} ${r.details ?? ''}`.includes(s), `audit row ${r.id} (${r.action}) must not contain a secret`);
   }
-}
-
-// Steps "a -> b" must chain from `start` to `final` with no gap (row ids follow the
-// order the audit writes landed, not commit order, so chain by value).
-function assertChain(steps, start, final) {
-  let cur = start;
-  const left = [...steps];
-  while (left.length) {
-    const i = left.findIndex((s) => s.from === cur);
-    assert.notEqual(i, -1, `a change from "${cur}" is missing: ${JSON.stringify(steps)}`);
-    cur = left.splice(i, 1)[0].to;
-  }
-  assert.equal(cur, final, `the recorded changes end at the final value (${JSON.stringify(steps)})`);
 }
 
 // ---- 12 + 13. Entra role mappings ----

@@ -10,6 +10,9 @@ const fieldVisitUpload = require("../middleware/fieldVisitUpload");
 const { sanitizeString } = require("../middleware/sanitize");
 const { sanitizeCoords } = require("../lib/geo");
 const { isDuplicateKeyError } = require("../lib/outage-format");
+const {
+  validateWorkspaceName, workspaceNameKey, lockOrgForWorkspaceNames, workspaceNameTaken, DUP_WORKSPACE_NAME,
+} = require("../lib/workspace-name");
 const { reverseGeocode } = require("../lib/reverse-geocode");
 const {
   ticketSlaTargets,
@@ -44,7 +47,7 @@ function formatTimestamp(epochSeconds) {
 // canAccessWorkspace() which evaluate against the target workspace, not
 // req.workspaceRole.
 
-const NAME_MAX = 80;
+// Workspace name length + per-org uniqueness: lib/workspace-name.js (WORKSPACE_NAME_MAX = 80).
 const SLUG_MAX = 60;
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -91,15 +94,15 @@ router.patch(
     const updates = [];
     const values = [];
 
+    // Set when the name really changes (not just its case/spacing of itself): only
+    // then is it checked against the org's other workspaces (lib/workspace-name.js).
+    let checkName = null;
     if (req.body.name !== undefined) {
-      const name = String(req.body.name).trim();
-      if (!name) return res.status(400).json({ error: "Name cannot be empty" });
-      if (name.length > NAME_MAX)
-        return res
-          .status(400)
-          .json({ error: `Name must be ${NAME_MAX} characters or fewer` });
+      const { name, error } = validateWorkspaceName(req.body.name);
+      if (error) return res.status(400).json({ error });
       updates.push("name = ?");
       values.push(name);
+      if (workspaceNameKey(name) !== workspaceNameKey(ws.name)) checkName = name;
     }
 
     if (req.body.slug !== undefined) {
@@ -133,10 +136,20 @@ router.patch(
     updates.push("updated_at = UNIX_TIMESTAMP()");
     values.push(req.params.id);
 
+    // One transaction: the org row is locked before the name check, so a concurrent
+    // create/rename in the same org can't take the same name in between.
+    let nameTaken = false;
     try {
-      await db
-        .prepare(`UPDATE workspaces SET ${updates.join(", ")} WHERE id = ?`)
-        .run(...values);
+      nameTaken = await db.retryOnDeadlock(() => db.transaction(async (tx) => {
+        if (checkName) {
+          await lockOrgForWorkspaceNames(tx, ws.organization_id);
+          if (await workspaceNameTaken(tx, ws.organization_id, checkName, ws.id)) return true;
+        }
+        await tx
+          .prepare(`UPDATE workspaces SET ${updates.join(", ")} WHERE id = ?`)
+          .run(...values);
+        return false;
+      })());
     } catch (e) {
       // MySQL's duplicate-key error code (ER_DUP_ENTRY), replacing SQLite's SQLITE_CONSTRAINT_UNIQUE.
       if (e.code === "ER_DUP_ENTRY" || /Duplicate entry/i.test(e.message)) {
@@ -146,6 +159,7 @@ router.patch(
       }
       throw e;
     }
+    if (nameTaken) return res.status(409).json({ error: DUP_WORKSPACE_NAME });
 
     const updated = await db
       .prepare(

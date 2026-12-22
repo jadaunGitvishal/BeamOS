@@ -25,7 +25,7 @@ URL rather than the caller's active one.
 | `canWriteWorkspace(db, user, workspace)` | Write-access companion, sitting between the two above — platform staff, org_owner/org_admin, or workspace_admin/workspace_editor of the target workspace | Workspace-ticket routes reached by URL param |
 | `canAccessOrg(db, user, org)` | Platform staff, or an `organization_members` row (org_owner or org_admin) | Read access to an org's settings/regions/members by URL param |
 | `canAdminOrg(db, user, org)` | Platform admin, or **org_owner of this org specifically** (org_admin excluded) | Organization membership mutations — granting org_owner/org_admin is more consequential than workspace-level changes, so it's owner-only |
-| `canManageOrgRegions(db, user, org)` | Platform admin, or org_owner/org_admin of this org | Create/rename/delete regions, assign a workspace to a region |
+| `canManageOrgRegions(db, user, org)` | Platform admin, or org_owner/org_admin of this org | Create/rename/delete regions, assign a workspace to a region, create a workspace in the org |
 
 A tenth predicate, `isOrgAdmin`/`isOrgOwner`, backs the Express middleware
 variants (`requireWorkspaceRead`, `requireWorkspaceWrite`,
@@ -59,6 +59,7 @@ workspace_viewer), plus a **platform** tier that sits above both.
 | Manage this workspace's members | ❌ | ❌ | ✅ | ✅ | ✅ | ❌ | ✅ |
 | Generate device registration codes | ❌ | ❌ | ✅ | ✅ | ✅ | ❌ | ✅ |
 | Manage org-level regions | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ | ✅ |
+| Create a workspace in the org | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ | ✅ |
 | Grant/revoke org_owner or org_admin | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ✅ |
 | Act across every workspace in the org without a membership row | ❌ | ❌ | ❌ | ✅ | ✅ | n/a¹ | ✅ |
 | Access another organization entirely | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ (read/write, not admin) | ✅ |
@@ -208,6 +209,49 @@ fully deleted via the real `deleteUserCascade` admin path (`DELETE
 /api/auth/users/:id`), not left as orphaned rows; confirmed gone via a
 post-delete lookup. The demo ticket used earlier was closed. Nothing in
 this section is live production data.)*
+
+## Creating workspaces in an organization
+
+An organization starts with one workspace, "Default" (created with the org by
+`POST /api/admin/orgs`, or by self-signup). More are added one at a time:
+
+```
+POST /api/organizations/{orgId}/workspaces
+Authorization: Bearer <session JWT>          (API tokens are refused on /api/organizations)
+{ "name": "Delhi North", "region_id": "<region id>" }     region_id is optional
+
+201 { "id", "organization_id", "name", "region_id" }
+```
+
+- **Who:** `canManageOrgRegions` — platform admin, or org_owner / org_admin of
+  *this* organization. Everyone else gets **403**: workspace_admin /
+  workspace_editor / workspace_viewer (workspace roles never create
+  workspaces), regional_viewer, field_technician, platform_operator, and the
+  owner or admin of a different organization. **404** for an unknown org.
+- **Name:** trimmed, 1–80 characters (**400** otherwise), and unique within
+  the organization ignoring case and surrounding spaces — `" delhi NORTH "`
+  clashes with `Delhi North` (**409**). Other organizations may use the same
+  name. Renaming (`PATCH /api/workspaces/{id}`, workspace_admin and up)
+  follows the same rule; changing only the case of a workspace's own name is
+  allowed.
+- **region_id:** must be a region of this organization (**400** otherwise);
+  omitted, `null` or `""` means no region. A workspace with no region is
+  invisible to every regional viewer — assign one later under *Settings →
+  Regions → Workspace assignments*.
+- **Membership:** none is added for the creator. org_owner / org_admin already
+  administer every workspace of their org, and platform admins see all of
+  them; give anyone else access through the workspace's members page.
+- **Audit:** `workspace_created` (`org: … (id), workspace: … (id), region: …|none`),
+  written in the same transaction as the workspace. If the audit write fails,
+  nothing is created and the request gets **503** `AUDIT_UNAVAILABLE`.
+- **Portal:** *Create workspace* on the organization page (Admin →
+  Organizations, or Settings → Organization), shown to the same roles. It
+  warns, but doesn't block, when no region is picked.
+- **Limits:** no plan or subscription caps the number of workspaces.
+
+Tests: [`server/test/org-workspace-create.test.js`](../server/test/org-workspace-create.test.js),
+plus the audit-failure case in
+[`server/test/audit-in-tx-access.test.js`](../server/test/audit-in-tx-access.test.js).
 
 <a id="known-gap-no-azure-ad--entra-id-group-to-role-mapping"></a>
 

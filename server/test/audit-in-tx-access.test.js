@@ -9,7 +9,8 @@
 //
 // Routes: org member add / role, workspace member role, invite create / accept, Entra
 // role mapping create, region scopes, region move, workspace -> region, token-lifetime
-// policy, SSO-only, admin.js membership move / upsert / role and POST /orgs.
+// policy, SSO-only, admin.js membership move / upsert / role and POST /orgs, and
+// POST /api/organizations/:orgId/workspaces.
 //
 // Failure injection: helpers/fail-audit-in-tx.js (loaded first) - failNextAuditInTx arms
 // one in-transaction failure, failNextPostCommitAudit one post-commit (appendEntry)
@@ -429,6 +430,22 @@ test('admin membership move / upsert / role and POST /orgs: grants in-transactio
   const row = await oneRow(since, 'admin_create_org');
   assert.equal(row.details, `org: ${name}`);
   assert.equal(row.organization_id, created.json.id);
+});
+
+test('workspace create (POST /api/organizations/:orgId/workspaces): audit failure -> 503, no workspace; next attempt -> one row', async () => {
+  const owner = await mkUser();
+  const o = await mkOrg(owner);
+  const region = await mkRegion(o.orgId, 'Territory', 'territory');
+  const name = `${P} territory ws ${randTag()}`;
+  const url = `/api/organizations/${o.orgId}/workspaces`;
+  await assertFailureNotApplied(o.orgId, 'workspace_created', () => call('POST', url, owner.token, { name, region_id: region }));
+  const since = await maxAuditId(app.db);
+  const created = await call('POST', url, owner.token, { name, region_id: region });
+  assert.equal(created.status, 201, created.text);
+  const row = await oneRow(since, 'workspace_created');
+  assert.equal(row.details, `org: ${o.orgName} (${o.orgId}), workspace: ${name} (${created.json.id}), region: ${region}`);
+  assert.equal(row.workspace_id, created.json.id);
+  assert.equal(row.organization_id, o.orgId);
 });
 
 // ---- races fixed in this batch ----

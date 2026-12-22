@@ -23,6 +23,7 @@ import { t } from '../i18n.js';
 import { showToast } from '../components/toast.js';
 import { openAddOrgMemberModal } from '../components/org-member-add-modal.js';
 import { openRegionScopeModal } from '../components/region-scope-modal.js'; // Refs 49/67
+import { openCreateWorkspaceModal } from '../components/org-workspace-create-modal.js';
 import { isPlatformAdmin } from '../utils.js';
 
 export async function render(container, orgId) {
@@ -96,10 +97,26 @@ export async function render(container, orgId) {
   // to directly.
   const orgName = new URLSearchParams(location.hash.split('?')[1] || '').get('name') || '';
 
+  // Create workspace: same tier as regions (canScopes = the server's canManageOrgRegions:
+  // platform admin, or org_owner / org_admin of this org).
+  headerActions.style.display = 'flex';
+  headerActions.style.gap = '8px';
+  headerActions.innerHTML = `
+    ${canScopes ? `<button class="btn btn-secondary" id="createOrgWorkspaceBtn">${t('org_workspace.button.create')}</button>` : ''}
+    ${canAdmin ? `<button class="btn btn-primary" id="addOrgMemberBtn">${t('org_members.button.add')}</button>` : ''}
+  `;
+  if (canScopes) {
+    document.getElementById('createOrgWorkspaceBtn').addEventListener('click', () => {
+      openCreateWorkspaceModal({ id: orgId, name: orgName }, {
+        onSuccess: (result) => {
+          showToast(t('org_workspace.success', { name: result.name }), 'success');
+          // The workspace switcher is built at page load; reload so it lists the new one.
+          window.location.reload();
+        },
+      });
+    });
+  }
   if (canAdmin) {
-    headerActions.innerHTML = `
-      <button class="btn btn-primary" id="addOrgMemberBtn">${t('org_members.button.add')}</button>
-    `;
     document.getElementById('addOrgMemberBtn').addEventListener('click', () => {
       openAddOrgMemberModal({ id: orgId, name: orgName }, {
         onSuccess: (result) => {
