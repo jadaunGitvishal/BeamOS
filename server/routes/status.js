@@ -18,6 +18,8 @@ const { getMaintenanceStats } = require("../db/database");
 const heartbeat = require("../services/heartbeat");
 const appSettings = require("../lib/app-settings");
 const { asyncHandler } = require("../lib/async-handler");
+const { applyWhiteLabel } = require("../lib/white-label");
+const { AuditUnavailableError } = require("../services/activity");
 
 // Public status page
 router.get("/", (req, res) => {
@@ -454,6 +456,7 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
     kiosk: {},
   };
 
+  let whiteLabel = null;
   const importDb = db.transaction(async (tx) => {
     // Import devices (as offline, unlinked - they'll need re-pairing)
     for (const d of data.devices || []) {
@@ -774,43 +777,12 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
       );
     }
 
-    // Import white label - UPSERT into the importer's current workspace.
+    // White label: the same rules as POST /api/white-label (lib/white-label.js).
+    // Without workspace admin the section is skipped; without platform admin
+    // custom_domain / custom_css are skipped. Both are reported in the response.
+    // Kept LAST in this transaction: it writes the audit row (auditInTx rule 1).
     if (data.white_label && workspaceId) {
-      const wl = data.white_label;
-      const existing = await tx
-        .prepare("SELECT id FROM white_labels WHERE workspace_id = ?")
-        .get(workspaceId);
-      if (existing) {
-        await tx.prepare(
-          `UPDATE white_labels SET brand_name=?, logo_url=?, favicon_url=?, primary_color=?, bg_color=?, custom_domain=?, custom_css=?, hide_branding=?, updated_at=UNIX_TIMESTAMP() WHERE workspace_id=?`,
-        ).run(
-          wl.brand_name || "BeamOS",
-          wl.logo_url || null,
-          wl.favicon_url || null,
-          wl.primary_color || "#3B82F6",
-          wl.bg_color || "#111827",
-          wl.custom_domain || null,
-          wl.custom_css || null,
-          wl.hide_branding || 0,
-          workspaceId,
-        );
-      } else {
-        await tx.prepare(
-          `INSERT INTO white_labels (id, user_id, workspace_id, brand_name, logo_url, favicon_url, primary_color, bg_color, custom_domain, custom_css, hide_branding) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).run(
-          uuid.v4(),
-          userId,
-          workspaceId,
-          wl.brand_name || "BeamOS",
-          wl.logo_url || null,
-          wl.favicon_url || null,
-          wl.primary_color || "#3B82F6",
-          wl.bg_color || "#111827",
-          wl.custom_domain || null,
-          wl.custom_css || null,
-          wl.hide_branding || 0,
-        );
-      }
+      whiteLabel = await applyWhiteLabel(tx, req, data.white_label, { mode: "import" });
     }
   });
 
@@ -936,12 +908,17 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
       }),
     )).filter(Boolean);
 
+    const skipped = whiteLabel ? whiteLabel.skipped : [];
     res.json({
       success: true,
       message: "Import complete",
       stats,
       device_pairings: devicePairings,
+      skipped,
       notes: [
+        ...(skipped.length
+          ? [`Not imported (needs ${skipped.includes("white_label") ? "workspace admin" : "platform admin"}): ${skipped.join(", ")}.`]
+          : []),
         "Devices need to be re-paired. Use the pairing codes below or re-pair from the Displays page.",
         stats.files_restored
           ? `${stats.files_restored} content files restored from export.`
@@ -950,6 +927,9 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
       ],
     });
   } catch (err) {
+    if (err instanceof AuditUnavailableError) {
+      return res.status(503).json({ error: err.message, code: err.code });
+    }
     console.error("Import error:", err);
     res.status(500).json({ error: "Import failed: " + err.message });
   }
