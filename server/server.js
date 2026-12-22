@@ -580,44 +580,62 @@ app.get(
 // Stripe billing routes (checkout, portal)
 app.use("/api/stripe", stripeRouter);
 
-// Screenshot route (before protected routes - needs custom auth for img tags)
+// Screenshot route (before protected routes: an <img> tag cannot send an
+// Authorization header). Two ways in, both resolved to a user:
+//   - Authorization: Bearer <session JWT>   (API / fetch callers)
+//   - a short-lived signed URL (lib/screenshot-url.js) minted by GET /api/devices
+//     and GET /api/devices/:id for the <img> tags of the device list and detail.
+// Either way the access check is the one GET /api/devices/:id uses: the device's
+// workspace and accessContext (direct member, org owner/admin, platform staff,
+// field technician, regional viewer in scope), re-run on every request.
 const { verifyToken } = require("./middleware/auth");
+const screenshotUrl = require("./lib/screenshot-url");
 app.get(
   "/api/devices/:id/screenshot",
   asyncHandler(async (req, res) => {
-    let user = null;
+    const { db } = require("./db/database");
+    let userId = null;
     const authHeader = req.headers.authorization;
-    const tokenParam = req.query.token;
-    const token = authHeader?.startsWith("Bearer ")
-      ? authHeader.split(" ")[1]
-      : tokenParam;
-    if (!token)
+    if (authHeader?.startsWith("Bearer ")) {
+      let decoded;
+      try {
+        decoded = verifyToken(authHeader.split(" ")[1]);
+      } catch {
+        return res.status(401).json({ error: "Invalid or expired token" });
+      }
+      // Same rule as requireAuth: a token that has not finished sign-in is no session.
+      if (decoded.mfa_pending)
+        return res.status(401).json({ error: "mfa_required" });
+      userId = decoded.id;
+    } else if (screenshotUrl.hasSignedParams(req.query)) {
+      userId = screenshotUrl.verifyScreenshotSignature(req.params.id, req.query);
+      if (!userId)
+        return res.status(401).json({ error: "Invalid or expired link" });
+    } else {
       return res.status(401).json({ error: "Authentication required" });
-    try {
-      const decoded = verifyToken(token);
-      const { db } = require("./db/database");
-      user = await db
-        .prepare("SELECT id, role, deactivated_at FROM users WHERE id = ?")
-        .get(decoded.id);
-      if (!user) return res.status(401).json({ error: "User not found" });
-      // Ref 5/8: this route verifies the JWT itself (bypassing requireAuth), so it
-      // must apply the same per-request deactivation check.
-      if (user.deactivated_at)
-        return res.status(401).json({ error: "account_deactivated" });
-    } catch {
-      return res.status(401).json({ error: "Invalid or expired token" });
     }
-    const { db: sdb } = require("./db/database");
-    const device = await sdb
-      .prepare("SELECT user_id FROM devices WHERE id = ?")
+    const user = await db
+      .prepare("SELECT id, role, deactivated_at FROM users WHERE id = ?")
+      .get(userId);
+    if (!user) return res.status(401).json({ error: "User not found" });
+    // Ref 5/8: this route verifies identity itself (bypassing requireAuth), so it
+    // must apply the same per-request deactivation check.
+    if (user.deactivated_at)
+      return res.status(401).json({ error: "account_deactivated" });
+
+    const device = await db
+      .prepare("SELECT workspace_id FROM devices WHERE id = ?")
       .get(req.params.id);
     if (!device) return res.status(404).json({ error: "Device not found" });
-    if (
-      !["admin", "superadmin"].includes(user.role) &&
-      device.user_id &&
-      device.user_id !== user.id
-    )
-      return res.status(403).json({ error: "Access denied" });
+    if (!device.workspace_id)
+      return res.status(403).json({ error: "Device not assigned to a workspace" });
+    const { accessContext } = require("./lib/tenancy");
+    const ws = await db
+      .prepare("SELECT * FROM workspaces WHERE id = ?")
+      .get(device.workspace_id);
+    const ctx = ws && (await accessContext(user.id, user.role, ws));
+    if (!ctx) return res.status(403).json({ error: "Access denied" });
+
     // Serve from memory if available (device online), otherwise from disk (offline snapshot)
     const deviceSocket = require("./ws/deviceSocket");
     const memScreenshot = deviceSocket.lastScreenshots?.[req.params.id];
@@ -627,7 +645,7 @@ app.get(
       res.set("Cache-Control", "no-cache");
       return res.send(buffer);
     }
-    const screenshot = await sdb
+    const screenshot = await db
       .prepare(
         "SELECT * FROM screenshots WHERE device_id = ? ORDER BY captured_at DESC LIMIT 1",
       )
@@ -940,6 +958,11 @@ async function boot() {
   if (isProd && config.fieldOtpEnabled) {
     throw new Error(
       "FIELD_OTP_ENABLED cannot be used in production: the field OTP is a development/test placeholder",
+    );
+  }
+  if (!screenshotUrl.secretUsable()) {
+    console.warn(
+      "[screenshot-url] JWT_SECRET is empty or a placeholder: signed screenshot URLs are disabled (screenshots need an Authorization header)",
     );
   }
   const { db, initDb } = require("./db/database");

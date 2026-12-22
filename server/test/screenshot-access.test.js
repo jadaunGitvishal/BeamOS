@@ -1,0 +1,213 @@
+'use strict';
+
+// GET /api/devices/:id/screenshot (server.js) and its signed URLs
+// (lib/screenshot-url.js, minted by GET /api/devices and GET /api/devices/:id).
+//
+// The route is registered before the authenticated routers (an <img> tag cannot send
+// an Authorization header), so it is exercised on a spawned real server.js. Access is
+// the device's workspace read check, the same as GET /api/devices/:id:
+//   no access -> 403, member / viewer / regional viewer in scope -> allowed,
+//   regional viewer out of scope -> 403, device in no workspace -> 403.
+// Credentials: Authorization header or a signed URL; ?token= is not accepted.
+// Signed URLs are refused (and not minted) when the server secret is empty or the
+// documented placeholder.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const config = require('../config');
+const { db } = require('../db/database');
+const { generateToken } = require('../middleware/auth');
+const { startServer } = require('./helpers/spawn-server');
+const { randTag, cleanupUsers } = require('./helpers/disposable');
+const shot = require('../lib/screenshot-url');
+
+const P = `shot-${randTag()}`;
+const PLACEHOLDER = 'set-a-long-random-string';
+const JPEG = Buffer.from('ffd8ffe000104a46494600010100000100010000ffd9', 'hex');
+let srv;
+const userIds = [];
+const U = {};
+const W = {};
+const D = {};
+
+async function mkUser(key) {
+  const id = `${P}-${key}-${randTag()}`;
+  const email = `${id}@x.local`;
+  await db.prepare("INSERT INTO users (id, email, name, password_hash, auth_provider, role) VALUES (?, ?, ?, 'x', 'local', 'user')").run(id, email, id);
+  userIds.push(id);
+  U[key] = { id, email, token: generateToken({ id, email, role: 'user' }, null) };
+  return U[key];
+}
+
+const get = (p, headers = {}) => fetch(`${srv.base}${p}`, { headers });
+const bearer = (u) => ({ authorization: `Bearer ${u.token}` });
+const shotPath = (dev) => `/api/devices/${encodeURIComponent(dev)}/screenshot`;
+
+test.before(async () => {
+  srv = await startServer({ name: 'screenshot-access', env: { JWT_SECRET: config.jwtSecret } });
+
+  const owner = await mkUser('owner');
+  for (const k of ['member', 'viewer', 'rvIn', 'rvOut', 'outsider', 'gone']) await mkUser(k);
+
+  const orgId = crypto.randomUUID();
+  await db.prepare("INSERT INTO organizations (id, name, owner_user_id, plan_id, subscription_status) VALUES (?, ?, ?, 'enterprise', 'active')").run(orgId, `${P} org`, owner.id);
+  await db.prepare("INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, 'org_owner')").run(orgId, owner.id);
+  const R = { in: crypto.randomUUID(), out: crypto.randomUUID() };
+  for (const [k, id] of Object.entries(R)) {
+    await db.prepare("INSERT INTO regions (id, organization_id, name, level) VALUES (?, ?, ?, 'territory')").run(id, orgId, `${P}-${k}`);
+  }
+  W.a = crypto.randomUUID();
+  W.b = crypto.randomUUID();
+  await db.prepare('INSERT INTO workspaces (id, organization_id, name, created_by, region_id) VALUES (?, ?, ?, ?, ?)').run(W.a, orgId, `${P} ws-a`, owner.id, R.in);
+  await db.prepare('INSERT INTO workspaces (id, organization_id, name, created_by, region_id) VALUES (?, ?, ?, ?, ?)').run(W.b, orgId, `${P} ws-b`, owner.id, R.out);
+  await db.prepare("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_editor')").run(W.a, U.member.id);
+  await db.prepare("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_viewer')").run(W.a, U.viewer.id);
+  await db.prepare("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_editor')").run(W.a, U.gone.id);
+  for (const [u, region] of [[U.rvIn, R.in], [U.rvOut, R.out]]) {
+    await db.prepare("INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, 'regional_viewer')").run(orgId, u.id);
+    await db.prepare('INSERT INTO region_viewer_scopes (organization_id, user_id, region_id) VALUES (?, ?, ?)').run(orgId, u.id, region);
+  }
+
+  // Provisioned devices carry no user_id. D.shot has a screenshot on disk; D.none has none.
+  D.shot = `${P}-dev-shot`;
+  D.none = `${P}-dev-none`;
+  D.loose = `${P}-dev-loose`;
+  for (const [id, ws] of [[D.shot, W.a], [D.none, W.a], [D.loose, null]]) {
+    await db.prepare("INSERT INTO devices (id, user_id, workspace_id, name, status, created_at) VALUES (?, NULL, ?, ?, 'offline', UNIX_TIMESTAMP())").run(id, ws, id);
+  }
+  const dir = path.join(srv.dataDir, 'uploads', 'screenshots');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = `${P}.jpg`;
+  fs.writeFileSync(path.join(dir, file), JPEG);
+  await db.prepare('INSERT INTO screenshots (device_id, filepath, captured_at) VALUES (?, ?, UNIX_TIMESTAMP())').run(D.shot, file);
+});
+
+test.after(async () => {
+  try {
+    await db.prepare('DELETE FROM screenshots WHERE device_id LIKE ?').run(`${P}-%`);
+    await db.prepare('DELETE FROM devices WHERE id LIKE ?').run(`${P}-%`);
+    await cleanupUsers(db, [...userIds].reverse());
+  } finally {
+    if (srv) await srv.stop();
+    await db.close();
+  }
+});
+
+test('no credential -> 401; ?token= with a valid session token is not accepted', async () => {
+  assert.equal((await get(shotPath(D.shot))).status, 401);
+  const r = await get(`${shotPath(D.shot)}?token=${encodeURIComponent(U.member.token)}`);
+  assert.equal(r.status, 401);
+});
+
+test('a token that has not finished sign-in (MFA pending) is refused', async () => {
+  const { generateMfaPendingToken } = require('../middleware/auth');
+  const r = await get(shotPath(D.shot), { authorization: `Bearer ${generateMfaPendingToken({ id: U.member.id })}` });
+  assert.equal(r.status, 401);
+  assert.equal((await r.json()).error, 'mfa_required');
+});
+
+test('workspace read access decides: member / viewer / regional viewer in scope allowed; others 403', async () => {
+  for (const k of ['owner', 'member', 'viewer', 'rvIn']) {
+    const r = await get(shotPath(D.shot), bearer(U[k]));
+    assert.equal(r.status, 200, `${k}: ${r.status}`);
+    assert.equal(r.headers.get('content-type'), 'image/jpeg');
+  }
+  for (const k of ['outsider', 'rvOut']) {
+    const r = await get(shotPath(D.shot), bearer(U[k]));
+    assert.equal(r.status, 403, `${k}: ${r.status}`);
+  }
+});
+
+test('allowed caller, no screenshot yet -> 404; device in no workspace -> 403; unknown device -> 404', async () => {
+  assert.equal((await get(shotPath(D.none), bearer(U.member))).status, 404);
+  assert.equal((await get(shotPath(D.loose), bearer(U.member))).status, 403);
+  assert.equal((await get(shotPath(`${P}-missing`), bearer(U.member))).status, 404);
+});
+
+test('device list and detail carry a signed screenshot_url that loads without a header', async () => {
+  const token = generateToken({ id: U.member.id, email: U.member.email, role: 'user' }, W.a);
+  const list = await (await get('/api/devices', { authorization: `Bearer ${token}` })).json();
+  const row = list.find((d) => d.id === D.shot);
+  assert.ok(row && typeof row.screenshot_url === 'string', 'list row has screenshot_url');
+  assert.match(row.screenshot_url, /^\/api\/devices\/[^?]+\/screenshot\?uid=.+&exp=\d+&sig=/);
+  assert.equal((await get(row.screenshot_url)).status, 200);
+
+  const detail = await (await get(`/api/devices/${D.shot}`, { authorization: `Bearer ${token}` })).json();
+  assert.equal((await get(detail.screenshot_url)).status, 200);
+});
+
+test('signed URL: expired, tampered, or for another device -> 401', async () => {
+  const valid = shot.signScreenshotUrl(D.shot, U.member.id);
+  assert.equal((await get(valid)).status, 200);
+
+  const expired = shot.signScreenshotUrl(D.shot, U.member.id, { now: Date.now() - (shot.TTL_SECONDS + 5) * 1000 });
+  assert.equal((await get(expired)).status, 401);
+
+  const u = new URL(valid, 'http://x');
+  u.searchParams.set('uid', U.owner.id); // signature no longer matches
+  assert.equal((await get(`${u.pathname}${u.search}`)).status, 401);
+
+  const other = new URL(shot.signScreenshotUrl(D.none, U.member.id), 'http://x');
+  assert.equal((await get(`${shotPath(D.shot)}${other.search}`)).status, 401);
+
+  // An expiry further ahead than any URL the server mints is refused too.
+  const far = new URL(valid, 'http://x');
+  far.searchParams.set('exp', String(Math.floor(Date.now() / 1000) + 86400));
+  assert.equal((await get(`${far.pathname}${far.search}`)).status, 401);
+});
+
+test('signed URL re-checks its user: access removed -> 403, account deactivated -> 401', async () => {
+  const url = shot.signScreenshotUrl(D.shot, U.gone.id);
+  assert.equal((await get(url)).status, 200);
+  await db.prepare('DELETE FROM workspace_members WHERE workspace_id = ? AND user_id = ?').run(W.a, U.gone.id);
+  assert.equal((await get(url)).status, 403);
+
+  const vurl = shot.signScreenshotUrl(D.shot, U.viewer.id);
+  await db.prepare('UPDATE users SET deactivated_at = UNIX_TIMESTAMP() WHERE id = ?').run(U.viewer.id);
+  try {
+    assert.equal((await get(vurl)).status, 401);
+  } finally {
+    await db.prepare('UPDATE users SET deactivated_at = NULL WHERE id = ?').run(U.viewer.id);
+  }
+});
+
+test('lib: signing is refused for an empty, unset or placeholder secret', () => {
+  for (const secret of ['', '   ', undefined, null, PLACEHOLDER]) {
+    assert.equal(shot.secretUsable(secret), false, String(secret));
+    assert.equal(shot.signScreenshotUrl('d1', 'u1', { secret }), null, String(secret));
+  }
+  // A URL signed with the placeholder is not accepted under the placeholder either.
+  const good = shot.signScreenshotUrl('d1', 'u1', { secret: 'a-real-secret' });
+  const q = Object.fromEntries(new URL(good, 'http://x').searchParams);
+  assert.equal(shot.verifyScreenshotSignature('d1', q, { secret: 'a-real-secret' }), 'u1');
+  assert.equal(shot.verifyScreenshotSignature('d1', q, { secret: PLACEHOLDER }), null);
+  assert.equal(shot.verifyScreenshotSignature('d1', q, { secret: '' }), null);
+});
+
+test('server with the placeholder secret: warns at startup, mints no URLs, accepts none; the header still works', async () => {
+  const weak = await startServer({ name: 'screenshot-placeholder', env: { JWT_SECRET: PLACEHOLDER } });
+  try {
+    await weak.waitForOutput(/signed screenshot URLs are disabled/, 10000);
+    const jwt = require('jsonwebtoken');
+    const token = jwt.sign({ id: U.member.id, email: U.member.email, role: 'user', current_workspace_id: W.a }, PLACEHOLDER, { algorithm: 'HS256', expiresIn: '1h' });
+    const list = await (await fetch(`${weak.base}/api/devices`, { headers: { authorization: `Bearer ${token}` } })).json();
+    const row = list.find((d) => d.id === D.shot);
+    assert.ok(row, 'device listed');
+    assert.equal(row.screenshot_url, null);
+
+    // A URL carrying a correct placeholder-keyed signature is still refused.
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    const key = crypto.createHmac('sha256', PLACEHOLDER).update('beamos:screenshot-url:v1').digest();
+    const sig = crypto.createHmac('sha256', key).update(`${D.shot}.${U.member.id}.${exp}`).digest('base64url');
+    const placeholderSigned = `${shotPath(D.shot)}?${new URLSearchParams({ uid: U.member.id, exp: String(exp), sig })}`;
+    assert.equal((await fetch(`${weak.base}${placeholderSigned}`)).status, 401);
+
+    assert.equal((await fetch(`${weak.base}${shotPath(D.shot)}`, { headers: { authorization: `Bearer ${token}` } })).status, 404,
+      'header form passes the access check (this server has no screenshot file on disk)');
+  } finally {
+    await weak.stop();
+  }
+});
