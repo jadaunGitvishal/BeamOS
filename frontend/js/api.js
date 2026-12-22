@@ -81,6 +81,11 @@ export const api = {
   // Regions (Phase 3 Stage A). Org-level: org_owner/org_admin (or platform admin)
   // of the org, enforced server-side (canManageOrgRegions).
   getOrgRegions: (orgId) => request(`/organizations/${encodeURIComponent(orgId)}/regions`),
+  // Create a named workspace in an org (same gate as regions). region_id optional.
+  createOrgWorkspace: (orgId, name, region_id) => request(`/organizations/${encodeURIComponent(orgId)}/workspaces`, {
+    method: 'POST',
+    body: JSON.stringify({ name, region_id: region_id || null }),
+  }),
   // Refs 49/67: level (region > cluster > area > territory) and parent_id are
   // optional; omitted = a top-level 'region'.
   createOrgRegion: (orgId, name, level, parent_id) => request(`/organizations/${encodeURIComponent(orgId)}/regions`, {

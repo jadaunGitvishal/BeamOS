@@ -11,6 +11,22 @@ anyone can be given. Use **one workspace per territory**, or one per store
 cluster if a territory has too few screens to justify its own. Devices,
 content and schedules live inside workspaces as usual.
 
+A new organization has a single workspace called "Default". To add the
+others, open the organization page (*Admin → Organizations*, or *Settings →
+Organization → Manage Organization Members*) and click **Create workspace**.
+Platform admins and the organization's owners and admins see the button.
+
+- **Name:** up to 80 characters and unique within the organization; case and
+  surrounding spaces don't count, so "Delhi North" and "delhi north" clash.
+- **Region:** optional, but pick the territory if it already exists (build the
+  tree first, step 2). Without a region the workspace is invisible to
+  regional viewers; the dialog warns you, and you can assign it later (step 3).
+- You don't need to add yourself: owners and admins already manage every
+  workspace in the organization. Add store staff on the workspace's members page.
+
+Workspaces are created one at a time; there is no bulk import. The API route
+is described in [rbac.md](rbac.md#creating-workspaces-in-an-organization).
+
 ## 2. Build the region tree
 
 *Settings → Regions.* Add nodes from the top down:
