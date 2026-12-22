@@ -25,11 +25,15 @@ export function renderAdminNeededBanner(user) {
     el = document.createElement('div');
     el.id = ID;
     el.setAttribute('role', 'alert');
-    el.style.cssText = 'margin:12px 24px 0;padding:10px 14px;border:1px solid var(--warning, #d97706);'
-      + 'border-radius:8px;background:rgba(217,119,6,0.08);font-size:13px;line-height:1.5';
-    app.parentNode.insertBefore(el, app);
+    // Fixed, not in the flow: #app sits in the sidebar | content flex row, so an
+    // element placed beside it would become a column. Bottom-right, on every page.
+    el.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:900;max-width:440px;'
+      + 'padding:12px 14px;border:1px solid var(--warning, #d97706);border-left-width:4px;border-radius:8px;'
+      + 'background:var(--bg-card, var(--surface, #1e1e2a));color:var(--text, inherit);'
+      + 'box-shadow:0 6px 24px rgba(0,0,0,0.35);font-size:13px;line-height:1.5';
+    document.body.appendChild(el);
   }
-  const link = (w) => `<a href="#/workspace/${encodeURIComponent(w.id)}/members">${esc(w.name)}</a>`
+  const link = (w) => `<a href="#/workspace/${encodeURIComponent(w.id)}/members" style="color:var(--primary, #3b82f6);text-decoration:underline">${esc(w.name)}</a>`
     + (w.organization_name ? ` <span style="color:var(--text-muted)">(${esc(w.organization_name)})</span>` : '');
   const shown = list.slice(0, MAX_LISTED).map(link).join(', ');
   const more = list.length > MAX_LISTED ? ` ${esc(t('admin_needed.more', { n: list.length - MAX_LISTED }))}` : '';
