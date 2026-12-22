@@ -40,6 +40,7 @@ const { verifyChain } = require('../lib/activity-chain');
 const { startInProcessApp } = require('./helpers/inprocess-app');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
 const { maxAuditId } = require('./helpers/wait-for-audit');
+const { assertChain } = require('./helpers/audit-chain');
 
 const P = `aib-${randTag()}`; // lower-case: routes lower-case emails
 const TAG = randTag();
@@ -446,15 +447,11 @@ test('mixed load: concurrent account creations / role changes / SCIM + batch 1-2
   for (const e of admEmails) assert.equal(has('admin_create_user', (r) => r.details === `target: ${e}, role: workspace_viewer`), 1, e);
   for (const e of scimEmails) assert.equal(has('scim:user_created', (r) => r.details.startsWith(`${e} (`)), 1, e);
   // Platform roles: the recorded changes per target chain user -> ... -> the final role.
-  function chainExists(left, cur, final) {
-    if (!left.length) return cur === final;
-    return left.some((s, i) => s.from === cur && chainExists([...left.slice(0, i), ...left.slice(i + 1)], s.to, final));
-  }
   for (const t of targets) {
     const final = (await app.db.prepare('SELECT role FROM users WHERE id = ?').get(t.id)).role;
     const steps = rows.filter((r) => r.action === 'platform_role_changed' && r.details.startsWith(`target: ${t.email},`))
       .map((r) => { const m = /role: (\S+) -> (\S+)$/.exec(r.details); return { from: m[1], to: m[2] }; });
-    assert.ok(chainExists(steps, 'user', final), `${t.email}: ${JSON.stringify(steps)} -> ${final}`);
+    assertChain(steps, 'user', final, t.email);
   }
   assert.equal(has('api_token_created', (r) => r.details.includes(`name: ${P} mixed `)), 3);
   assert.equal(has('accounts_fire_and_forget', () => true), 20);

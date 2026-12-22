@@ -30,6 +30,7 @@ const { generateToken } = require('../middleware/auth');
 const { startInProcessApp } = require('./helpers/inprocess-app');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
 const { maxAuditId } = require('./helpers/wait-for-audit');
+const { assertChain } = require('./helpers/audit-chain');
 const { maskPhone } = require('../lib/mask');
 
 const P = `aa-${randTag()}`; // lower-case: routes lower-case emails
@@ -165,16 +166,8 @@ test('platform_role_changed: concurrent changes are recorded as the sequence tha
     return { from: m[2], to: m[3] };
   });
   // The rows must chain from the starting role to the final one with no gap: each
-  // change's "before" is the previous change's "after". (Row ids follow the order the
-  // audit writes landed, which can differ from commit order - so chain by value.)
-  let cur = 'user';
-  const left = [...steps];
-  while (left.length) {
-    const i = left.findIndex((s) => s.from === cur);
-    assert.notEqual(i, -1, `a change from "${cur}" is missing: ${JSON.stringify(steps)}`);
-    cur = left.splice(i, 1)[0].to;
-  }
-  assert.equal(cur, finalRole, `the recorded changes end at the final role (${JSON.stringify(steps)})`);
+  // change's "before" is the previous change's "after" (helpers/audit-chain.js).
+  assertChain(steps, 'user', finalRole);
 });
 
 // ---- 2. registration ----
@@ -406,14 +399,7 @@ test('phone_changed: concurrent changes chain from the locked "before" values (n
     assert.notEqual(m[1], m[2]);
     return { from: m[1], to: m[2] };
   });
-  let cur = 'none';
-  const left = [...steps];
-  while (left.length) {
-    const i = left.findIndex((s) => s.from === cur);
-    assert.notEqual(i, -1, `a change from "${cur}" is missing: ${JSON.stringify(steps)}`);
-    cur = left.splice(i, 1)[0].to;
-  }
-  assert.equal(cur, maskPhone(final), 'the recorded changes end at the final phone');
+  assertChain(steps, 'none', maskPhone(final));
 });
 
 // ---- existing rows switched to awaited ----

@@ -27,6 +27,7 @@ const { generateToken } = require('../middleware/auth');
 const { startInProcessApp } = require('./helpers/inprocess-app');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
 const { maxAuditId, waitForAuditRows } = require('./helpers/wait-for-audit');
+const { assertChain } = require('./helpers/audit-chain');
 
 // Before any router is required: routes/workspaces.js destructures sendEmail at load.
 let emailResult = { sent: false, reason: 'not_configured' };
@@ -116,39 +117,6 @@ async function assertNoSecrets(since, secrets) {
     for (const r of rows) assert.ok(!`${r.action} ${r.details ?? ''}`.includes(s), `audit row ${r.id} (${r.action}) must not contain a secret`);
   }
 }
-
-// Steps "a -> b" must chain from `start` to `final` with no gap (row ids follow the
-// order the audit writes landed, not commit order, so chain by value). Some order must
-// use every step exactly once. Searched with backtracking, not by taking the first
-// matching step: a value can recur (e.g. "none" three times), and a greedy pick can
-// follow the wrong branch and dead-end on a complete chain. A lost change - two steps
-// from the same stale "before" - still has no complete order, so it still fails.
-function findChain(steps, start, final) {
-  if (!steps.length) return start === final ? [start] : null;
-  for (let i = 0; i < steps.length; i++) {
-    if (steps[i].from !== start) continue;
-    const rest = findChain(steps.filter((_, j) => j !== i), steps[i].to, final);
-    if (rest) return [start, ...rest];
-  }
-  return null;
-}
-function assertChain(steps, start, final) {
-  assert.ok(findChain(steps, start, final),
-    `the recorded changes don't chain from "${start}" to "${final}" using every change once: ${JSON.stringify(steps)}`);
-}
-
-// The chain check itself (no database). The first case is the exact row set from a CI
-// run where the old greedy check failed although no change was lost.
-test('assertChain: order-independent; still rejects a lost change and a wrong final value', () => {
-  const s = (from, to) => ({ from, to });
-  assertChain([s('none', '30'), s('30', 'none'), s('30', 'none'), s('90', '30'), s('none', '120'), s('120', '60'), s('none', '90')], 'none', '60');
-  assertChain([], 'none', 'none');
-  // Lost change: two writers both read "30" as before, so the "-> 60" change is gone.
-  assert.throws(() => assertChain([s('none', '30'), s('30', '60'), s('30', '90')], 'none', '90'), /don't chain/);
-  // Every change present, but the chain doesn't end at the value actually stored.
-  assert.throws(() => assertChain([s('none', '30'), s('30', '60')], 'none', '30'), /don't chain/);
-  assert.throws(() => assertChain([], 'none', '30'), /don't chain/);
-});
 
 // ---- 12 + 13. Entra role mappings ----
 test('entra_role_mapping_created / _deleted: org, claim, role, workspace; org + workspace ids set; generic rows kept', async () => {
