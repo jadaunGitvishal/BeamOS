@@ -266,7 +266,14 @@ Rules:
 - **A direct custom role wins** over a regional_viewer or field_technician's
   org-wide read access in that workspace, as any direct membership does.
 - **`data.import`** creates screens, content and playlists in bulk, whatever the
-  role's other permissions are.
+  role's other permissions are. Branding is the exception: the import applies
+  a file's `white_label` section only for a workspace admin or a role with
+  `workspace.settings`, the same rule as `POST /api/white-label`. For anyone
+  else that section is skipped and the rest is imported. `custom_domain` and
+  `custom_css` are applied only for a platform admin; for others they are
+  skipped and the existing values are kept. The import response lists what was
+  skipped (`skipped` and a note). Rules in
+  [`server/lib/white-label.js`](../server/lib/white-label.js).
 - **API tokens and agency keys** never do more than their owner's role allows,
   checked on each request.
 - **Audit:** `custom_role_created` / `_updated` / `_deleted`, in the same
