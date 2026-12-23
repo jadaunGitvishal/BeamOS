@@ -10,7 +10,11 @@
 //               its workspace rows), never deactivated. Accounts of this org alone
 //               keep the existing behaviour (deactivated; DELETE also removes).
 //   userName (email) change: only for accounts that belong to this org alone; else
-//               400 mutability and nothing changes.
+//               400 mutability and nothing changes. The same for a displayName change,
+//               except that a request which also sets active:false still removes the
+//               account from this org (the name is left as it is).
+//   an account of another organization alone is not visible to this token at all
+//   (404 on every id route, 409 on POST), so nothing about it can change.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -312,4 +316,84 @@ test('userName change: shared account or platform staff -> 400 mutability, and n
   assert.equal(same.status, 200, same.text);
   assert.equal(same.json.userName, shared.email.toUpperCase());
   assert.equal((await account(shared)).email, shared.email);
+});
+
+// ===================== another organization's accounts =====================
+
+const snapshot = async (u, orgId) => ({
+  user: await db.prepare('SELECT email, name, deactivated_at, scim_user_name, scim_external_id FROM users WHERE id = ?').get(u.id),
+  inOrg: await isOrgMember(orgId, u),
+  inX: await isOrgMember(X.orgId, u),
+});
+
+test("an account of another organization alone: this org's token cannot link, deactivate, rename or change its email", async () => {
+  const ownerY = await mkUser();
+  const y = await mkOrg(ownerY);
+  const u = await mkUser();
+  await addOrgMember(y.orgId, u, 'org_admin');
+  await addWsMember(y.wsId, u);
+  const before = await snapshot(u, y.orgId);
+
+  // link
+  const linked = await post(u, { displayName: 'Taken over', externalId: 'ext-x' });
+  assert.equal(linked.status, 409, linked.text);
+  // deactivate
+  assert.equal((await setActive(u, false)).status, 404);
+  assert.equal((await scim('DELETE', `/Users/${u.id}`)).status, 404);
+  // rename
+  assert.equal((await patch(u, [{ op: 'replace', path: 'displayName', value: 'Renamed' }])).status, 404);
+  // email
+  assert.equal((await setUserName(u, `${P}-moved-${randTag()}@x.local`)).status, 404);
+  const put = await scim('PUT', `/Users/${u.id}`, { schemas: [USER_SCHEMA], userName: `${P}-moved-${randTag()}@x.local`, displayName: 'Renamed', active: false });
+  assert.equal(put.status, 404, put.text);
+  assert.equal((await scim('GET', `/Users/${u.id}`)).status, 404);
+  const listed = await scim('GET', `/Users?filter=${encodeURIComponent(`userName eq "${u.email}"`)}`);
+  assert.equal(listed.status, 200, listed.text);
+  assert.equal(listed.json.totalResults, 0);
+
+  assert.deepEqual(await snapshot(u, y.orgId), before);
+  assert.equal(before.inOrg, true);
+  assert.equal(before.inX, false);
+});
+
+test("an account in both organizations: this org's token cannot rename it or change its email; active:false only removes it from this org", async () => {
+  const ownerY = await mkUser();
+  const y = await mkOrg(ownerY);
+  const u = await mkUser();
+  await addOrgMember(y.orgId, u);
+  await addOrgMember(X.orgId, u);
+  const before = await snapshot(u, y.orgId);
+
+  const renamed = await patch(u, [{ op: 'replace', path: 'displayName', value: 'Renamed' }]);
+  assert.equal(renamed.status, 400, renamed.text);
+  assert.equal(renamed.json.scimType, 'mutability');
+  const viaPut = await scim('PUT', `/Users/${u.id}`, { schemas: [USER_SCHEMA], userName: u.email, displayName: 'Renamed' });
+  assert.equal(viaPut.status, 400, viaPut.text);
+  const moved = await setUserName(u, `${P}-moved-${randTag()}@x.local`);
+  assert.equal(moved.status, 400, moved.text);
+  assert.equal(moved.json.scimType, 'mutability');
+  // emails is read-only: a PATCH on it changes nothing.
+  const viaEmails = await patch(u, [{ op: 'replace', path: 'emails[type eq "work"].value', value: `${P}-moved-${randTag()}@x.local` }]);
+  assert.ok([200, 400].includes(viaEmails.status), viaEmails.text);
+  // The same name is not a change.
+  assert.equal((await patch(u, [{ op: 'replace', path: 'displayName', value: u.id }])).status, 200);
+  assert.deepEqual(await snapshot(u, y.orgId), before);
+
+  // Deprovisioning with a different name still removes it from this org only.
+  const off = await scim('PUT', `/Users/${u.id}`, { schemas: [USER_SCHEMA], userName: u.email, displayName: 'Renamed', active: false });
+  assert.equal(off.status, 200, off.text);
+  assert.equal(await isOrgMember(X.orgId, u), false);
+  const after = await snapshot(u, y.orgId);
+  assert.equal(after.inOrg, true);
+  assert.equal(after.user.name, u.id);
+  assert.equal(after.user.email, u.email);
+  assert.equal(after.user.deactivated_at, null);
+});
+
+test('an account of this org alone can still be renamed', async () => {
+  const u = await mkUser();
+  assert.equal((await post(u)).status, 201);
+  const r = await patch(u, [{ op: 'replace', path: 'displayName', value: 'Renamed' }]);
+  assert.equal(r.status, 200, r.text);
+  assert.equal((await db.prepare('SELECT name FROM users WHERE id = ?').get(u.id)).name, 'Renamed');
 });

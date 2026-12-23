@@ -375,6 +375,7 @@ an account the token manages only this organization's part of it:
 | `active: true` | Account reactivated | No change |
 | `DELETE` | Deactivated, then removed from this org | Removed from this org only |
 | `userName` change | Email changed | `400 mutability`; nothing changed |
+| `displayName` change | Name changed | `400 mutability`; nothing changed. In a request that also sets `active: false`, the account is removed from this org and its name is left as it is |
 
 Platform staff are never deactivated through SCIM. The last-admin guard
 below still applies to every deprovisioning request.

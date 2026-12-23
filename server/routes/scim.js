@@ -653,7 +653,16 @@ async function applyChanges(req, row, changes) {
     }
     sets.push('scim_user_name = ?'); params.push(changes.userName);
   }
-  if (changes.displayName !== undefined) { sets.push('name = ?'); params.push(changes.displayName); }
+  if (changes.displayName !== undefined && changes.displayName !== (row.name || '')) {
+    if (!shared) {
+      sets.push('name = ?'); params.push(changes.displayName);
+    } else if (changes.active !== false) {
+      // The name of an account that also belongs elsewhere is not this org's to
+      // change either. A request that removes the account from this org
+      // (active:false) still goes through; the name is left as it is.
+      throw new ScimError(400, 'displayName can only be changed for accounts that belong to this organization alone', 'mutability');
+    }
+  }
   if (changes.externalId !== undefined) { sets.push('scim_external_id = ?'); params.push(changes.externalId); }
   if (changes.active === false) await assertNotLastPlatformAdmin(row);
 
