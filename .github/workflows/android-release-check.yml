@@ -8,12 +8,12 @@ name: Android release check
 
 on:
   push:
-    branches: [main, version2]
+    branches: [main, version2, version3]
     paths:
       - "android/**"
       - ".github/workflows/android-release-check.yml"
   pull_request:
-    branches: [main, version2]
+    branches: [main, version2, version3]
     paths:
       - "android/**"
       - ".github/workflows/android-release-check.yml"

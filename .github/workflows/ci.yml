@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, version2]
+    branches: [main, version2, version3]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -10,7 +10,7 @@ on:
 permissions:
   contents: read
 
-# main/version2 get frequent pushes - cancel an in-flight run when a newer commit
+# main/version2/version3 get frequent pushes - cancel an in-flight run when a newer commit
 # (or rerun) supersedes it, per ref.
 concurrency:
   group: ci-${{ github.ref }}

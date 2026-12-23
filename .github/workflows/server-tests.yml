@@ -16,14 +16,14 @@ name: "Server tests (MySQL)"
 
 on:
   push:
-    branches: [main, version2]
+    branches: [main, version2, version3]
     paths:
       - "server/**"
       - ".github/workflows/server-tests.yml"
       - ".github/scripts/**"
       - ".github/known-test-failures.txt"
   pull_request:
-    branches: [main, version2]
+    branches: [main, version2, version3]
     paths:
       - "server/**"
       - ".github/workflows/server-tests.yml"
