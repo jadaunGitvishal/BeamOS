@@ -11,6 +11,7 @@ import { esc, isPlatformAdmin } from "../utils.js";
 import { resetBranding } from "../branding.js";
 import { canInWorkspace } from "../permissions.js"; // Ref 7
 import { roleOptionsHtml } from "../components/role-options.js";
+import { phoneFieldHtml, readPhone, validPhone, defaultCountryCode } from "../components/phone-input.js";
 
 // Ref 30: blob URLs for the Device Provisioning QR images, revoked on view exit.
 let provObjectUrls = [];
@@ -27,6 +28,9 @@ export async function render(container) {
     user = JSON.parse(localStorage.getItem("user") || "{}");
   }
   const isSuperAdmin = isPlatformAdmin(user);
+  // Mobile number section: the selector preselects the server's default country code.
+  const phoneCc = await defaultCountryCode();
+  const isLocalAccount = user.auth_provider === "local";
   // Ref 30: workspaces the caller may administer (can_admin comes from /me).
   // Drives the Device Provisioning section — generating registration codes is
   // workspace-admin+ only, enforced again server-side (canAdminWorkspace).
@@ -82,6 +86,35 @@ export async function render(container) {
         </label>
       </div>
       <button class="btn btn-secondary btn-sm" id="saveAcctBtn">${t("settings.save_profile")}</button>
+
+      <div style="border-top:1px solid var(--border);margin-top:20px;padding-top:16px" id="phoneSection">
+        <h4 style="font-size:14px;margin-bottom:8px">${t("phone.settings_title")}</h4>
+        <p style="color:var(--text-muted);font-size:12px;margin-bottom:12px">${
+          isLocalAccount
+            ? t("phone.settings_desc")
+            : esc(t("phone.settings_desc_sso", { provider: user.auth_provider || "SSO" }))
+        }</p>
+        ${user.phone ? "" : `<p style="font-size:12px;margin-bottom:8px">${t("phone.settings_none")}</p>`}
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px">
+          ${phoneFieldHtml({ idPrefix: "acctPhone", label: t("phone.label"), cc: phoneCc, value: user.phone || "", required: false })}
+          ${
+            isLocalAccount
+              ? `<div class="form-group"><label for="acctPhonePw">${t("phone.settings_current_password")}</label><input type="password" id="acctPhonePw" class="input" autocomplete="current-password"></div>`
+              : ""
+          }
+        </div>
+        <button class="btn btn-primary btn-sm" id="savePhoneBtn">${t("phone.settings_save")}</button>
+        ${
+          user.phone && !isLocalAccount
+            ? `<button class="btn btn-secondary btn-sm" id="removePhoneBtn" style="margin-left:6px">${t("phone.settings_remove")}</button>`
+            : ""
+        }
+        ${
+          user.phone && isLocalAccount
+            ? `<p style="color:var(--text-muted);font-size:11px;margin-top:6px">${t("phone.settings_remove_locked")}</p>`
+            : ""
+        }
+      </div>
 
       ${
         user.auth_provider === "local"
@@ -1464,6 +1497,39 @@ export async function render(container) {
         btn.disabled = false;
       }
     });
+
+  // Mobile number: add / change (a password account confirms with its current
+  // password; it can't remove the number once set - the server enforces both).
+  async function savePhone(body, okMsg) {
+    const btn = document.getElementById("savePhoneBtn");
+    btn.disabled = true;
+    try {
+      const updated = await api.updateMe(body);
+      const stored = JSON.parse(localStorage.getItem("user") || "{}");
+      localStorage.setItem("user", JSON.stringify({ ...stored, phone: updated.phone }));
+      showToast(okMsg, "success");
+      render(container); // re-draw the section with the saved number
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  document.getElementById("savePhoneBtn")?.addEventListener("click", () => {
+    const mobile = readPhone("acctPhone");
+    if (!mobile.phone) return showToast(t("auth.error_phone_required"), "error");
+    if (!validPhone(mobile)) return showToast(t("auth.error_phone_invalid"), "error");
+    const body = { phone: mobile.phone, phone_country_code: mobile.countryCode };
+    if (isLocalAccount) {
+      const pw = document.getElementById("acctPhonePw")?.value || "";
+      if (!pw) return showToast(t("settings.toast.current_password_required"), "error");
+      body.current_password = pw;
+    }
+    savePhone(body, t("phone.toast_saved"));
+  });
+  document.getElementById("removePhoneBtn")?.addEventListener("click", () =>
+    savePhone({ phone: "" }, t("phone.toast_removed")),
+  );
 
   document
     .getElementById("changePwBtn")

@@ -1,5 +1,6 @@
 import { showToast } from "../components/toast.js";
 import { t } from "../i18n.js";
+import { phoneFieldHtml, readPhone, validPhone } from "../components/phone-input.js";
 
 let authConfig = null;
 
@@ -62,6 +63,8 @@ export async function render(container) {
     loadLoginBranding(),
   ]);
   const isSetup = config.needsSetup;
+  // The country code the mobile number selectors preselect: the server's setting.
+  const defaultCc = String(config.phone_default_country_code || "").replace(/\D/g, "");
   // // registration_enabled may be absent on older servers — treat as enabled for back-compat
   // const canRegister = config.registration_enabled !== false;
 
@@ -98,10 +101,23 @@ export async function render(container) {
         <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius-lg);padding:24px">
           <!-- Local Auth Form -->
           <div id="localAuthForm">
+            ${
+              isSetup
+                ? `
             <div class="form-group">
-              <label>${t("auth.email")}</label>
+              <label for="loginEmail">${t("auth.email")} *</label>
               <input type="email" id="loginEmail" class="input" placeholder="${t("auth.placeholder_email")}" autocomplete="email">
             </div>
+            ${phoneFieldHtml({ idPrefix: "setupPhone", label: t("phone.label"), cc: defaultCc, hint: t("phone.signin_hint") })}
+            `
+                : `
+            <div class="form-group">
+              <label for="loginIdentifier">${t("auth.identifier")}</label>
+              <input type="text" id="loginIdentifier" class="input" placeholder="${t("auth.placeholder_identifier")}" autocomplete="username" autocapitalize="off" spellcheck="false">
+              <p style="color:var(--text-muted);font-size:11px;margin-top:4px">${t("auth.identifier_hint")}</p>
+            </div>
+            `
+            }
             <div class="form-group">
               <label>${t("auth.password")}</label>
               <input type="password" id="loginPassword" class="input" placeholder="${t("auth.placeholder_password")}" autocomplete="current-password">
@@ -137,9 +153,10 @@ export async function render(container) {
               <input type="text" id="regName" class="input" placeholder="${t("auth.placeholder_name")}">
             </div>
             <div class="form-group">
-              <label>${t("auth.email")}</label>
+              <label>${t("auth.email")} *</label>
               <input type="email" id="regEmail" class="input" placeholder="${t("auth.placeholder_email")}">
             </div>
+            ${phoneFieldHtml({ idPrefix: "regPhone", label: t("phone.label"), cc: defaultCc, hint: t("phone.signin_hint") })}
             <div class="form-group">
               <label>${t("auth.password")}</label>
               <input type="password" id="regPassword" class="input" placeholder="${t("auth.placeholder_register_password")}">
@@ -307,10 +324,11 @@ function setupHandlers(config, isSetup) {
   });
 
   async function doLogin() {
-    const email = document.getElementById("loginEmail").value.trim();
+    // Email or mobile number: the server tells them apart ("@" = email).
+    const identifier = document.getElementById("loginIdentifier").value.trim();
     const password = document.getElementById("loginPassword").value;
-    if (!email || !password) {
-      showError(t("auth.error_email_password_required"));
+    if (!identifier || !password) {
+      showError(t("auth.error_identifier_password_required"));
       return;
     }
 
@@ -318,7 +336,7 @@ function setupHandlers(config, isSetup) {
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ identifier, password }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -346,6 +364,16 @@ function setupHandlers(config, isSetup) {
       showError(t("auth.error_email_password_required"));
       return;
     }
+    // A mobile number is required with the email.
+    const mobile = readPhone(isFirstUser ? "setupPhone" : "regPhone");
+    if (!mobile.phone) {
+      showError(t("auth.error_phone_required"));
+      return;
+    }
+    if (!validPhone(mobile)) {
+      showError(t("auth.error_phone_invalid"));
+      return;
+    }
     if (password.length < 6) {
       showError(t("auth.error_password_min_6"));
       return;
@@ -355,7 +383,13 @@ function setupHandlers(config, isSetup) {
       const res = await fetch("/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password, name }),
+        body: JSON.stringify({
+          email,
+          password,
+          name,
+          phone: mobile.phone,
+          phone_country_code: mobile.countryCode,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -448,6 +482,15 @@ function setupHandlers(config, isSetup) {
 }
 
 function onAuthSuccess(data) {
+  // This page has no two-factor step: say so instead of storing an empty session.
+  if (data.mfa_required || !data.token) {
+    const el = document.getElementById("loginError");
+    if (el) {
+      el.textContent = t("auth.error_totp_unsupported");
+      el.style.display = "block";
+    }
+    return;
+  }
   localStorage.setItem("token", data.token);
   localStorage.setItem("user", JSON.stringify(data.user));
   window.location.hash = "#/";
