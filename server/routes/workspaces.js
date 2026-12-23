@@ -308,7 +308,17 @@ router.get(
     const ws = await loadWorkspace(req, res, false);
     if (!ws) return;
     if (!(await hasWorkspacePermission(db, req.user, ws, "members.view"))) return denyView(res);
-    res.json(await listMembers(ws.id, ws.organization_id));
+    const members = await listMembers(ws.id, ws.organization_id);
+    // Mobile numbers are shown only to callers who can manage this workspace's members.
+    if (await hasWorkspacePermission(db, req.user, ws, "members.manage")) {
+      const ids = members.map((m) => m.user_id);
+      const phones = ids.length
+        ? await db.prepare(`SELECT id, phone FROM users WHERE id IN (${ids.map(() => "?").join(",")})`).all(...ids)
+        : [];
+      const byId = new Map(phones.map((p) => [p.id, p.phone || null]));
+      for (const m of members) m.phone = byId.get(m.user_id) ?? null;
+    }
+    res.json(members);
   }),
 );
 

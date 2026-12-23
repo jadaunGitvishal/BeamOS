@@ -20,6 +20,9 @@ const {
   PLATFORM_DEFAULT_ID,
 } = require("../lib/branding");
 const { asyncHandler } = require("../lib/async-handler");
+const { parsePhone, parseRequiredPhone, duplicateUserError, PHONE_IN_USE, EMAIL_IN_USE } = require("../lib/user-phone");
+const { maskPhone } = require("../lib/mask");
+const { isDuplicateKeyError } = require("../lib/outage-format");
 
 // Admin-provisioned user creation (#10). Operates on a target workspace
 // specified in the body, NOT the caller's active workspace - so this router is
@@ -57,6 +60,10 @@ router.post("/users", asyncHandler(async (req, res) => {
   if (!email || !EMAIL_RE.test(email)) {
     return res.status(400).json({ error: "Valid email required" });
   }
+  // Required with the email; phoneCountryCode is the form's selector (used only for a
+  // number typed without "+"), defaulting to FIELD_AUTH_DEFAULT_CC.
+  const parsedPhone = parseRequiredPhone(req.body?.phone, req.body?.phoneCountryCode);
+  if (parsedPhone.error) return res.status(400).json({ error: parsedPhone.error });
   if (!looksLikeRole(req.body?.role)) return res.status(400).json({ error: ROLE_ERROR });
   if (password.length < MIN_PASSWORD_LENGTH) {
     return res.status(400).json({
@@ -85,9 +92,7 @@ router.post("/users", asyncHandler(async (req, res) => {
     .prepare("SELECT id FROM users WHERE email = ?")
     .get(email);
   if (existing) {
-    return res
-      .status(409)
-      .json({ error: "A user with that email already exists" });
+    return res.status(409).json({ error: EMAIL_IN_USE, code: "EMAIL_IN_USE" });
   }
 
   const id = uuidv4();
@@ -109,13 +114,14 @@ router.post("/users", asyncHandler(async (req, res) => {
     await tx.prepare(
       `
       INSERT INTO users (
-        id, email, name, password_hash, auth_provider, role, plan_id,
+        id, email, phone, name, password_hash, auth_provider, role, plan_id,
         must_change_password, welcome_email_sent_at, activation_nudge_sent_at
-      ) VALUES (?, ?, ?, ?, 'local', 'user', 'enterprise', ?, UNIX_TIMESTAMP(), UNIX_TIMESTAMP())
+      ) VALUES (?, ?, ?, ?, ?, 'local', 'user', 'enterprise', ?, UNIX_TIMESTAMP(), UNIX_TIMESTAMP())
     `,
     ).run(
       id,
       email,
+      parsedPhone.phone,
       name || email.split("@")[0],
       passwordHash,
       mustChangePassword ? 1 : 0,
@@ -133,7 +139,7 @@ router.post("/users", asyncHandler(async (req, res) => {
     await auditInTx(tx, {
       userId: req.user.id,
       action: "admin_create_user",
-      details: `target: ${email}, role: ${role.label}`,
+      details: `target: ${email}, phone: ${maskPhone(parsedPhone.phone)}, role: ${role.label}`,
       ipAddress: getClientIp(req),
       workspaceId: ws.id,
       organizationId: ws.organization_id,
@@ -142,8 +148,10 @@ router.post("/users", asyncHandler(async (req, res) => {
   try {
     await db.retryOnDeadlock(() => txn());
   } catch (e) {
-    if (e && e.code === "ER_DUP_ENTRY") {
-      return res.status(409).json({ error: "A user with that email already exists" });
+    // A concurrent create can lose on either unique key: say which one.
+    if (isDuplicateKeyError(e)) {
+      const dup = duplicateUserError(e);
+      if (dup) return res.status(409).json(dup);
     }
     throw e;
   }
@@ -151,12 +159,51 @@ router.post("/users", asyncHandler(async (req, res) => {
   // Response never includes password or hash.
   const created = await db
     .prepare(
-      "SELECT id, email, name, role, auth_provider, plan_id, must_change_password, created_at FROM users WHERE id = ?",
+      "SELECT id, email, phone, name, role, auth_provider, plan_id, must_change_password, created_at FROM users WHERE id = ?",
     )
     .get(id);
   res
     .status(201)
     .json({ ...created, workspace_id: ws.id, workspace_role: role.value });
+}));
+
+// PUT /api/admin/users/:id/phone - set, correct or clear another user's mobile number.
+// platform_admin only: not platform_operator, and not org or workspace admins (they
+// can't change anyone else's number), and not for their own number. Body:
+// { phone, phoneCountryCode? }; an empty phone clears it. Clearing never affects
+// email sign-in. The audit row records the old and new numbers masked.
+router.put("/users/:id/phone", requirePlatformAdmin, asyncHandler(async (req, res) => {
+  // Their own number goes through Settings (PUT /api/auth/me), which asks for the
+  // current password - same split as the admin password reset.
+  if (req.params.id === req.user.id) {
+    return res.status(400).json({ error: "Use Settings to change your own mobile number" });
+  }
+  const parsed = parsePhone(req.body?.phone, req.body?.phoneCountryCode);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  const next = parsed.phone;
+  let outcome;
+  try {
+    outcome = await db.retryOnDeadlock(() => db.transaction(async (tx) => {
+      const cur = await tx.prepare("SELECT id, email, phone FROM users WHERE id = ? FOR UPDATE").get(req.params.id);
+      if (!cur) return null;
+      if ((cur.phone || null) === next) return { cur, changed: false };
+      await tx.prepare("UPDATE users SET phone = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?").run(next, cur.id);
+      await auditInTx(tx, {
+        userId: req.user.id,
+        action: "admin_phone_changed",
+        details: `target: ${cur.email}, phone: ${maskPhone(cur.phone)} -> ${maskPhone(next)}`,
+        ipAddress: getClientIp(req),
+      });
+      return { cur, changed: true };
+    })());
+  } catch (e) {
+    if (isDuplicateKeyError(e) && duplicateUserError(e)?.code === "PHONE_IN_USE") {
+      return res.status(409).json({ error: PHONE_IN_USE, code: "PHONE_IN_USE" });
+    }
+    throw e;
+  }
+  if (!outcome) return res.status(404).json({ error: "User not found" });
+  res.json({ id: outcome.cur.id, phone: next, changed: outcome.changed });
 }));
 
 // POST /api/admin/orgs - create a new organization + its first ("Default")
