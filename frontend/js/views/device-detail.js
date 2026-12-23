@@ -106,15 +106,9 @@ export function render(container, deviceId) {
 
   screenshotHandler = (data) => {
     if (data.device_id !== deviceId) return;
-    // Use inline base64 data if available, otherwise fall back to URL
-    const imgSrc =
-      data.image_data ||
-      (() => {
-        const token = localStorage.getItem("token");
-        return (
-          data.url + (data.url.includes("?") ? "&" : "?") + "token=" + token
-        );
-      })();
+    // The device relays the image inline (image_data); nothing else to show.
+    const imgSrc = data.image_data;
+    if (!imgSrc) return;
     // Update screenshot in Now Playing tab
     const screenshotEl = document.getElementById("currentScreenshot");
     if (screenshotEl) {
@@ -222,7 +216,7 @@ async function loadDevice(deviceId, activeTab = null) {
         <div class="screenshot-container">
           ${
             device.screenshot
-              ? `<img id="currentScreenshot" src="/api/devices/${device.id}/screenshot?t=${Date.now()}&token=${localStorage.getItem("token")}" alt="Current screen">`
+              ? `<img id="currentScreenshot" src="${esc(device.screenshot_url || "")}" alt="Current screen">`
               : `<div class="no-screenshot" id="currentScreenshot">
                 <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
                   <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/>
@@ -657,6 +651,19 @@ async function loadDevice(deviceId, activeTab = null) {
       if (tab) tab.classList.add("active");
       const content = document.getElementById(`tab-${activeTab}`);
       if (content) content.classList.add("active");
+    }
+
+    // The screenshot link is a short-lived signed URL (10 minutes). If it fails to
+    // load (e.g. the tab sat open past expiry), fetch a fresh one ONCE.
+    const shotImg = document.getElementById("currentScreenshot");
+    if (shotImg && shotImg.tagName === "IMG") {
+      shotImg.addEventListener("error", async () => {
+        try {
+          const fresh = await api.getDevice(deviceId);
+          const el = document.getElementById("currentScreenshot");
+          if (fresh.screenshot_url && el && el.tagName === "IMG" && !el.src.startsWith("data:")) el.src = fresh.screenshot_url;
+        } catch { /* leave as is */ }
+      }, { once: true });
     }
 
     // Request a fresh screenshot on page load

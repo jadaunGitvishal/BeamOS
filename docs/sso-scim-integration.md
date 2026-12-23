@@ -240,7 +240,7 @@ member of an SSO-only organization may only use `microsoft`, `field_otp` and
 technician-only: a technician who is made org admin, or given a workspace role,
 loses that session. Platform admins are exempt. It is checked on **every
 request**, in one place used by `requireAuth`, `optionalAuth` and `sessionUser`
-(screenshot URLs, content files, the dashboard socket), and so by
+(signed screenshot links, content files, the dashboard socket), and so by
 `/switch-workspace` as well. It therefore applies as soon as an organization turns
 SSO-only on, or a user joins an SSO-only organization, with no new sign-in.
 
@@ -324,7 +324,7 @@ Ref 17 hash chain as `user:deactivated` / `user:reactivated`).
 | `optionalAuth` | Token treated as absent | same |
 | `st_` API tokens | `401` | `apiTokenAuth`. A token acts **as its owner** (`req.user` = owner, workspace role from the owner's membership) and was already gated on the owner's `must_change_password` |
 | Entra Service Principal (Ref 9) | `401` | `entraTokenAuth`. The SP borrows `created_by`'s workspace role, so a deactivated registrant is treated like a deleted one (which already 401'd) |
-| JWT side doors outside `requireAuth` | Refused | `/api/devices/:id/screenshot` ([`server.js`](../server/server.js)), [`routes/public-content.js`](../server/routes/public-content.js), `/dashboard` socket handshake ([`ws/dashboardSocket.js`](../server/ws/dashboardSocket.js)) |
+| JWT side doors outside `requireAuth` | Refused | `/api/devices/:id/screenshot` ([`server.js`](../server/server.js); also when reached through a signed screenshot link. A signed link carries no session token: it is bound to the session that requested it, never outlives that session, and is re-checked on every request against the same session rules and the caller's current workspace access), [`routes/public-content.js`](../server/routes/public-content.js), `/dashboard` socket handshake ([`ws/dashboardSocket.js`](../server/ws/dashboardSocket.js)) |
 | Already-open dashboard sockets | Disconnected at deactivation time | `disconnectUserSockets()` |
 | New logins: password, TOTP verify, Google, Microsoft, field-tech OTP | `403 "This account has been deactivated…"`, **only after** the credential checks out (no enumeration oracle). The Google/Microsoft check runs before the provider-link UPDATE, so a refused login changes nothing | [`routes/auth.js`](../server/routes/auth.js), [`routes/field-auth.js`](../server/routes/field-auth.js) |
 | SCIM token itself | **Not** affected by its creator's deactivation | [`middleware/scimAuth.js`](../server/middleware/scimAuth.js). It acts as no user, so an admin leaving doesn't stop provisioning. Revoke the token instead |
@@ -365,6 +365,21 @@ That org is where created users get their `organization_members` row, and it
 is the token's entire world: every lookup is joined through that org's
 membership, so a token can neither see nor deactivate anyone outside it.
 
+**Shared accounts.** An account can also belong to other organizations, or be
+platform staff (`platform_admin`, `superadmin`, `platform_operator`). For such
+an account the token manages only this organization's part of it:
+
+| Request | Account belongs to this org alone | Shared account |
+|---|---|---|
+| `active: false` (`PATCH`/`PUT`) | Account deactivated; membership kept, so `active: true` re-enables it | Removed from this org (org membership and its workspace memberships); the account stays active. The response shows `active: false`; afterwards the id is `404` to this token |
+| `active: true` | Account reactivated | No change |
+| `DELETE` | Deactivated, then removed from this org | Removed from this org only |
+| `userName` change | Email changed | `400 mutability`; nothing changed |
+| `displayName` change | Name changed | `400 mutability`; nothing changed. In a request that also sets `active: false`, the account is removed from this org and its name is left as it is |
+
+Platform staff are never deactivated through SCIM. The last-admin guard
+below still applies to every deprovisioning request.
+
 ### Endpoints ([`server/routes/scim.js`](../server/routes/scim.js))
 
 | Endpoint | Behaviour |
@@ -375,7 +390,7 @@ membership, so a token can neither see nor deactivate anyone outside it.
 | `GET /Users` | `filter` with `eq` joined by `and` (Microsoft: *"Microsoft Entra-only uses the following operators: eq, and"*) on `userName` (case-insensitive), `externalId` (quoted, or unquoted as in Microsoft's own example), `id`, `displayName`, `active`, `emails[type eq "work"].value`. Anything else → `400 invalidFilter`. 1-based `startIndex`/`count` |
 | `POST /Users` | `201` + `Location`. `409 uniqueness` if the org already has that `userName` |
 | `GET /Users/{id}` | `200` / `404` |
-| `PATCH /Users/{id}` | `Add`/`Replace`/`Remove` (case-insensitive), path or path-less. **`active: false` → deactivation (Part 2)** |
+| `PATCH /Users/{id}` | `Add`/`Replace`/`Remove` (case-insensitive), path or path-less. **`active: false` → deactivation (Part 2)**, or removal from this org for a shared account |
 | `PUT /Users/{id}` | Replaces `userName`, `displayName` and `externalId` (absent → cleared). `active` is applied if present |
 | `DELETE /Users/{id}` | `204`. Soft delete (see below) |
 | `/Groups`, `/Bulk`, `/Me` | `501`, SCIM-shaped. Groups are intentionally unsupported |
@@ -424,21 +439,30 @@ than a guess. Both are exercised in tests.
   it with a warning.
 - **Adoption:** if an account with that email exists but isn't in the org
   (typically someone who used "Sign in with Microsoft" before SCIM was
-  enabled), `POST` links it into the org and returns `201`. A `409` would
-  make that person unprovisionable forever: the org-scoped `userName` filter
-  can't see them, so Entra would retry the create every cycle.
-- **`DELETE` is a soft delete:** deactivate, then remove the membership in
-  this org. RFC 7644 §3.6 allows this (*"MAY choose not to permanently delete
+  enabled), `POST` links it into the org and returns `201`, provided the
+  account belongs to no other organization, or only to its own personal
+  organization with no other member, no devices and no content, and is not
+  platform staff. Any other existing account returns `409 uniqueness`, which
+  Entra reports as a provisioning error for an admin to resolve. A linked
+  account that still has its personal organization counts as a shared
+  account (see above).
+- **Recommended for SCIM deployments: `AUTO_CREATE_ORG_ON_SIGNUP=false`.**
+  Then a Microsoft sign-in before provisioning creates no personal
+  organization, and the account links as one that belongs to this
+  organization alone.
+- **`DELETE` is a soft delete:** deactivate, then remove the memberships in
+  this org (the org membership and its workspace memberships; a shared
+  account is only removed, not deactivated). RFC 7644 §3.6 allows this (*"MAY choose not to permanently delete
   … MUST return a 404"*). It does **not** call `deleteUserCascade`, which
   irreversibly deletes any org the user solely owns, with all its content.
   Entra only sends `DELETE` on hard-delete (30 days after soft-delete, per
   Microsoft's [deprovisioning docs](https://learn.microsoft.com/entra/identity/app-provisioning/how-provisioning-works#deprovisioning)).
   Unassigning, disabling or soft-deleting sends `PATCH active=false`. A
   platform admin can still hard-delete via `DELETE /api/auth/users/:id`.
-- **Last-admin guard:** SCIM may deactivate platform admins (an offboarded
-  admin must lose access too), but **not the last active one**, which would
-  leave nobody able to fix a misconfigured provisioning job. That returns
-  `403`.
+- **Last-admin guard:** SCIM deprovisioning of the **last active** platform
+  admin is refused with `403`, even though for platform staff it would only
+  remove this org's memberships. Other platform admins are removed from the
+  org and stay active.
 - **`auth_provider='microsoft'`, no password** for created accounts. The
   person signs in through Part 1, matched by email.
 

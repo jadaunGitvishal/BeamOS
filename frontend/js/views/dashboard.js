@@ -83,11 +83,36 @@ function renderProgressFor(deviceId) {
     });
 }
 
+// Screenshot <img> URLs are short-lived signed links minted by GET /api/devices
+// (screenshot_url, valid 10 minutes). A tile whose image fails to load (an expired
+// link on a page left open, or a lazy tile scrolled into view late) triggers ONE
+// refresh of every failed tile's URL from a fresh device list; a tile that fails
+// again stays as it is until the next list reload, so there is no retry loop.
+let screenshotRefreshTimer = null;
+function onScreenshotError(e) {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || !img.dataset.shotDevice || img.dataset.shotRetried) return;
+  img.dataset.shotRetried = "1";
+  if (!screenshotRefreshTimer) screenshotRefreshTimer = setTimeout(refreshScreenshotUrls, 300);
+}
+async function refreshScreenshotUrls() {
+  try {
+    const devices = await api.getDevices();
+    const urls = new Map(devices.map((d) => [d.id, d.screenshot_url]));
+    document.querySelectorAll("img[data-shot-device][data-shot-retried]").forEach((img) => {
+      const url = urls.get(img.dataset.shotDevice);
+      if (url) img.src = url;
+    });
+  } catch {
+    // leave the tiles as they are; the next list reload mints fresh links
+  } finally {
+    screenshotRefreshTimer = null;
+  }
+}
+
 function renderDeviceCard(device) {
-  const token = localStorage.getItem("token");
-  const screenshotUrl = device.screenshot_path
-    ? `/api/devices/${device.id}/screenshot?t=${device.screenshot_at || ""}&token=${token}`
-    : null;
+  const screenshotUrl =
+    device.screenshot_path && device.screenshot_url ? device.screenshot_url : null;
 
   const checked = selectedDeviceIds.has(device.id);
   return `
@@ -98,7 +123,7 @@ function renderDeviceCard(device) {
       <div class="device-card-preview" id="preview-${device.id}">
         ${
           screenshotUrl
-            ? `<img src="${screenshotUrl}" alt="Screenshot" loading="lazy">`
+            ? `<img src="${esc(screenshotUrl)}" data-shot-device="${esc(device.id)}" alt="Screenshot" loading="lazy">`
             : `<div class="no-preview">
               <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
                 <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/>
@@ -436,9 +461,9 @@ export function render(container) {
     document
       .querySelectorAll(`#preview-${data.device_id}`)
       .forEach((preview) => {
-        const imgSrc =
-          data.image_data ||
-          data.url + "&token=" + localStorage.getItem("token");
+        // The device relays the image inline (image_data); nothing else to show.
+        const imgSrc = data.image_data;
+        if (!imgSrc) return;
         const img = preview.querySelector("img");
         if (img) {
           img.src = imgSrc;
@@ -467,6 +492,7 @@ export function render(container) {
 
   on("device-status", statusHandler);
   on("screenshot-ready", screenshotHandler);
+  document.addEventListener("error", onScreenshotError, true); // img errors don't bubble
   on("device-added", deviceAddedHandler);
   on("device-removed", deviceRemovedHandler);
   on("playback-progress", playbackHandler);
@@ -1104,6 +1130,9 @@ function attachGroupHandlers(groupsWithDevices, allDevices) {
 export function cleanup() {
   if (statusHandler) off("device-status", statusHandler);
   if (screenshotHandler) off("screenshot-ready", screenshotHandler);
+  document.removeEventListener("error", onScreenshotError, true);
+  if (screenshotRefreshTimer) clearTimeout(screenshotRefreshTimer);
+  screenshotRefreshTimer = null;
   if (playbackHandler) off("playback-progress", playbackHandler);
   if (wallChangedHandler) off("wall-changed", wallChangedHandler);
   off("device-added", () => {});

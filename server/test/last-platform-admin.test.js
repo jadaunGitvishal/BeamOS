@@ -3,11 +3,12 @@
 // Last-active-platform-admin protection (lib/platform-admin-guard.js) + the last-
 // workspace-admin check on routes/admin.js's membership routes.
 //
-// Every path that can remove an active platform admin - PUT /api/auth/users/:id/role,
-// DELETE /api/auth/users/:id, and SCIM's POST (adopt) / PATCH / PUT / DELETE
-// deactivations - decides under the app_locks 'platform_admins' row lock, so a change
-// that would leave ZERO active platform admins is refused (409 on the auth routes,
-// SCIM's 403) even when two of them race.
+// Every path that can remove an active platform admin - PUT /api/auth/users/:id/role
+// and DELETE /api/auth/users/:id - decides under the app_locks 'platform_admins' row
+// lock, so a change that would leave ZERO active platform admins is refused (409)
+// even when two of them race. SCIM never deactivates platform staff (it only removes
+// them from its org) and never links an existing staff account; it still refuses
+// (403) to deprovision the last active platform admin.
 //
 // Isolation: the whole process runs against a SCRATCH MySQL database (real schema via
 // initDb, real routers) created here and dropped in after(), because "how many active
@@ -123,14 +124,15 @@ const guardedDemoteInTx = (target) => db.transaction(async (tx) => {
 })();
 
 // ---- single active platform admin ----
-test('single active platform admin: every SCIM deactivation path is refused (403) and nothing changes', async () => {
+test('single active platform admin: SCIM cannot link it (409) and every deprovisioning path is refused (403); nothing changes', async () => {
   await resetPlatformAdmins();
   const a = await mkUser('platform_admin');
 
-  // POST adopt with active:false - refused before the membership is even created.
+  // POST for an existing platform-staff account: never linked (shared account).
   const adopt = await scimAdoptInactive(a);
-  assert.equal(adopt.status, 403, adopt.text);
-  assert.equal(await isMember(a.id), false, 'not adopted');
+  assert.equal(adopt.status, 409, adopt.text);
+  assert.equal(adopt.json.scimType, 'uniqueness');
+  assert.equal(await isMember(a.id), false, 'not linked');
 
   await db.prepare("INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, 'org_admin')").run(ORG, a.id);
   for (const [label, run] of [['PATCH', scimPatchInactive], ['PUT', scimPutInactive], ['DELETE', scimDelete]]) {
@@ -185,6 +187,21 @@ test('two active platform admins: demoting or deleting one succeeds; the other i
   assert.deepEqual(await activeAdminIds(), [c.id]);
 });
 
+test('two active platform admins: SCIM deprovisioning (PATCH, PUT, DELETE) only removes the org membership, never deactivates', async () => {
+  for (const [label, run] of [['PATCH', scimPatchInactive], ['PUT', scimPutInactive], ['DELETE', scimDelete]]) {
+    await resetPlatformAdmins();
+    const a = await mkUser('platform_admin', { scimMember: true });
+    const b = await mkUser('platform_admin');
+    const r = await run(a);
+    assert.ok(r.status === 200 || r.status === 204, `${label}: ${r.status} ${r.text}`);
+    if (r.status === 200) assert.equal(r.json.active, false, `${label}: shown inactive to SCIM`);
+    assert.equal(await isMember(a.id), false, `${label}: removed from the org`);
+    assert.equal((await userRow(a.id)).deactivated_at, null, `${label}: account still active`);
+    assert.deepEqual(await activeAdminIds(), [a.id, b.id].sort(), label);
+    assert.equal((await scim('GET', `/Users/${a.id}`)).status, 404, `${label}: gone from this directory`);
+  }
+});
+
 test('a deactivated platform admin does not count as active', async () => {
   await resetPlatformAdmins();
   const a = await mkUser('platform_admin', { scimMember: true });
@@ -227,7 +244,6 @@ async function raceRound(setup, run) {
   return { statuses, active: await activeAdminIds(), a, b };
 }
 const okStatus = (s) => s === 200 || s === 204;
-const refused = (s) => s === 409 || s === 403;
 
 test('race: two platform admins demote each other at the same time - exactly one succeeds, one active admin remains', async () => {
   for (let i = 0; i < ROUNDS; i++) {
@@ -251,27 +267,31 @@ test('race: two platform admins delete each other at the same time - exactly one
   }
 });
 
-test('race (SCIM): both platform admins deactivated at the same time - exactly one succeeds (403 for the other)', async () => {
+test('race (SCIM): both platform admins deprovisioned at the same time - both removed from the org, both stay active', async () => {
   for (let i = 0; i < ROUNDS; i++) {
-    const { statuses, active } = await raceRound(
+    const { statuses, active, a, b } = await raceRound(
       async () => ({ a: await mkUser('platform_admin', { scimMember: true }), b: await mkUser('platform_admin', { scimMember: true }) }),
       (a, b) => Promise.all([scimDelete(a), scimPatchInactive(b)]),
     );
-    assert.equal(statuses.filter(okStatus).length, 1, `round ${i}: ${statuses}`);
-    assert.equal(statuses.filter((s) => s === 403).length, 1, `round ${i}: ${statuses}`);
-    assert.equal(active.length, 1, `round ${i}: one active platform admin remains`);
+    assert.equal(statuses.filter(okStatus).length, 2, `round ${i}: ${statuses}`);
+    assert.equal(active.length, 2, `round ${i}: no platform admin deactivated`);
+    assert.equal(await isMember(a.id), false, `round ${i}`);
+    assert.equal(await isMember(b.id), false, `round ${i}`);
   }
 });
 
-test('race (cross-path): an auth demotion and a SCIM deactivation at the same time - exactly one succeeds', async () => {
+test('race (cross-path): an auth demotion and a SCIM deprovisioning at the same time - the remaining admin stays active', async () => {
   for (let i = 0; i < ROUNDS; i++) {
-    const { statuses, active } = await raceRound(
+    const { statuses, active, a } = await raceRound(
       async () => ({ a: await mkUser('platform_admin', { scimMember: true }), b: await mkUser('platform_admin') }),
       (a, b) => Promise.all([demote(a, b), scimPatchInactive(a)]),
     );
-    assert.equal(statuses.filter(okStatus).length, 1, `round ${i}: ${statuses}`);
-    assert.equal(statuses.filter(refused).length, 1, `round ${i}: ${statuses}`);
-    assert.equal(active.length, 1, `round ${i}: one active platform admin remains`);
+    // The demotion always succeeds. SCIM only removes a's membership: 200 when it runs
+    // first, 403 (last-admin guard) when the demotion has already made a the last one.
+    assert.equal(statuses[0], 200, `round ${i}: ${statuses}`);
+    assert.ok(statuses[1] === 200 || statuses[1] === 403, `round ${i}: ${statuses}`);
+    assert.deepEqual(active, [a.id], `round ${i}: a remains the one active platform admin`);
+    if (statuses[1] === 200) assert.equal(await isMember(a.id), false, `round ${i}`);
   }
 });
 

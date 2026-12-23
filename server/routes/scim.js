@@ -35,13 +35,20 @@
 // Tenancy: a SCIM token is bound to ONE organization (scim_tokens.organization_id).
 // It sees and modifies ONLY users who are members of that organization - its
 // "directory" - and every lookup below is joined through organization_members.
+//
+// Shared accounts: a BeamOS account can also belong to other organizations, or be
+// platform staff. This org's provisioning manages only its own part of such an
+// account (see isSharedAccount): deactivation removes the account from THIS org
+// instead of switching the account off, and its login email (userName) is not
+// changed from here. POST links an existing account only when this org may treat
+// it as its own (see canLinkAccount).
 
 const express = require('express');
 const crypto = require('crypto');
 const config = require('../config');
 const { db } = require('../db/database');
 const { asyncHandler } = require('../lib/async-handler');
-const { isPlatformRole } = require('../middleware/auth');
+const { isPlatformRole, isPlatformStaff } = require('../middleware/auth');
 const { scimAuth, scimError } = require('../middleware/scimAuth');
 const { setUserDeactivated } = require('../lib/user-deactivation');
 const { LastPlatformAdminError } = require('../lib/platform-admin-guard');
@@ -131,11 +138,12 @@ async function findMember(orgId, userId) {
   ).get(orgId, userId);
 }
 
-// Lockout guard: SCIM may deactivate ANYONE in its org, platform admins included
-// (an offboarded admin must lose access too - that's the point of Ref 8), EXCEPT the
-// last remaining active platform admin, which would leave the deployment with no one
-// able to administer it (or to fix a misconfigured provisioning job). Same spirit as
-// routes/auth.js's "Cannot demote yourself" guard.
+// Lockout guard: SCIM may deprovision ANYONE in its org, platform admins included,
+// EXCEPT the last remaining active platform admin, which would leave the deployment
+// with no one able to administer it (or to fix a misconfigured provisioning job).
+// Same spirit as routes/auth.js's "Cannot demote yourself" guard. (Platform staff
+// are shared accounts: for them deprovisioning only removes this org's memberships
+// and never deactivates the account; the guard still applies.)
 //
 // Two layers: this early check refuses a doomed request before it changes anything
 // else (the membership insert of an adoption, PATCH attribute updates). The
@@ -164,6 +172,76 @@ async function deactivateViaScim(req, userId, deactivated) {
     if (e instanceof LastPlatformAdminError) throw new ScimError(403, LAST_ADMIN_SCIM_MESSAGE);
     throw e;
   }
+}
+
+// ---------------------------------------------------------------------------
+// shared accounts
+// ---------------------------------------------------------------------------
+
+// Organizations other than `orgId` the account belongs to: an organization_members
+// row there, or a workspace_members row in one of its workspaces.
+async function otherOrgIds(h, orgId, userId) {
+  const rows = await h.prepare(
+    `SELECT organization_id AS id FROM organization_members WHERE user_id = ? AND organization_id <> ?
+     UNION
+     SELECT w.organization_id AS id FROM workspace_members wm JOIN workspaces w ON w.id = wm.workspace_id
+      WHERE wm.user_id = ? AND w.organization_id <> ?`,
+  ).all(userId, orgId, userId, orgId);
+  return rows.map((r) => r.id);
+}
+
+// A personal organization nobody else uses yet: owned by this account, no other
+// member (org or workspace level), no devices and no content. That is what a
+// "Sign in with Microsoft" before provisioning was enabled leaves behind (when
+// AUTO_CREATE_ORG_ON_SIGNUP is on), so such an account can still be linked.
+async function isEmptyPersonalOrg(h, orgId, userId) {
+  const o = await h.prepare(
+    `SELECT o.owner_user_id,
+       (SELECT COUNT(*) FROM organization_members WHERE organization_id = o.id AND user_id <> ?) AS org_others,
+       (SELECT COUNT(*) FROM workspace_members wm JOIN workspaces w ON w.id = wm.workspace_id
+         WHERE w.organization_id = o.id AND wm.user_id <> ?) AS ws_others,
+       (SELECT COUNT(*) FROM devices d JOIN workspaces w ON w.id = d.workspace_id WHERE w.organization_id = o.id) AS devices,
+       (SELECT COUNT(*) FROM content c JOIN workspaces w ON w.id = c.workspace_id WHERE w.organization_id = o.id) AS content
+     FROM organizations o WHERE o.id = ?`,
+  ).get(userId, userId, orgId);
+  return !!o && o.owner_user_id === userId
+    && Number(o.org_others) === 0 && Number(o.ws_others) === 0
+    && Number(o.devices) === 0 && Number(o.content) === 0;
+}
+
+// POST may link an existing (non-member) account only if it belongs to no other
+// organization, or only to its own empty personal organization - and is not
+// platform staff. Anything else answers 409 uniqueness.
+async function canLinkAccount(h, orgId, user) {
+  if (isPlatformStaff(user.role)) return false;
+  const others = await otherOrgIds(h, orgId, user.id);
+  if (!others.length) return true;
+  return others.length === 1 && (await isEmptyPersonalOrg(h, others[0], user.id));
+}
+
+// Platform staff, or a member of any other organization (an empty personal org
+// included): this org manages only its own memberships of the account.
+async function isSharedAccount(h, orgId, row) {
+  if (isPlatformStaff(row.role)) return true;
+  return (await otherOrgIds(h, orgId, row.id)).length > 0;
+}
+
+// Removes the account from this org: its organization_members row and its rows in
+// this org's workspaces, with the audit row in the same transaction.
+async function removeFromOrg(req, row) {
+  const orgId = req.scim.organizationId;
+  await db.retryOnDeadlock(() => db.transaction(async (tx) => {
+    await tx.prepare(
+      'DELETE FROM workspace_members WHERE user_id = ? AND workspace_id IN (SELECT id FROM workspaces WHERE organization_id = ?)',
+    ).run(row.id, orgId);
+    await tx.prepare('DELETE FROM organization_members WHERE organization_id = ? AND user_id = ?').run(orgId, row.id);
+    await auditInTx(tx, scimAuditFields(req, 'scim:membership_removed', row.email));
+  })());
+}
+
+// The account as SCIM sees it, read without the membership join (after removeFromOrg).
+async function loadUser(userId) {
+  return db.prepare(`SELECT ${USER_COLS} FROM users u WHERE u.id = ?`).get(userId);
 }
 
 // ---------------------------------------------------------------------------
@@ -400,7 +478,7 @@ function userSchema(base) {
     attributes: [
       attr('userName', 'string', { required: true, uniqueness: 'server', description: 'Unique login identifier; must be an email address' }),
       attr('displayName', 'string', { description: 'Name shown in BeamOS' }),
-      attr('active', 'boolean', { description: 'false deactivates the account and revokes all existing sessions on their next request' }),
+      attr('active', 'boolean', { description: 'false deactivates the account and revokes all existing sessions on their next request; for an account that also belongs elsewhere, it removes the account from this organization instead' }),
       attr('emails', 'complex', {
         multiValued: true,
         mutability: 'readOnly',
@@ -485,9 +563,10 @@ const auditScim = (req, action, email) =>
 // ADOPTION: if an account with that email already exists but is NOT yet in this
 // org (e.g. the person used "Sign in with Microsoft" before provisioning was turned
 // on - the common case when enabling SCIM on a live deployment), it is linked into
-// the org rather than rejected. Returning 409 there would make that user
-// permanently unprovisionable: Entra's userName filter (org-scoped) can't see them,
-// so it would retry the create forever.
+// the org rather than rejected - but only when this org may treat it as its own
+// (canLinkAccount: no other organization, or only its own empty personal one; not
+// platform staff). Otherwise 409 uniqueness, which Entra reports as a provisioning
+// error for an admin to resolve.
 router.post('/Users', asyncHandler(async (req, res) => {
   const orgId = req.scim.organizationId;
   const input = readUserBody(req.body);
@@ -504,6 +583,14 @@ router.post('/Users', asyncHandler(async (req, res) => {
     return scimError(res, 409, `A user with userName "${input.userName}" already exists`, 'uniqueness');
   } else if (existing) {
     userId = existing.id;
+    if (!(await canLinkAccount(db, orgId, existing))) {
+      return scimError(res, 409, `A user with userName "${input.userName}" already exists`, 'uniqueness');
+    }
+    // Linkable but kept elsewhere (an empty personal org): created inactive means
+    // "not part of this org" - nothing to link.
+    if (input.active === false && await isSharedAccount(db, orgId, existing)) {
+      return send(res, 201, { ...toScimUser(existing, baseUrl(req)), active: false });
+    }
     if (input.active === false) await assertNotLastPlatformAdmin(existing);
     // Phase 1C: adopting an account into the org is a grant - the membership, the SCIM
     // identity and the audit row commit together (no row, no change: 503 SCIM error).
@@ -514,7 +601,9 @@ router.post('/Users', asyncHandler(async (req, res) => {
       ).run(input.userName, input.externalId ?? null, input.displayName ?? null, userId);
       await auditInTx(tx, scimAuditFields(req, 'scim:user_linked', email));
     })());
-    if (input.active !== undefined) await deactivateViaScim(req, userId, !input.active);
+    if (input.active !== undefined && !(await isSharedAccount(db, orgId, existing))) {
+      await deactivateViaScim(req, userId, !input.active);
+    }
   } else {
     userId = crypto.randomUUID();
     const displayName = input.displayName || input.userName.split('@')[0];
@@ -547,19 +636,33 @@ router.post('/Users', asyncHandler(async (req, res) => {
 }));
 
 // Shared persistence for PUT / PATCH. `changes` keys: userName, displayName,
-// externalId (null clears), active.
+// externalId (null clears), active. Returns { removed: true } when the account was
+// removed from this org (a shared account set inactive).
 async function applyChanges(req, row, changes) {
+  const shared = await isSharedAccount(db, req.scim.organizationId, row);
   const sets = [], params = [];
   if (changes.userName !== undefined) {
     const email = changes.userName.toLowerCase();
     if (email !== row.email) {
+      // The login email of an account that also belongs elsewhere is not this org's
+      // to change. Refused before anything is written.
+      if (shared) throw new ScimError(400, 'userName (email) can only be changed for accounts that belong to this organization alone', 'mutability');
       const clash = await db.prepare('SELECT id FROM users WHERE email = ? AND id <> ?').get(email, row.id);
       if (clash) throw new ScimError(409, `A user with userName "${changes.userName}" already exists`, 'uniqueness');
       sets.push('email = ?'); params.push(email);
     }
     sets.push('scim_user_name = ?'); params.push(changes.userName);
   }
-  if (changes.displayName !== undefined) { sets.push('name = ?'); params.push(changes.displayName); }
+  if (changes.displayName !== undefined && changes.displayName !== (row.name || '')) {
+    if (!shared) {
+      sets.push('name = ?'); params.push(changes.displayName);
+    } else if (changes.active !== false) {
+      // The name of an account that also belongs elsewhere is not this org's to
+      // change either. A request that removes the account from this org
+      // (active:false) still goes through; the name is left as it is.
+      throw new ScimError(400, 'displayName can only be changed for accounts that belong to this organization alone', 'mutability');
+    }
+  }
   if (changes.externalId !== undefined) { sets.push('scim_external_id = ?'); params.push(changes.externalId); }
   if (changes.active === false) await assertNotLastPlatformAdmin(row);
 
@@ -574,9 +677,25 @@ async function applyChanges(req, row, changes) {
   // THE Ref 8 path: Entra's deprovisioning PATCH (active false) lands here and goes
   // through Stage 2's single write path - existing sessions, st_ tokens, Entra SP
   // registrations and open dashboard sockets all die on their next request.
+  // A shared account is instead removed from this org (active:false); its own
+  // sign-in state is left alone either way (active:true changes nothing).
   if (changes.active !== undefined) {
-    await deactivateViaScim(req, row.id, !changes.active);
+    if (!shared) {
+      await deactivateViaScim(req, row.id, !changes.active);
+    } else if (changes.active === false) {
+      await removeFromOrg(req, row);
+      return { removed: true };
+    }
   }
+  return { removed: false };
+}
+
+// The response after PUT/PATCH: the member resource, or - once a shared account
+// has been removed from this org - the account itself shown as inactive.
+async function changedResource(req, row, removed) {
+  const base = baseUrl(req);
+  if (removed) return { ...toScimUser(await loadUser(row.id), base), active: false };
+  return toScimUser(await findMember(req.scim.organizationId, row.id), base);
 }
 
 // PATCH - RFC 7644 §3.5.2. 200 with the updated resource ([MS-SCIM]: "It isn't
@@ -586,9 +705,9 @@ router.patch('/Users/:id', asyncHandler(async (req, res) => {
   const row = await findMember(orgId, req.params.id);
   if (!row) return scimError(res, 404, `User ${req.params.id} not found`);
   const changes = readPatchBody(req.body);
-  await applyChanges(req, row, changes);
+  const { removed } = await applyChanges(req, row, changes);
   auditScim(req, 'scim:user_updated', row.email);
-  send(res, 200, toScimUser(await findMember(orgId, row.id), baseUrl(req)));
+  send(res, 200, await changedResource(req, row, removed));
 }));
 
 // PUT - RFC 7644 §3.5.1 full replace of the attributes BeamOS stores: userName is
@@ -600,21 +719,23 @@ router.put('/Users/:id', asyncHandler(async (req, res) => {
   const row = await findMember(orgId, req.params.id);
   if (!row) return scimError(res, 404, `User ${req.params.id} not found`);
   const input = readUserBody(req.body);
-  await applyChanges(req, row, {
+  const { removed } = await applyChanges(req, row, {
     userName: input.userName,
     externalId: input.externalId === undefined ? null : input.externalId,
     displayName: input.displayName,
     active: input.active,
   });
   auditScim(req, 'scim:user_replaced', row.email);
-  send(res, 200, toScimUser(await findMember(orgId, row.id), baseUrl(req)));
+  send(res, 200, await changedResource(req, row, removed));
 }));
 
 // DELETE - RFC 7644 §3.6: "Service providers MAY choose not to permanently delete
 // the resource, but MUST return a 404 (Not Found) error code for all operations
 // associated with the previously deleted resource."
 //
-// Decision: SOFT delete = deactivate + remove this org's membership. NOT a hard
+// Decision: SOFT delete = deactivate + remove this org's memberships (the org row
+// and its workspace rows). A shared account (another organization, or platform
+// staff) is only removed from this org, never deactivated. NOT a hard
 // delete via lib/user-deletion.js deleteUserCascade, because that is destructive and
 // irreversible in ways an IdP call shouldn't trigger: it hard-deletes any org the
 // user solely owns (with every workspace, device, playlist and content item in it)
@@ -630,8 +751,8 @@ router.delete('/Users/:id', asyncHandler(async (req, res) => {
   const row = await findMember(orgId, req.params.id);
   if (!row) return scimError(res, 404, `User ${req.params.id} not found`);
   await assertNotLastPlatformAdmin(row);
-  await deactivateViaScim(req, row.id, true);
-  await db.prepare('DELETE FROM organization_members WHERE organization_id = ? AND user_id = ?').run(orgId, row.id);
+  if (!(await isSharedAccount(db, orgId, row))) await deactivateViaScim(req, row.id, true);
+  await removeFromOrg(req, row);
   auditScim(req, 'scim:user_deleted', row.email);
   res.status(204).end();
 }));

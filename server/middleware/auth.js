@@ -135,6 +135,12 @@ async function sessionUser(token, { ip = null } = {}) {
   } catch {
     return { user: null, error: 'Invalid or expired token' };
   }
+  return sessionUserFromClaims(decoded, { ip });
+}
+
+// The checks of sessionUser for claims already verified by the caller: a session JWT,
+// or the session a signed screenshot link was issued from (lib/screenshot-url.js).
+async function sessionUserFromClaims(decoded, { ip = null } = {}) {
   if (decoded.recovery) return { user: recoveryUser(decoded), claims: decoded };
   if (decoded.mfa_pending || !decoded.id) return { user: null, error: 'mfa_required' };
   const row = await db.prepare('SELECT id, email, role, must_change_password, deactivated_at FROM users WHERE id = ?').get(decoded.id);
@@ -239,4 +245,4 @@ function requireSuperAdmin(req, res, next) {
 // Preferred alias for new code.
 const requirePlatformAdmin = requireSuperAdmin;
 
-module.exports = { ACCOUNT_DEACTIVATED_MESSAGE, generateToken, generateMfaPendingToken, verifyToken, requireAuth, sessionUser, optionalAuth, requireAdmin, requireSuperAdmin, requirePlatformAdmin, isPlatformRole, isPlatformStaff, PLATFORM_ROLES, PLATFORM_STAFF, ELEVATED_ROLES };
+module.exports = { ACCOUNT_DEACTIVATED_MESSAGE, generateToken, generateMfaPendingToken, verifyToken, requireAuth, sessionUser, sessionUserFromClaims, optionalAuth, requireAdmin, requireSuperAdmin, requirePlatformAdmin, isPlatformRole, isPlatformStaff, PLATFORM_ROLES, PLATFORM_STAFF, ELEVATED_ROLES };
