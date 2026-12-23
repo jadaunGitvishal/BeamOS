@@ -265,7 +265,16 @@ export const api = {
 
   // Current user
   getMe: () => request('/auth/me'),
-  updateMe: (data) => request('/auth/me', { method: 'PUT', body: JSON.stringify(data) }),
+  // A password change ends the user's other sessions and returns a replacement token
+  // for this one: store it, or the next request (still on the old token) signs out.
+  updateMe: async (data) => {
+    const res = await request('/auth/me', { method: 'PUT', body: JSON.stringify(data) });
+    if (res && res.token) {
+      localStorage.setItem('token', res.token);
+      delete res.token;
+    }
+    return res;
+  },
   // Two-factor authentication (components/two-factor-settings.js)
   totpStatus: () => request('/auth/totp/status'),
   totpSetup: () => request('/auth/totp/setup', { method: 'POST', body: '{}' }),

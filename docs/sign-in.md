@@ -329,6 +329,47 @@ are refused. A link without `iat`, or with a changed one, is refused.
 instead of `401`. The web app treats any `401` as an ended session and signed the
 user out; now the user stays signed in and sees the message.
 
+## Password changes end sessions
+
+Both password changes use `users.sessions_valid_after`, the same cut-off as a
+two-factor reset (see **Ended sessions** above). In each case the new password,
+the cut-off and the audit row are written in one transaction. If the audit row
+can't be written, nothing changes (`503 AUDIT_UNAVAILABLE`).
+
+**An admin resets a user's password** (`PUT /api/auth/users/:id/password`):
+
+- every session the user holds is ended, whether they signed in by email or by
+  mobile number;
+- their open dashboard sockets are closed at once with the reason, so their open
+  pages sign out;
+- the audit row is `password_reset_for_user`, details `target: <email>, sessions ended`.
+
+**A user changes their own password** (`PUT /api/auth/me` with `password`),
+including the forced change at first sign-in:
+
+- every other session of the user is ended, and their sockets are closed;
+- the current session continues. The response is the user's profile plus
+  `token`, a replacement for the session token. It keeps the same session id,
+  sign-in method, workspace and fixed end. Its issue time is just after the
+  cut-off, so it is the only session that continues. The old token is refused
+  from then on;
+- the current session's open sockets stay open and switch to the replacement
+  token's claims;
+- the web app stores the replacement token, and the dashboard socket reads the
+  stored token each time it reconnects;
+- the audit row is `password_changed`, details
+  `self, must_change_password cleared: <true|false>, other sessions ended`.
+
+A refused change (a wrong current password, or a password that is too short)
+ends nothing and returns no token. A recovery token
+(`scripts/reset-admin.js`) is never ended by the cut-off, so it gets no
+replacement.
+
+Screenshot links already open on a page carry the old session's issue time, so
+they stop loading. The device list fetches new links when an image fails, and the
+device page does the same for its image, both using the replacement token. API tokens are
+not sessions and keep working.
+
 ## Field-tech app
 
 - Technicians and management sign in with email or mobile number + password on

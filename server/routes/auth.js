@@ -50,6 +50,7 @@ const loginLimiter = require("../lib/login-limiter");
 const { verifyEntraIdToken } = require("../middleware/entraToken");
 // Ref 5: per-organization SSO-only mode (organizations.sso_only).
 const { isSsoOnlyUser } = require("../lib/sso-policy");
+const { closeRefusedSockets } = require("../lib/session-policy");
 const SSO_REQUIRED = {
   code: "SSO_REQUIRED",
   error: "Your organization requires Microsoft sign-in.",
@@ -1305,6 +1306,7 @@ router.post("/switch-workspace", requireAuth, asyncHandler(async (req, res) => {
 // Update current user
 router.put("/me", requireAuth, asyncHandler(async (req, res) => {
   const { name, password, current_password, email_alerts, phone } = req.body;
+  let replacementToken = null; // set when the password changes (see below)
   // Mobile number: validated (and, for a password account, the current password
   // checked) before anything is written, so a refused change saves nothing else.
   // Stored canonical (lib/field-phone.js), the form both the password login and the
@@ -1401,18 +1403,43 @@ router.put("/me", requireAuth, asyncHandler(async (req, res) => {
       }
     }
     const hash = bcrypt.hashSync(password, 10);
+    // One transaction: the new password, the end of every session the user holds,
+    // and the audit row (never the password or its hash). No audit row, no change.
     // #10: a successful password change clears must_change_password, releasing
     // the first-login change-password gate.
-    await db.prepare(
-      "UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = UNIX_TIMESTAMP() WHERE id = ?",
-    ).run(hash, req.user.id);
-    // Audit (awaited): that it changed - never the password or its hash.
-    await auditOrWarn({
-      userId: req.user.id,
-      action: "password_changed",
-      details: `self, must_change_password cleared: ${!!row.must_change_password}`,
-      target: req.user.id,
-      ipAddress: getClientIp(req),
+    const endedAt = Date.now();
+    try {
+      await db.retryOnDeadlock(() => db.transaction(async (tx) => {
+        await tx.prepare(
+          "UPDATE users SET password_hash = ?, must_change_password = 0, sessions_valid_after = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?",
+        ).run(hash, endedAt, req.user.id);
+        await auditInTx(tx, {
+          userId: req.user.id,
+          action: "password_changed",
+          details: `self, must_change_password cleared: ${!!row.must_change_password}, other sessions ended`,
+          ipAddress: getClientIp(req),
+        });
+      })());
+    } catch (err) {
+      if (err instanceof AuditUnavailableError) return auditUnavailable(res, err);
+      throw err;
+    }
+    // The current session continues with a replacement token: same session id,
+    // sign-in method, workspace and fixed end, issued just after the cut-off so only
+    // the user's other sessions are ended. A recovery token is never refused by the
+    // cut-off, so it gets none.
+    if (req.sessionId) {
+      replacementToken = generateToken(req.user, req.jwtWorkspaceId, {
+        authMethod: req.authMethod,
+        sid: req.sessionId,
+        exp: req.sessionExp,
+        issuedAtMs: endedAt + 1,
+      });
+    }
+    // Close the user's other open dashboard sockets; this session's sockets carry on
+    // under the replacement token's claims.
+    await closeRefusedSockets(req.app.get("io"), db, [req.user.id], {
+      renew: replacementToken ? { sid: req.sessionId, claims: verifyToken(replacementToken) } : null,
     });
   }
   const user = await db
@@ -1420,7 +1447,7 @@ router.put("/me", requireAuth, asyncHandler(async (req, res) => {
       "SELECT id, email, name, role, auth_provider, avatar_url, plan_id, email_alerts, must_change_password, phone FROM users WHERE id = ?",
     )
     .get(req.user.id);
-  res.json(user);
+  res.json(replacementToken ? { ...user, token: replacementToken } : user);
 }));
 
 // List users - platform admins see all, admins see team members only
@@ -1617,21 +1644,29 @@ router.put("/users/:id/password", requireAuth, requireAdmin, asyncHandler(async 
     }
   }
 
-  const hash = bcrypt.hashSync(password, 10);
-  await db.prepare(
-    "UPDATE users SET password_hash = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?",
-  ).run(hash, req.params.id);
-
-  // Explicit audit entry (awaited). The auth router is mounted before the generic
-  // activity logger, so this is the only record. Never include the password; just
+  // One transaction: the new password, the end of every session the user holds
+  // (users.sessions_valid_after, lib/session-policy.js SESSION_ENDED) and the audit
+  // row. No audit row, no reset (503). The audit never includes the password; just
   // who reset whose password.
-  await auditOrWarn({
-    userId: req.user.id,
-    action: "password_reset_for_user",
-    details: `target: ${target.email}`,
-    target: target.id,
-    ipAddress: getClientIp(req),
-  });
+  const hash = bcrypt.hashSync(password, 10);
+  try {
+    await db.retryOnDeadlock(() => db.transaction(async (tx) => {
+      await tx.prepare(
+        "UPDATE users SET password_hash = ?, sessions_valid_after = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?",
+      ).run(hash, Date.now(), target.id);
+      await auditInTx(tx, {
+        userId: req.user.id,
+        action: "password_reset_for_user",
+        details: `target: ${target.email}, sessions ended`,
+        ipAddress: getClientIp(req),
+      });
+    })());
+  } catch (err) {
+    if (err instanceof AuditUnavailableError) return auditUnavailable(res, err);
+    throw err;
+  }
+  // Their open dashboard sockets close now, not at their next request.
+  await closeRefusedSockets(req.app.get("io"), db, [target.id]);
   res.json({ success: true });
 }));
 

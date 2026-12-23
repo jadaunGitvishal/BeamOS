@@ -24,8 +24,10 @@
 //
 // Ended sessions. users.sessions_valid_after (epoch ms) ends every session issued at
 // or before it, whatever the sign-in method: set when a platform admin resets the
-// user's two-factor authentication (lib/two-factor-reset.js). Refused with
-// SESSION_ENDED; the reset itself is the audit row.
+// user's two-factor authentication (lib/two-factor-reset.js) or password, and when
+// the user changes their own password (the current session continues with a
+// replacement token issued just after it). Refused with SESSION_ENDED; the change
+// itself is the audit row.
 //
 // A refusal is audited ('auth:session_refused') at most once per session: the session
 // id goes into session_refusals with INSERT IGNORE, and only the insert that adds the
@@ -120,13 +122,18 @@ async function sessionRefusal(db, user, decoded, { ip = null } = {}) {
 
 // Closes open dashboard sockets whose session the rule now refuses (e.g. after an
 // organization turns SSO-only on). userIds: limit the check to these users.
-// Returns how many were closed.
-async function closeRefusedSockets(io, db, userIds = null) {
+// renew: { sid, claims } - sockets of that session take the replacement token's
+// claims first, so they stay open (a user's own password change ends their other
+// sessions, not this one). Returns how many were closed.
+async function closeRefusedSockets(io, db, userIds = null, { renew = null } = {}) {
   if (!io) return 0;
   const only = userIds ? new Set(userIds) : null;
   let closed = 0;
   for (const socket of [...io.of('/dashboard').sockets.values()]) {
     if (!socket.sessionClaims || (only && !only.has(socket.userId))) continue;
+    if (renew && socket.userId === renew.claims.id && sessionIdOf(socket.sessionClaims) === renew.sid) {
+      socket.sessionClaims = renew.claims;
+    }
     try {
       const refusal = await sessionRefusal(db, { id: socket.userId, role: socket.userRole }, socket.sessionClaims);
       if (refusal) {
