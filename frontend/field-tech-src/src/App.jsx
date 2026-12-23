@@ -5,9 +5,18 @@ import ReportFlow from "./screens/ReportFlow.jsx";
 import { getToken, getMe, getStoredMode, clearSession } from "./lib/api.js";
 
 // authState: "loading" | "in" | "out"
-// mode: "technician" | "management" - which LoginScreen form was used (see
-// lib/api.js's getStoredMode/setSession comment for why this, not a JWT
-// role claim, is the branch signal). Only meaningful once authState === "in".
+// mode: "technician" | "management" - which screens to show, decided by the SERVER
+// from the user's roles (GET /api/auth/me field_app_mode, lib/field-technician.js),
+// never from which sign-in form was used: a technician who signs in with a password
+// still gets the visit screens, and management never gets them. Only meaningful
+// once authState === "in".
+// The server's choice (field_app_mode); a stored mode only for a server that
+// doesn't send one.
+function modeFor(me) {
+  const m = me && me.field_app_mode;
+  return m === "technician" || m === "management" ? m : getStoredMode();
+}
+
 export default function App() {
   const [authState, setAuthState] = useState("loading");
   const [me, setMe] = useState(null);
@@ -24,7 +33,7 @@ export default function App() {
         const data = await getMe();
         if (cancelled) return;
         setMe(data);
-        setMode(getStoredMode());
+        setMode(modeFor(data));
         setAuthState("in");
       } catch {
         if (cancelled) return;
@@ -51,6 +60,25 @@ export default function App() {
     );
   }
 
+  if (authState === "in" && me && me.must_change_password) {
+    // An admin set a temporary password: until it is changed, the server refuses
+    // everything but the profile routes. The change happens in the web app.
+    return (
+      <main className="screen screen--center">
+        <div className="card">
+          <p>You need to set a new password before you can continue.</p>
+          <p className="muted">
+            Open <a href="/app">the BeamOS web app</a>, sign in with the same email or mobile
+            number and password, and set a new password. Then sign in here again.
+          </p>
+          <button className="button" type="button" onClick={signOut}>
+            Sign out
+          </button>
+        </div>
+      </main>
+    );
+  }
+
   if (authState === "in") {
     return mode === "management" ? (
       <ReportFlow me={me} onLogout={signOut} onSessionExpired={signOut} />
@@ -61,9 +89,9 @@ export default function App() {
 
   return (
     <LoginScreen
-      onAuthed={(user, loginMode) => {
+      onAuthed={(user) => {
         setMe(user);
-        setMode(loginMode);
+        setMode(modeFor(user));
         setAuthState("in");
       }}
     />

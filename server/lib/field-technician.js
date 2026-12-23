@@ -10,6 +10,20 @@
 // and no TOTP (the same users.totp_enabled flag /api/auth/login gates on).
 // user: { id, role, totp_enabled? } - totp_enabled is read here when not given.
 async function technicianOnlyRefusal(db, user) {
+  const membership = await technicianMembershipRefusal(db, user);
+  if (membership) return membership;
+  let totp = user.totp_enabled;
+  if (totp === undefined) {
+    const row = await db.prepare('SELECT totp_enabled FROM users WHERE id = ?').get(user.id);
+    totp = row && row.totp_enabled;
+  }
+  if (totp) return 'TOTP enabled';
+  return null;
+}
+
+// The membership half of technicianOnlyRefusal (no TOTP condition): null when the
+// user's only roles are field_technician ones, else the reason.
+async function technicianMembershipRefusal(db, user) {
   if (user.role !== 'user') return 'platform role';
   const orgRoles = await db
     .prepare('SELECT role FROM organization_members WHERE user_id = ?')
@@ -20,13 +34,14 @@ async function technicianOnlyRefusal(db, user) {
     .prepare('SELECT 1 AS hit FROM workspace_members WHERE user_id = ? LIMIT 1')
     .get(user.id);
   if (ws) return 'has a workspace membership';
-  let totp = user.totp_enabled;
-  if (totp === undefined) {
-    const row = await db.prepare('SELECT totp_enabled FROM users WHERE id = ?').get(user.id);
-    totp = row && row.totp_enabled;
-  }
-  if (totp) return 'TOTP enabled';
   return null;
 }
 
-module.exports = { technicianOnlyRefusal };
+// Which screens the field-tech app shows this user, decided from their roles on the
+// server, never from which sign-in form they used: 'technician' (visit logging) for a
+// user whose only roles are field_technician ones, else 'management' (reports).
+async function fieldAppMode(db, user) {
+  return (await technicianMembershipRefusal(db, user)) ? 'management' : 'technician';
+}
+
+module.exports = { technicianOnlyRefusal, technicianMembershipRefusal, fieldAppMode };

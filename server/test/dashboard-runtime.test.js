@@ -13,6 +13,7 @@
 //   (same org, must never leak into wsA), plus ownerA's own empty default workspace.
 // Org B (ownerB): wsB (must never leak), plus ownerB's own empty default workspace.
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -54,7 +55,7 @@ async function j(method, url, { token, ws, body } = {}) {
 
 async function registerUser(prefix, createOrg = false) {
   const email = `${prefix}-${randTag()}@ref71rt.local`;
-  const r = await j('POST', '/api/auth/register', { body: { email, password: PASSWORD, name: `${prefix} ${TAG}`, createOrg } });
+  const r = await j('POST', '/api/auth/register', { body: { phone: testPhone(), email, password: PASSWORD, name: `${prefix} ${TAG}`, createOrg } });
   assert.equal(r.status, 201, JSON.stringify(r.json));
   cleanup.push(r.json.user.id);
   const ws = r.json.current_workspace_id

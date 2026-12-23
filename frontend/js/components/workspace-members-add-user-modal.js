@@ -13,6 +13,7 @@
 import { api } from '../api.js';
 import { t } from '../i18n.js';
 import { roleOptionsHtml } from './role-options.js'; // Ref 7
+import { phoneFieldHtml, readPhone, validPhone, applyDefaultCountryCode, trackCountryCodeChoice } from './phone-input.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -69,6 +70,7 @@ export function openAddUserModal(workspace, opts = {}) {
           <label for="addUserEmail">${t('members.modal.email_label')}</label>
           <input id="addUserEmail" type="email" class="input" placeholder="${t('members.modal.email_placeholder')}" style="width:100%" autocomplete="off" autocapitalize="off" spellcheck="false">
         </div>
+        ${phoneFieldHtml({ idPrefix: 'addUserPhone', label: t('phone.label'), cc: '' })}
         <div class="form-group">
           <label for="addUserName">${t('members.modal.name_label')}</label>
           <input id="addUserName" type="text" class="input" placeholder="${t('members.modal.name_placeholder')}" style="width:100%" autocomplete="off">
@@ -112,6 +114,9 @@ export function openAddUserModal(workspace, opts = {}) {
   const wsSelect = overlay.querySelector('#addUserWs');     // null in fixed mode
   const wsFilter = overlay.querySelector('#addUserWsFilter');
   emailInput.focus();
+  // The country code selector starts at the server's default (FIELD_AUTH_DEFAULT_CC).
+  trackCountryCodeChoice('addUserPhone', overlay);
+  applyDefaultCountryCode('addUserPhone', overlay);
 
   // Picker mode: load the workspaces this platform_admin can assign into from
   // /me's accessible_workspaces (already org+name shaped, all workspaces for a
@@ -155,6 +160,10 @@ export function openAddUserModal(workspace, opts = {}) {
     const role = roleSelect.value;
     const workspaceId = pickerMode ? (wsSelect.value || '') : workspace.id;
     if (!email || !EMAIL_RE.test(email)) { showError(t('members.error.invalid_email')); emailInput.focus(); return; }
+    const mobile = readPhone('addUserPhone', overlay);
+    const phoneInput = overlay.querySelector('#addUserPhoneNumber');
+    if (!mobile.phone) { showError(t('auth.error_phone_required')); phoneInput.focus(); return; }
+    if (!validPhone(mobile)) { showError(t('auth.error_phone_invalid')); phoneInput.focus(); return; }
     if (!password || password.length < 8) { showError(t('members.error.password_min_8')); pwInput.focus(); return; }
     if (pickerMode && !workspaceId) { showError(t('members.modal.workspace_required')); (wsFilter || wsSelect).focus(); return; }
 
@@ -163,6 +172,8 @@ export function openAddUserModal(workspace, opts = {}) {
     try {
       const result = await api.adminCreateUser({
         email, name, password, role,
+        phone: mobile.phone,
+        phoneCountryCode: mobile.countryCode,
         workspaceId,
         mustChangePassword: mustChange.checked,
       });

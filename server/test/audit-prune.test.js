@@ -10,6 +10,7 @@
 // logActivity and the in-process app all use it - the shared dev database's audit
 // log is never pruned or read. Each test resets the scratch chain to empty first.
 
+const { testPhone } = require('./helpers/test-phone');
 const crypto = require('node:crypto');
 
 const DB_NAME = `beamos_test_audit_prune_${crypto.randomBytes(4).toString('hex')}`;
@@ -62,7 +63,7 @@ async function registerUser(prefix) {
   const res = await fetch(`${app.base}/api/auth/register`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ email, password: 'audit-prune-pass-1', name: prefix, createOrg: true }),
+    body: JSON.stringify({ phone: testPhone(), email, password: 'audit-prune-pass-1', name: prefix, createOrg: true }),
   });
   const json = await res.json();
   assert.equal(res.status, 201, JSON.stringify(json));

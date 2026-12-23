@@ -38,10 +38,13 @@ const { asyncHandler } = require("../lib/async-handler");
 const { resolveRow } = require("../lib/custom-roles"); // Ref 7
 const { clearAdminLostIfAdmin } = require("../lib/workspace-admin-flag"); // Ref 7: needs_admin flag
 const { disconnectUserSockets } = require("../lib/user-deactivation");
+const { fieldAppMode } = require("../lib/field-technician");
 // Ref 43: canonicalize a technician's phone to the SAME E.164 form the
 // field-tech OTP login looks up (lib/field-phone.js is the single source).
 const { normalizePhone } = require("../lib/field-phone");
 const { isDuplicateKeyError } = require("../lib/outage-format");
+const { parsePhone, parseRequiredPhone, duplicateUserError, looksLikePhone, PHONE_IN_USE } = require("../lib/user-phone");
+const loginLimiter = require("../lib/login-limiter");
 // Ref 5: OIDC id_token validation for the tenant-restricted Microsoft login - the
 // same jose/JWKS trust anchors Ref 9's Service Principal auth already uses.
 const { verifyEntraIdToken } = require("../middleware/entraToken");
@@ -246,6 +249,12 @@ router.post("/register", asyncHandler(async (req, res) => {
     return res
       .status(400)
       .json({ error: "Password must be at least 8 characters" });
+  // A mobile number is required with the email (first setup, invited users, anyone
+  // registering). Accounts created by SCIM, Google or Microsoft sign-in don't come
+  // through here and need none. phone_country_code: the form's selector, used only
+  // for a number typed without "+"; absent -> FIELD_AUTH_DEFAULT_CC.
+  const parsedPhone = parseRequiredPhone(req.body.phone, req.body.phone_country_code);
+  if (parsedPhone.error) return res.status(400).json({ error: parsedPhone.error });
 
   const existing = await db
     .prepare("SELECT id FROM users WHERE email = ?")
@@ -273,12 +282,13 @@ router.post("/register", asyncHandler(async (req, res) => {
     created = await createAccountTx({
       insertUser: (tx, id, role) => tx.prepare(
         `
-        INSERT INTO users (id, email, name, password_hash, auth_provider, role, plan_id, trial_started, trial_plan)
-        VALUES (?, ?, ?, ?, 'local', ?, ?, ?, ?)
+        INSERT INTO users (id, email, phone, name, password_hash, auth_provider, role, plan_id, trial_started, trial_plan)
+        VALUES (?, ?, ?, ?, ?, 'local', ?, ?, ?, ?)
       `,
       ).run(
         id,
         email.toLowerCase(),
+        parsedPhone.phone,
         name || email.split("@")[0],
         passwordHash,
         role,
@@ -297,7 +307,11 @@ router.post("/register", asyncHandler(async (req, res) => {
       }),
     });
   } catch (e) {
-    if (isDuplicateKeyError(e)) return res.status(409).json({ error: "Email already registered" });
+    if (isDuplicateKeyError(e)) {
+      const dup = duplicateUserError(e);
+      if (dup && dup.code === "PHONE_IN_USE") return res.status(409).json(dup);
+      return res.status(409).json({ error: "Email already registered", code: "EMAIL_IN_USE" });
+    }
     throw e;
   }
   if (created.refused) return res.status(403).json(REGISTRATION_DISABLED);
@@ -315,37 +329,102 @@ router.post("/register", asyncHandler(async (req, res) => {
   sendSignupEmails(user, req);
 }));
 
-// Login
-router.post("/login", asyncHandler(async (req, res) => {
-  const { email, password } = req.body;
-  if (!email || !password)
-    return res.status(400).json({ error: "Email and password required" });
+// The sign-in identifier: `identifier` (email or mobile number), or `email` from
+// clients written before mobile sign-in. Contains "@" -> an email; otherwise a mobile
+// number, canonicalised like everywhere else (lib/field-phone.js), with the server's
+// default country code for a number typed without one. Returns null when missing.
+// { kind: 'email' | 'phone' | 'invalid', value, label } - label is what the audit log
+// records: the email, or the MASKED number (never the full number).
+function parseLoginIdentifier(body) {
+  const raw = body.identifier !== undefined && body.identifier !== null && body.identifier !== ""
+    ? body.identifier
+    : body.email;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const s = raw.trim();
+  if (s.includes("@")) return { kind: "email", value: s.toLowerCase(), label: s };
+  const phone = looksLikePhone(s) ? normalizePhone(s) : null;
+  if (phone) return { kind: "phone", value: phone, label: `${maskPhone(phone)} (mobile)` };
+  return { kind: "invalid", value: s, label: "invalid mobile number" };
+}
 
-  const user = await db
-    .prepare("SELECT * FROM users WHERE email = ? AND auth_provider = ?")
-    .get(email.toLowerCase(), "local");
-  if (!user) {
-    logFailedLogin(email, getClientIp(req), "User not found");
-    return res.status(401).json({ error: "Invalid email or password" });
+// The users row a sign-in identifier names, whatever the account's provider (the
+// caller decides what a non-password account gets). Email and mobile both lead here,
+// and from here on the two take the same path.
+async function findUserByIdentifier(identifier) {
+  if (identifier.kind === "email") {
+    return db.prepare("SELECT * FROM users WHERE email = ?").get(identifier.value);
+  }
+  if (identifier.kind === "phone") {
+    return db.prepare("SELECT * FROM users WHERE phone = ?").get(identifier.value);
+  }
+  return null;
+}
+
+// Compared against when no usable password hash exists (unknown identifier, an account
+// linked to Google / Microsoft, a local account without a password), so those take
+// about as long as a wrong password and the timing doesn't reveal which accounts
+// exist. Same cost factor as real hashes (10). Made on first use.
+let dummyHash = null;
+function passwordMatches(password, hash) {
+  if (typeof hash === "string" && hash.startsWith("$2")) {
+    return bcrypt.compareSync(String(password), hash);
+  }
+  if (!dummyHash) dummyHash = bcrypt.hashSync("beamos-timing-equaliser", 10);
+  bcrypt.compareSync(String(password), dummyHash);
+  return false;
+}
+
+const INVALID_CREDENTIALS = { error: "Invalid email, mobile number or password" };
+const LOGIN_LOCKED = {
+  code: "LOGIN_LOCKED",
+  error: "Too many failed sign-in attempts. Try again in 15 minutes.",
+};
+
+// Login. Email or mobile number + password. See docs/api.md (POST /api/auth/login).
+router.post("/login", asyncHandler(async (req, res) => {
+  const { password } = req.body;
+  const identifier = parseLoginIdentifier(req.body || {});
+  if (!identifier || !password)
+    return res.status(400).json({ error: "Email or mobile number and password required" });
+  const ip = getClientIp(req);
+
+  // A user only when the identifier names a LOCAL (password) account: one linked to
+  // Google or Microsoft gets exactly what an unknown identifier gets. The failure
+  // count is still the account's (shared by its email and its mobile number).
+  const found = await findUserByIdentifier(identifier);
+  const user = found && found.auth_provider === "local" ? found : null;
+  const limitKey = loginLimiter.accountKey(found, identifier);
+
+  // Checked before the password, for known and unknown identifiers alike.
+  if (loginLimiter.isLocked(limitKey, ip)) {
+    await logFailedLogin(identifier.label, ip, "Too many failed attempts");
+    return res.status(429).json(LOGIN_LOCKED);
   }
 
-  if (!bcrypt.compareSync(password, user.password_hash)) {
-    logFailedLogin(email, getClientIp(req), "Wrong password");
-    return res.status(401).json({ error: "Invalid email or password" });
+  if (!passwordMatches(password, user && user.password_hash)) {
+    loginLimiter.recordFailure(limitKey, ip);
+    const reason = !found
+      ? "User not found"
+      : found.auth_provider !== "local"
+        ? `Password sign-in not available (${found.auth_provider} account)`
+        : "Wrong password";
+    logFailedLogin(identifier.label, ip, reason);
+    return res.status(401).json(INVALID_CREDENTIALS);
   }
   // Ref 5/8: refuse a deactivated account - only AFTER the password checked out, so
   // this distinct message is never an account-enumeration oracle.
   if (user.deactivated_at) {
-    logFailedLogin(email, getClientIp(req), "Account deactivated");
+    logFailedLogin(identifier.label, ip, "Account deactivated");
     return res.status(403).json({ error: ACCOUNT_DEACTIVATED_MESSAGE });
   }
   // Ref 5: SSO-only org - refuse password login. Same post-password position as
   // the deactivated check (no enumeration), and BEFORE the TOTP branch so a
   // blocked user never receives an mfa_token.
   if (await isSsoOnlyUser(db, user)) {
-    await logFailedLogin(email, getClientIp(req), "SSO required");
+    await logFailedLogin(identifier.label, ip, "SSO required");
     return res.status(403).json(SSO_REQUIRED);
   }
+  loginLimiter.recordSuccess(limitKey, ip);
 
   // #100: password OK. If TOTP is enabled, DON'T issue a session yet - return an
   // mfa_pending token; the client completes via POST /api/auth/totp/verify. This is
@@ -357,13 +436,13 @@ router.post("/login", asyncHandler(async (req, res) => {
       mfa_token: generateMfaPendingToken(user),
     });
   }
-  await issueSession(req, res, user);
+  await issueSession(req, res, user, {}, { viaMobile: identifier.kind === "phone" });
 }));
 
 // #100: finish an interactive login - shared by /login (no TOTP) and /totp/verify
 // (after TOTP). Logs the successful login + issues the full session JWT.
-async function issueSession(req, res, user, extra = {}) {
-  logSuccessfulLogin(user.id, user.email, getClientIp(req));
+async function issueSession(req, res, user, extra = {}, { viaMobile = false } = {}) {
+  logSuccessfulLogin(user.id, viaMobile ? `${user.email} (signed in with mobile number)` : user.email, getClientIp(req));
   const workspaceId = await ensureDefaultOrgForUser(user, {
     allowCreate: config.autoCreateOrgOnSignup,
     ip: getClientIp(req),
@@ -1131,8 +1210,14 @@ router.get("/me", requireAuth, resolveTenancy, asyncHandler(async (req, res) => 
           )
           .all(req.user.id);
 
+  // The caller's own mobile number (requireAuth's row doesn't carry it), and which
+  // field-tech app screens apply to them (lib/field-technician.js fieldAppMode).
+  const own = await db.prepare("SELECT phone FROM users WHERE id = ?").get(req.user.id);
+
   res.json({
     ...req.user,
+    phone: own ? own.phone || null : null,
+    field_app_mode: await fieldAppMode(db, req.user),
     hide_billing: config.hideBilling, // #116: client hides the Subscription nav + guards #/billing
     current_workspace_id: req.workspaceId,
     current_workspace: req.workspace
@@ -1190,6 +1275,37 @@ router.post("/switch-workspace", requireAuth, asyncHandler(async (req, res) => {
 // Update current user
 router.put("/me", requireAuth, asyncHandler(async (req, res) => {
   const { name, password, current_password, email_alerts, phone } = req.body;
+  // Mobile number: validated (and, for a password account, the current password
+  // checked) before anything is written, so a refused change saves nothing else.
+  // Stored canonical (lib/field-phone.js), the form both the password login and the
+  // field-technician OTP login look up. users.phone is UNIQUE -> 409 on collision.
+  let phoneChange = null; // { next } when the number changes
+  if (phone !== undefined) {
+    const parsed = parsePhone(phone, req.body.phone_country_code);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const next = parsed.phone; // null: remove
+    const cur = await db
+      .prepare("SELECT phone, auth_provider, password_hash FROM users WHERE id = ?")
+      .get(req.user.id);
+    if (!cur) return res.status(404).json({ error: "User not found" });
+    if ((cur.phone || null) !== next) {
+      if (cur.auth_provider === "local") {
+        // A password account's mobile number is a sign-in identifier: once set it
+        // can be changed but not removed, and every change needs the current password.
+        if (!next && cur.phone) {
+          return res.status(400).json({
+            error: "Your mobile number can be changed but not removed.",
+            code: "PHONE_REMOVAL_NOT_ALLOWED",
+          });
+        }
+        if (cur.password_hash && (!current_password || !passwordMatches(current_password, cur.password_hash))) {
+          // 403, not 401: the web app treats any 401 as an ended session and signs out.
+          return res.status(403).json({ error: "Current password is incorrect", code: "CURRENT_PASSWORD_REQUIRED" });
+        }
+      }
+      phoneChange = { next };
+    }
+  }
   if (name) {
     await db.prepare(
       "UPDATE users SET name = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?",
@@ -1200,15 +1316,8 @@ router.put("/me", requireAuth, asyncHandler(async (req, res) => {
       "UPDATE users SET email_alerts = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?",
     ).run(email_alerts ? 1 : 0, req.user.id);
   }
-  // Ref 43: phone for the field-technician OTP login. Stored canonicalized
-  // (lib/field-phone.js) so it always matches whatever format the login screen
-  // sends. "" / null clears it. users.phone is UNIQUE -> 409 on collision.
-  if (phone !== undefined) {
-    let next = null; // null / "" clears it
-    if (!(phone === null || String(phone).trim() === "")) {
-      next = normalizePhone(String(phone));
-      if (!next) return res.status(400).json({ error: "Enter a valid phone number" });
-    }
+  if (phoneChange) {
+    const { next } = phoneChange;
     // The audited "before" is read under a row lock in the same transaction as the
     // UPDATE, so concurrent changes are recorded in the order they actually applied.
     let before;
@@ -1222,12 +1331,12 @@ router.put("/me", requireAuth, asyncHandler(async (req, res) => {
       })();
     } catch (e) {
       if (isDuplicateKeyError(e)) {
-        return res.status(409).json({ error: "That phone number is already used by another account" });
+        return res.status(409).json({ error: PHONE_IN_USE, code: "PHONE_IN_USE" });
       }
       throw e;
     }
     if ((before || null) !== next) {
-      // Audit (awaited): the phone is the field-OTP login identifier - masked both ways.
+      // Audit (awaited): the number is a sign-in identifier - masked both ways.
       await auditOrWarn({
         userId: req.user.id,
         action: "phone_changed",
@@ -1294,6 +1403,7 @@ router.get("/users", requireAuth, requireAdmin, auditRead, asyncHandler(async (r
       .prepare(
         `
       SELECT u.id, u.email, u.name, u.role, u.auth_provider, u.avatar_url, u.plan_id, u.created_at, u.last_login,
+             u.phone,
              COUNT(wm.workspace_id) AS workspace_count,
              CASE WHEN COUNT(wm.workspace_id) = 1 THEN MAX(w.id)   END AS workspace_id,
              CASE WHEN COUNT(wm.workspace_id) = 1 THEN MAX(w.name) END AS workspace_name,
@@ -1307,6 +1417,9 @@ router.get("/users", requireAuth, requireAdmin, auditRead, asyncHandler(async (r
     `,
       )
       .all();
+    // Mobile numbers only for platform admins (who can manage every member);
+    // PLATFORM_ROLES has no platform_operator, but keep the rule explicit here.
+    if (!isPlatformRole(req.user.role)) for (const u of users) delete u.phone;
     res.json(users);
   } else {
     // Admin sees themselves + users in their teams
@@ -1505,6 +1618,10 @@ router.get("/config", asyncHandler(async (req, res) => {
     // Unset -> unchanged (MICROSOFT_TENANT_ID, default "common").
     microsoftTenantId: config.ssoTenantId || config.microsoftTenantId,
     localEnabled: true,
+    // The country code the sign-up and profile forms preselect (FIELD_AUTH_DEFAULT_CC),
+    // and whether the field-tech app's phone + code sign-in is available.
+    phone_default_country_code: config.fieldAuthDefaultCC,
+    field_otp_enabled: !!config.fieldOtpEnabled && process.env.NODE_ENV !== "production",
     needsSetup: userCount === 0,
     registration_enabled: !config.disableRegistration || userCount === 0,
   });

@@ -7,6 +7,7 @@
 // and reads the row there. The database is dropped afterwards; the shared beamos_test
 // (with the runner's placeholder user) is never touched.
 
+const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -57,7 +58,7 @@ test('first registration on an empty install: user_registered records role platf
 
     const email = `first-${crypto.randomBytes(3).toString('hex')}@x.local`;
     const r = await fetch(`${srv.base}/api/auth/register`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password: PW, name: 'First' }),
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ phone: testPhone(), email, password: PW, name: 'First' }),
     });
     const body = await r.json();
     assert.equal(r.status, 201, JSON.stringify(body));

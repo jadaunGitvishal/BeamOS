@@ -13,6 +13,7 @@
 // whereas server.js mounts it after. This file therefore excludes /api/status
 // from `only` and mounts it after the logger itself, mirroring server.js.
 
+const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
@@ -48,7 +49,7 @@ async function req(method, path, { token, body } = {}) {
 
 async function registerUser(prefix) {
   const email = `${prefix}-${randTag()}@auditdata.local`;
-  const r = await req('POST', '/api/auth/register', { body: { email, password: PASSWORD, name: prefix, createOrg: true } });
+  const r = await req('POST', '/api/auth/register', { body: { phone: testPhone(), email, password: PASSWORD, name: prefix, createOrg: true } });
   assert.equal(r.status, 201, JSON.stringify(r.json));
   cleanup.push(r.json.user.id);
   const ws = await app.db.prepare('SELECT organization_id FROM workspaces WHERE id = ?').get(r.json.current_workspace_id);

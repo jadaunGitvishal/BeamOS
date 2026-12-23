@@ -6,6 +6,7 @@
 // dropped `muted`, playlist_items had no such column, and the snapshot never carried it —
 // so the dashboard mute toggle was a no-op end to end.
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -32,7 +33,7 @@ before(async () => {
   srv = await startServer({ name: 'mute' });
   BASE = srv.base;
 
-  const reg = await jfetch('/api/auth/register', post(null, { email: 'mute-' + crypto.randomBytes(4).toString('hex') + '@x.local', password: PW }));
+  const reg = await jfetch('/api/auth/register', post(null, { phone: testPhone(), email: 'mute-' + crypto.randomBytes(4).toString('hex') + '@x.local', password: PW }));
   S.jwt = reg.body.token;
   S.userId = reg.body.user.id;
   const pl = await jfetch('/api/playlists', post(S.jwt, { name: 'mute-pl' }));

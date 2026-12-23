@@ -15,6 +15,7 @@
 // exactly inside the await. Real MySQL test DB (beamos_test via npm test); the user,
 // workspace and devices are test-owned and removed afterwards.
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const ioClient = require('socket.io-client');
@@ -56,7 +57,7 @@ before(async () => {
   BASE = srv.base;
 
   const reg = await fetch(BASE + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: `offrace-${TAG}@x.local`, password: PW, name: 'Offline race' }) });
+    body: JSON.stringify({ phone: testPhone(), email: `offrace-${TAG}@x.local`, password: PW, name: 'Offline race' }) });
   const body = await reg.json();
   assert.ok(body.token && body.user, 'test user registered: ' + JSON.stringify(body));
   JWT = body.token; userId = body.user.id;

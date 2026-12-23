@@ -12,15 +12,10 @@
 
 const TOKEN_KEY = "ft_token";
 const USER_KEY = "ft_user";
-// Ref 75: which LoginScreen form was used to sign in - "technician" (phone+OTP,
-// the original/default) or "management" (email+password, reusing the dashboard
-// login). This is NOT a role read off the JWT: workspace_admin/workspace_viewer
-// are per-workspace rows (workspace_members.role), not a flat token field, so
-// there is no single "role" value to branch on. The login CHANNEL is the real,
-// stable signal instead - it matches how these accounts actually differ
-// (users.phone vs users.password_hash) and survives a page reload the same way
-// the token does. Missing (pre-Ref-75 stored session) defaults to "technician"
-// in getStoredMode() below, so an already-signed-in field tech sees zero change.
+// Ref 75: the screens last shown ("technician" | "management"). Only a fallback:
+// App.jsx takes the mode from the server (GET /api/auth/me field_app_mode, decided
+// from the user's roles), and uses this only if the server sends none. Kept so an
+// already-stored session keeps working; missing defaults to "technician".
 const MODE_KEY = "ft_mode";
 
 export function getToken() {

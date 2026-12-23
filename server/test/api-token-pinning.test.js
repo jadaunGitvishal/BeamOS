@@ -13,6 +13,7 @@
 // test.js. Disposable, randomly tagged fixtures, deleted in after(). Audit rows
 // written here stay (activity_log is hash-chained, Ref 17).
 
+const { testPhone } = require('./helpers/test-phone');
 const crypto = require('node:crypto');
 
 const TENANT_ID = crypto.randomUUID();
@@ -78,7 +79,7 @@ async function j(method, path, { token, body, ws } = {}) {
 
 async function registerUser(prefix, createOrg = false) {
   const email = `${prefix}-${randTag()}@pin.local`;
-  const r = await j('POST', '/api/auth/register', { body: { email, password: PASSWORD, name: prefix, createOrg } });
+  const r = await j('POST', '/api/auth/register', { body: { phone: testPhone(), email, password: PASSWORD, name: prefix, createOrg } });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   cleanup.push(r.body.user.id);
   const ws = r.body.current_workspace_id

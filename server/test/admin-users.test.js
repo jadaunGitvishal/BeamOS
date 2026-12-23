@@ -9,6 +9,7 @@
 // test.after(); roles (platform_admin, platform_operator, org_admin) are seeded
 // explicitly - nothing relies on being the first registered user.
 
+const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -131,7 +132,7 @@ function post(pathname, token, body) {
   });
 }
 const newUserBody = (over = {}) => ({
-  email: email('created'), name: 'Created User', password: 'TempPass123',
+  email: email('created'), phone: testPhone(), name: 'Created User', password: 'TempPass123',
   workspaceId: WS_A, role: 'workspace_editor', mustChangePassword: true, ...over,
 });
 

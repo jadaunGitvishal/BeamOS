@@ -10,6 +10,7 @@
 // Org B (owner ownerB): wsB (must never leak either).
 // Period under test: ISO week 2026-W40 (Mon 2026-09-28 .. Mon 2026-10-05 UTC).
 
+const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -56,7 +57,7 @@ async function j(method, url, { token, ws, body } = {}) {
 
 async function registerUser(prefix, createOrg = false) {
   const email = `${prefix}-${randTag()}@ref68fo.local`;
-  const r = await j('POST', '/api/auth/register', { body: { email, password: PASSWORD, name: `${prefix} ${TAG}`, createOrg } });
+  const r = await j('POST', '/api/auth/register', { body: { phone: testPhone(), email, password: PASSWORD, name: `${prefix} ${TAG}`, createOrg } });
   assert.equal(r.status, 201, JSON.stringify(r.json));
   cleanup.push(r.json.user.id);
   const ws = r.json.current_workspace_id

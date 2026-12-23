@@ -103,7 +103,7 @@ router.post('/send-otp', asyncHandler(async (req, res) => {
   const user = await findUserByPhone(phone);
   // Intentionally uniform response whether or not a user matched.
   console.warn(
-    `[field-auth] PLACEHOLDER OTP for ${phone}: code=${DUMMY_OTP_CODE} ` +
+    `[field-auth] PLACEHOLDER OTP for ${maskPhone(phone)}: code=${DUMMY_OTP_CODE} ` +
       `(user ${user ? user.id : 'NOT FOUND'}) — no SMS sent, this is a dev stub`,
   );
   res.json({ sent: true });

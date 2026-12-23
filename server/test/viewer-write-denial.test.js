@@ -31,6 +31,7 @@
 // the server trusts CF-Connecting-IP from a loopback peer, so each request carries
 // a fresh one and the sweep never meets a shared 429 counter.
 
+const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -193,7 +194,7 @@ const F = {}; // real resource ids in W
 
 async function register(prefix, createOrg) {
   const email = `${prefix}-${randTag()}@vwd.local`;
-  const r = await ok('POST', '/api/auth/register', { body: { email, password: PASSWORD, name: prefix, createOrg } });
+  const r = await ok('POST', '/api/auth/register', { body: { phone: testPhone(), email, password: PASSWORD, name: prefix, createOrg } });
   cleanupUserIds.push(r.user.id);
   return { id: r.user.id, email, token: r.token, workspaceId: r.current_workspace_id };
 }
@@ -313,7 +314,7 @@ function bodyFor(route) {
   if (k.includes('/groups/:id/devices')) return { device_id: F.device2 };
   if (k === 'POST /api/schedules') return { device_id: F.device, content_id: F.content, title: 'swept', start_time: '2031-01-01T00:00:00Z', end_time: '2031-01-01T01:00:00Z' };
   if (k === 'POST /api/provisioning/registration-codes') return { workspace_id: W };
-  if (k === 'POST /api/admin/users') return { email: `vwd-x-${TAG}@vwd.local`, name: 'x', password: 'long-enough-pass-1', workspaceId: W, role: 'workspace_viewer' };
+  if (k === 'POST /api/admin/users') return { email: `vwd-x-${TAG}@vwd.local`, phone: testPhone(), name: 'x', password: 'long-enough-pass-1', workspaceId: W, role: 'workspace_viewer' };
   if (k === 'POST /api/provision/pair') return { pairing_code: '123456' };
   return { name: `vwd-swept-${TAG}`, title: 'swept', role: 'workspace_admin', email: `vwd-x-${TAG}@vwd.local` };
 }

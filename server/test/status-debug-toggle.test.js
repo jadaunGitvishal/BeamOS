@@ -13,6 +13,7 @@
 // leave it OFF, which would otherwise silently break this file's own "present by
 // default" assertion for a reason unrelated to anything it's testing).
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -82,8 +83,8 @@ test('debug block: present by default (env), and gated by the admin flag', async
   // register an admin + a normal user; promote the admin in the DB (role read from DB).
   const adminEmail = `statusdbg-ad-${crypto.randomBytes(4).toString('hex')}@x.local`;
   const userEmail = `statusdbg-u-${crypto.randomBytes(4).toString('hex')}@x.local`;
-  const adminReg = await (await fetch(BASE + '/api/auth/register', reg({ email: adminEmail, password: 'Passw0rd123' }))).json();
-  const userReg = await (await fetch(BASE + '/api/auth/register', reg({ email: userEmail, password: 'Passw0rd123' }))).json();
+  const adminReg = await (await fetch(BASE + '/api/auth/register', reg({ phone: testPhone(), email: adminEmail, password: 'Passw0rd123' }))).json();
+  const userReg = await (await fetch(BASE + '/api/auth/register', reg({ phone: testPhone(), email: userEmail, password: 'Passw0rd123' }))).json();
   created.userIds.push(adminReg.user.id, userReg.user.id);
   const adminTok = adminReg.token, userTok = userReg.token;
   await db.prepare("UPDATE users SET role = 'platform_admin' WHERE email = ?").run(adminEmail);

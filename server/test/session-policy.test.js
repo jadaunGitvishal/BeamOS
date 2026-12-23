@@ -5,6 +5,7 @@
 // (helpers/inprocess-app.js) and real MySQL. Outbound identity calls are faked as in
 // test/sso-only.test.js: Entra's JWKS URL, Graph /v1.0/me and Google's verifyIdToken.
 
+const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const https = require('node:https');
@@ -103,7 +104,7 @@ const policyPath = (orgId) => `/api/organizations/${orgId}/auth-policy`;
 const email = (prefix) => `${prefix}-${randTag()}@sessionpolicy.local`;
 async function registerUser(prefix) {
   const e = email(prefix);
-  const r = await j('POST', '/api/auth/register', { body: { email: e, password: PASSWORD, name: prefix, createOrg: true } });
+  const r = await j('POST', '/api/auth/register', { body: { phone: testPhone(), email: e, password: PASSWORD, name: prefix, createOrg: true } });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   cleanup.push(r.body.user.id);
   const ws = await app.db.prepare('SELECT organization_id FROM workspaces WHERE id = ?').get(r.body.current_workspace_id);

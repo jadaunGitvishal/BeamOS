@@ -6,6 +6,7 @@ import { openAddUserModal } from "../components/workspace-members-add-user-modal
 import { openManageWorkspacesModal } from "../components/admin-user-workspaces-modal.js";
 import { openCreateOrgModal } from "../components/admin-create-org-modal.js";
 import { openTypeToConfirmModal } from "../components/type-to-confirm-modal.js";
+import { openAdminPhoneModal } from "../components/admin-user-phone-modal.js";
 // Reuse the members view's server-error -> friendly-string mapper (handles the
 // 409 duplicate-email / weak-password / invalid-email cases) so we don't fork a
 // second mapper.
@@ -417,7 +418,7 @@ async function loadUsers() {
             .map(
               (u) => `
             <tr style="border-bottom:1px solid var(--border)">
-              <td style="padding:8px"><div style="font-weight:500">${u.name || u.email}</div><div style="font-size:11px;color:var(--text-muted)">${u.email}</div></td>
+              <td style="padding:8px"><div style="font-weight:500">${u.name || u.email}</div><div style="font-size:11px;color:var(--text-muted)">${u.email}</div>${u.phone ? `<div style="font-size:11px;color:var(--text-muted)">${esc(u.phone)}</div>` : ""}</td>
               <td style="padding:8px"><span style="background:var(--bg-primary);padding:2px 8px;border-radius:10px;font-size:11px">${u.auth_provider}</span></td>
               <td style="padding:8px;font-size:11px;color:var(--text-muted)">${u.last_login ? new Date(u.last_login * 1000).toLocaleString() : t("common.never")}</td>
               <td style="padding:8px">
@@ -428,6 +429,7 @@ async function loadUsers() {
               
               ${workspaceCell(u)}
               <td style="padding:8px;white-space:nowrap">
+                ${isPlatformAdmin(currentUser) && u.id !== currentUser.id ? `<button class="btn btn-secondary btn-sm" data-phone-user="${esc(u.id)}" style="margin-right:4px">${t("phone.admin_edit")}</button>` : ""}
                 ${u.auth_provider === "local" && u.id !== currentUser.id ? `<button class="btn btn-secondary btn-sm" data-reset-pw-user="${u.id}" data-user-email="${u.email}" style="margin-right:4px">${t("admin.reset_password")}</button>` : ""}
                 ${!isPlatformAdmin(u) ? `<button class="btn btn-danger btn-sm" data-delete-user="${u.id}">${t("admin.remove")}</button>` : `<span style="color:var(--text-muted);font-size:11px">${t("admin.owner")}</span>`}
               </td>
@@ -484,6 +486,20 @@ async function loadUsers() {
         const u = users.find((x) => x.id === btn.dataset.wsManage);
         if (!u) return;
         openManageWorkspacesModal(u, { onClose: () => loadUsers() });
+      };
+    });
+
+    // Platform admin: set / correct / clear another user's mobile number.
+    el.querySelectorAll("[data-phone-user]").forEach((btn) => {
+      btn.onclick = () => {
+        const u = users.find((x) => x.id === btn.dataset.phoneUser);
+        if (!u) return;
+        openAdminPhoneModal(u, {
+          onSaved: () => {
+            showToast(t("phone.admin_saved"), "success");
+            loadUsers();
+          },
+        });
       };
     });
 

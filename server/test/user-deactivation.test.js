@@ -12,6 +12,7 @@
 // JWT issued BEFORE deactivation - still cryptographically valid, still unexpired -
 // is refused on the very next request, not at next login.
 
+const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
@@ -57,7 +58,7 @@ async function register() {
   const email = `deact-${randTag()}@deact.local`;
   const res = await fetch(`${app.base}/api/auth/register`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ email, password: PASSWORD, name: 'Deact Test', createOrg: true }),
+    body: JSON.stringify({ phone: testPhone(), email, password: PASSWORD, name: 'Deact Test', createOrg: true }),
   });
   assert.equal(res.status, 201);
   const body = await res.json();
@@ -122,7 +123,7 @@ test('password login: refused with a clear 403 AFTER a correct password; a wrong
   assert.match((await ok.json()).error, /deactivated/);
   const bad = await post('/api/auth/login', { email: u.email, password: 'wrong-password-1' });
   assert.equal(bad.status, 401);
-  assert.equal((await bad.json()).error, 'Invalid email or password');
+  assert.equal((await bad.json()).error, 'Invalid email, mobile number or password');
 });
 
 test('API token (st_): acts AS its owner, so it dies with the owner\'s deactivation', async () => {

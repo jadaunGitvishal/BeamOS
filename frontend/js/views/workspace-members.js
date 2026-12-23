@@ -209,7 +209,7 @@ function renderMemberRow(m, opts = {}) {
       <div class="member-avatar">${esc(initial)}</div>
       <div class="member-meta">
         <div class="member-name">${esc(m.name || m.email)}</div>
-        <div class="member-email">${esc(m.email)}</div>
+        <div class="member-email">${esc(m.email)}${m.phone ? ` · ${esc(m.phone)}` : ''}</div>
       </div>
       ${roleCell}
       <div class="member-detail">${rightCell}</div>
@@ -330,6 +330,9 @@ export function mapMutationError(err) {
   if (/user with that email already exists/i.test(msg)) return t('members.error.user_exists');
   if (/at least 8 characters/i.test(msg)) return t('members.error.password_min_8');
   if (/Valid email required/i.test(msg)) return t('members.error.invalid_email');
+  // Mobile number: required, invalid, or already used by another account - the
+  // server's own sentence says which.
+  if (/mobile number/i.test(msg)) return msg;
   if (/Cannot remove the organization owner/i.test(msg)) return t('members.error.org_owner_remove');
   if (/Email send failed/i.test(msg)) return t('members.error.email_send_failed');
   return t('members.error.mutation_generic', { error: msg });

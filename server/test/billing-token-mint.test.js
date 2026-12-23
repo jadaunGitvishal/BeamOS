@@ -8,6 +8,7 @@
 // In-process against the real MySQL database (see test/helpers/inprocess-app.js).
 // Every row this test creates is disposable and removed in after().
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { startInProcessApp } = require('./helpers/inprocess-app');
@@ -23,7 +24,7 @@ before(async () => {
 
   // Register a user and promote to platform_admin so an OWNER + a workspace exist.
   const email = `billmint-own-${randTag()}@x.local`;
-  const r0 = await (await fetch(base + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password: 'Passw0rd123' }) })).json();
+  const r0 = await (await fetch(base + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: testPhone(), email, password: 'Passw0rd123' }) })).json();
   created.userIds.push(r0.user.id);
   await db.prepare("UPDATE users SET role = 'platform_admin' WHERE email = ?").run(email);
 

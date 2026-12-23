@@ -20,6 +20,7 @@
 // explicitly (test/helpers/disposable.js's cleanupContent).
 // No player/DOM/Playwright tests.
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { startInProcessApp } = require('./helpers/inprocess-app');
@@ -54,7 +55,7 @@ before(async () => {
   ({ base, db, stop } = await startInProcessApp({ only: ['/api/auth', '/api/devices', '/api/layouts', '/api/playlists', '/api/assignments'] }));
 
   const tag = randTag();
-  const reg = await jfetch('/api/auth/register', post(null, { email: `devzone-${tag}@x.local`, password: 'Passw0rd123' }));
+  const reg = await jfetch('/api/auth/register', post(null, { phone: testPhone(), email: `devzone-${tag}@x.local`, password: 'Passw0rd123' }));
   S.jwt = reg.body.token;
   created.userIds.push(reg.body.user.id);
   S.userId = reg.body.user.id;

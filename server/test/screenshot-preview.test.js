@@ -10,6 +10,7 @@
 //
 // Real MySQL test database (beamos_test via npm test). Server via test/helpers/spawn-server.js.
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -37,7 +38,7 @@ before(async () => {
 
   const r = await fetch(BASE + '/api/auth/register', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: `shot-${rnd()}@test.local`, password: 'test12345', name: 'Shot' }),
+    body: JSON.stringify({ phone: testPhone(), email: `shot-${rnd()}@test.local`, password: 'test12345', name: 'Shot' }),
   });
   JWT = (await r.json()).token;
   assert.ok(JWT, 'registered + got a JWT');

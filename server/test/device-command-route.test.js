@@ -12,6 +12,7 @@
 // io.of('/device').adapter.rooms + .to(room).emit, so a recording fake is set as the
 // app's 'io' (exactly what server.js does with the real one via app.set('io', io)).
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { startInProcessApp } = require('./helpers/inprocess-app');
@@ -60,8 +61,8 @@ const cmd = (tok, body) => ({
 // Owner A with a device in A's workspace; B is a workspace_viewer of that workspace.
 async function fixture() {
   const tag = randTag();
-  const a = (await jf('/api/auth/register', reg({ email: `devcmd-a-${tag}@x.local`, password: 'Passw0rd123' }))).body;
-  const b = (await jf('/api/auth/register', reg({ email: `devcmd-b-${tag}@x.local`, password: 'Passw0rd123' }))).body;
+  const a = (await jf('/api/auth/register', reg({ phone: testPhone(), email: `devcmd-a-${tag}@x.local`, password: 'Passw0rd123' }))).body;
+  const b = (await jf('/api/auth/register', reg({ phone: testPhone(), email: `devcmd-b-${tag}@x.local`, password: 'Passw0rd123' }))).body;
   // B before A: cleanupUsers refuses to delete an org owner while their org has other members.
   created.userIds.push(b.user.id, a.user.id);
   const wsA = a.current_workspace_id;
@@ -138,7 +139,7 @@ let roles;
 async function roleFixture() {
   if (roles) return roles;
   const tag = randTag();
-  const regUser = async (name) => (await jf('/api/auth/register', reg({ email: `devcmd-${name}-${tag}@x.local`, password: 'Passw0rd123' }))).body;
+  const regUser = async (name) => (await jf('/api/auth/register', reg({ phone: testPhone(), email: `devcmd-${name}-${tag}@x.local`, password: 'Passw0rd123' }))).body;
   const owner = await regUser('owner');
   const others = {};
   for (const n of ['wsadmin', 'editor', 'viewer', 'platadmin', 'superadmin', 'operator']) others[n] = await regUser(n);

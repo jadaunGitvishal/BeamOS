@@ -13,6 +13,7 @@
 // mounting the SAME real public-content module server.js mounts (not a duplicate).
 // Every row this test creates is disposable and removed in after().
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
@@ -70,7 +71,7 @@ before(async () => {
   const email = `thumbproxy-${tag}@x.local`;
   const r = await (await fetch(base + '/api/auth/register', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password: 'Passw0rd123' }),
+    body: JSON.stringify({ phone: testPhone(), email, password: 'Passw0rd123' }),
   })).json();
   created.userIds.push(r.user.id);
 

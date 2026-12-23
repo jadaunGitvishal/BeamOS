@@ -30,6 +30,7 @@ import { t } from "./i18n.js";
 import { isPlatformAdmin } from "./utils.js";
 import { renderWorkspaceSwitcher } from "./components/workspace-switcher.js";
 import { renderAdminNeededBanner } from "./components/admin-needed-banner.js"; // Ref 7
+import { renderPhoneReminder } from "./components/phone-reminder.js";
 import { showToast } from "./components/toast.js";
 import { api } from "./api.js";
 
@@ -268,6 +269,7 @@ async function refreshCurrentUser() {
     // the dropdown in sync if a workspace was added/removed in another tab.
     renderWorkspaceSwitcher(fresh);
     renderAdminNeededBanner(fresh); // Ref 7: workspaces left without a workspace_admin
+    renderPhoneReminder(fresh); // password accounts without a mobile number
     window.dispatchEvent(new CustomEvent("user-refreshed", { detail: fresh }));
     // #12: /me is the first place accessible_workspaces is known. If it resolves
     // to zero (org-less user), send them to the empty state now - on a fresh
