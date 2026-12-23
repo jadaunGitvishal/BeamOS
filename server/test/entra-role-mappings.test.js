@@ -174,7 +174,7 @@ test('happy path: org admin adds, lists (with workspace names) and deletes; muta
   const sinceId = await maxAuditId(app.db);
   const a = await j('POST', path(owner.orgId), { token: orgAdmin.token, body: { claim_value: claim('Happy'), role: 'org_admin' } });
   assert.equal(a.status, 201, JSON.stringify(a.body));
-  assert.deepEqual(Object.keys(a.body).sort(), ['claim_value', 'id', 'role', 'workspace_id', 'workspace_name']);
+  assert.deepEqual(Object.keys(a.body).sort(), ['claim_value', 'custom_role_id', 'custom_role_name', 'id', 'role', 'workspace_id', 'workspace_name']);
   const b = await j('POST', path(owner.orgId), { token: orgAdmin.token, body: { claim_value: claim('Happy'), role: 'workspace_editor', workspace_id: wsSecond } });
   assert.equal(b.status, 201, JSON.stringify(b.body));
   assert.equal(b.body.workspace_name, `ref7map-ws2-${TAG}`);

@@ -16,6 +16,7 @@ import {
 import ProgressBar from "../components/ProgressBar";
 import KpiCard from "../components/KpiCard";
 import { DeliveryBars, CampaignTimeline, PlaysChart } from "../components/CampaignCharts";
+import { can } from "../lib/permissions";
 
 // Phase 5 Stage C — the Campaigns page. Lists a workspace's campaigns (Stage A)
 // with their computed status and delivery numbers (Stage B), and lets a
@@ -47,12 +48,7 @@ export default function CampaignsView() {
   const { toast } = useToast();
   const wsId = me?.current_workspace_id || null;
   const wsName = me?.current_workspace?.name || "";
-  const canWrite =
-    !!me?.is_platform_admin ||
-    me?.current_org_role === "org_owner" ||
-    me?.current_org_role === "org_admin" ||
-    me?.current_workspace_role === "workspace_admin" ||
-    me?.current_workspace_role === "workspace_editor";
+  const canWrite = can(me, "campaigns.manage"); // Ref 7
 
   const [form, setForm] = useState(null); // null = closed; { ...EMPTY_FORM } for new; { id, ... } for edit
   const [saving, setSaving] = useState(false);

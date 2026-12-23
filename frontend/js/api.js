@@ -105,6 +105,11 @@ export const api = {
     body: JSON.stringify({ sso_only }),
   }),
   // Ref 7: Entra app role -> org/workspace role mappings. Same org-admin gate.
+  // Ref 7: custom roles (org owner / admin)
+  getOrgRoles: (orgId) => request(`/organizations/${encodeURIComponent(orgId)}/roles`),
+  createOrgRole: (orgId, role) => request(`/organizations/${encodeURIComponent(orgId)}/roles`, { method: 'POST', body: JSON.stringify(role) }),
+  updateOrgRole: (orgId, id, role) => request(`/organizations/${encodeURIComponent(orgId)}/roles/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(role) }),
+  deleteOrgRole: (orgId, id) => request(`/organizations/${encodeURIComponent(orgId)}/roles/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   getEntraRoleMappings: (orgId) => request(`/organizations/${encodeURIComponent(orgId)}/entra-role-mappings`),
   createEntraRoleMapping: (orgId, { claim_value, role, workspace_id }) => request(`/organizations/${encodeURIComponent(orgId)}/entra-role-mappings`, {
     method: 'POST',
@@ -253,6 +258,7 @@ export const api = {
 
   // Workspace members + invites (slice 2A read-only)
   getWorkspaceMembers: (id) => request(`/workspaces/${id}/members`),
+  getWorkspaceRoles: (id) => request(`/workspaces/${id}/roles`), // Ref 7
   getWorkspaceInvites: (id) => request(`/workspaces/${id}/invites`),
 
   // Workspace member/invite mutations (slice 2B). All admin-only server-side

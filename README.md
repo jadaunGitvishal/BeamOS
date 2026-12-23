@@ -51,6 +51,9 @@ Every resource carries a `workspace_id`. Every API route filters by it. Cross-wo
 | `workspace_admin`  | one workspace                 | manage members, rename, full read/write            |
 | `workspace_editor` | one workspace                 | create/edit content, devices, playlists, schedules |
 | `workspace_viewer` | one workspace                 | read-only                                          |
+| custom role        | one workspace                 | the permissions an org owner/admin picks for it    |
+
+Custom roles are created per organization under *Organization members → Roles*. See [docs/rbac.md](docs/rbac.md#custom-roles-and-granular-permissions-ref-7).
 
 ### Database
 

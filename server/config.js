@@ -37,6 +37,15 @@ function parseBillingRateTable(raw) {
   return null;
 }
 
+function parseSsoSessionHours(raw) {
+  if (raw === undefined || String(raw).trim() === "") return 12;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || n > 168) {
+    throw new Error("SSO_SESSION_HOURS must be a number of hours from 0 to 168");
+  }
+  return n;
+}
+
 module.exports = {
   port: process.env.PORT || 5001,
   httpsPort: process.env.HTTPS_PORT || 3443,
@@ -238,6 +247,10 @@ module.exports = {
   // personal and other-tenant Microsoft accounts and any not-yet-reloaded browser
   // still sending only an access_token. Each feature is opted into on its own.
   ssoTenantId: process.env.SSO_TENANT_ID || "",
+  // Ref 7: Entra role changes apply at the next Microsoft sign-in, so this is the longest a
+  // removed role can linger. Hours a tenant-verified Microsoft session lasts, counted from
+  // sign-in (switching workspace doesn't extend it). 0 = the normal session length.
+  ssoSessionHours: parseSsoSessionHours(process.env.SSO_SESSION_HOURS),
   // entraRequireMfa additionally requires the id_token's `amr` claim to contain
   // "mfa" (only meaningful when ssoTenantId is set). Default off.
   entraRequireMfa: ["true", "1"].includes(

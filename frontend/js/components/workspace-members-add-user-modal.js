@@ -12,15 +12,9 @@
 //   opts.mapError:  (err) => string   - translates server error to display text
 import { api } from '../api.js';
 import { t } from '../i18n.js';
+import { roleOptionsHtml } from './role-options.js'; // Ref 7
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-// Roles the picker offers. This is the SET POST /api/admin/users accepts
-// (server: routes/admin.js WORKSPACE_ROLES) - keep them in sync so we never
-// offer a value the endpoint 400s (the platform_operator dropdown/endpoint
-// mismatch we already hit). Order here is display order (least-privilege first
-// = the default selection); the server validates set membership, not order.
-const WORKSPACE_ROLES = ['workspace_viewer', 'workspace_editor', 'workspace_admin'];
 
 // Crockford-ish readable random password: avoids ambiguous chars (0/O, 1/l/I).
 function generatePassword(len = 16) {
@@ -45,9 +39,7 @@ export function openAddUserModal(workspace, opts = {}) {
     ? t('members.modal.add_user_title_generic')
     : t('members.modal.add_user_title', { workspace: esc(workspace.name) });
 
-  const roleOptions = WORKSPACE_ROLES
-    .map(r => `<option value="${r}">${esc(t('members.role.' + r))}</option>`)
-    .join('');
+  const roleOptions = roleOptionsHtml(opts.roles);
 
   // Workspace picker block — only rendered in picker mode. A filter input above
   // a <select> gives type-to-filter for the 70+ workspaces without a dependency.
@@ -140,6 +132,12 @@ export function openAddUserModal(workspace, opts = {}) {
       })
       .catch(() => { wsSelect.innerHTML = `<option value="">${esc(t('members.modal.workspace_load_error'))}</option>`; });
     wsFilter.addEventListener('input', () => renderWsOptions(wsFilter.value));
+    // Ref 7: custom roles belong to the chosen workspace's organization.
+    wsSelect.addEventListener('change', async () => {
+      const id = wsSelect.value;
+      const roles = id ? await api.getWorkspaceRoles(id).catch(() => null) : null;
+      if (wsSelect.value === id) roleSelect.innerHTML = roleOptionsHtml(roles);
+    });
   }
 
   function close() { overlay.remove(); document.removeEventListener('keydown', onKey); }

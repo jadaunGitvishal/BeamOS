@@ -143,7 +143,7 @@ export async function render(container) {
     <div class="page-header">
       <div><h1>${t('widget.title')} <span class="help-tip" data-tip="${t('widget.help_tip')}">?</span></h1><div class="subtitle">${t('widget.subtitle')}</div></div>
       <div style="display:flex;gap:8px;align-items:center">
-        <div class="export-menu-wrap" id="exportMenuWrap">
+        <div class="export-menu-wrap" id="exportMenuWrap" data-perm="data.export">
           <button type="button" class="btn btn-secondary" id="exportBtn" aria-haspopup="true" aria-expanded="false">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
@@ -156,7 +156,7 @@ export async function render(container) {
             <button type="button" class="export-menu-item" data-format="pdf" role="menuitem">PDF</button>
           </div>
         </div>
-        <button class="btn btn-primary" id="newWidgetBtn">
+        <button class="btn btn-primary" id="newWidgetBtn" data-perm="widgets.edit">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           ${t('widget.new_widget')}
         </button>
@@ -187,7 +187,7 @@ export async function render(container) {
         <div class="modal-footer">
           <button class="btn btn-secondary" onclick="document.getElementById('widgetModal').style.display='none'">${t('common.cancel')}</button>
           <button class="btn btn-secondary" id="previewWidgetBtn">${t('widget.preview')}</button>
-          <button class="btn btn-primary" id="saveWidgetBtn">${t('common.save')}</button>
+          <button class="btn btn-primary" id="saveWidgetBtn" data-perm="widgets.edit">${t('common.save')}</button>
         </div>
       </div>
     </div>
@@ -599,8 +599,8 @@ export async function render(container) {
             <div class="content-item-size">${escAttr(typeLabel)}</div>
           </div>
           <div class="content-item-actions">
-            <button class="btn btn-secondary btn-sm" data-edit-widget="${escAttr(w.id)}">${t('common.edit')}</button>
-            <button class="btn btn-danger btn-sm" data-delete-widget="${escAttr(w.id)}">${t('common.delete')}</button>
+            <button class="btn btn-secondary btn-sm" data-edit-widget="${escAttr(w.id)}" data-perm="widgets.edit">${t('common.edit')}</button>
+            <button class="btn btn-danger btn-sm" data-delete-widget="${escAttr(w.id)}" data-perm="widgets.delete">${t('common.delete')}</button>
           </div>
         </div>
       `;

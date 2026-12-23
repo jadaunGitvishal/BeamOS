@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { esc } from '../utils.js';
 import { t } from '../i18n.js';
+import { can } from '../permissions.js'; // Ref 7
 
 function formatFileSize(bytes) {
   if (!bytes) return '--';
@@ -48,7 +49,7 @@ export async function render(container) {
         <h1>${t('content.title')} <span class="help-tip" data-tip="${t('content.help_tip')}">?</span></h1>
         <div class="subtitle">${t('content.subtitle')}</div>
       </div>
-      <div class="export-menu-wrap" id="exportMenuWrap">
+      <div class="export-menu-wrap" id="exportMenuWrap" data-perm="data.export">
         <button type="button" class="btn btn-secondary" id="exportBtn" aria-haspopup="true" aria-expanded="false">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
@@ -63,7 +64,7 @@ export async function render(container) {
       </div>
     </div>
 
-    <div class="content-toolbar" style="display:flex;gap:16px;margin-bottom:24px">
+    <div class="content-toolbar" data-perm="content.create" style="display:flex;gap:16px;margin-bottom:24px">
       <div class="upload-area" id="uploadArea" style="flex:1;margin-bottom:0">
         <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
@@ -97,7 +98,7 @@ export async function render(container) {
           <option value="image/jpeg">${t('content.mime.image_jpeg')}</option>
           <option value="image/png">${t('content.mime.image_png')}</option>
         </select>
-        <button class="btn btn-primary" id="addRemoteBtn">${t('content.remote_add_btn')}</button>
+        <button class="btn btn-primary" id="addRemoteBtn" data-perm="content.create">${t('content.remote_add_btn')}</button>
       </div>
       <div style="width:320px;background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius-lg);padding:20px;display:flex;flex-direction:column;gap:12px">
         <div style="display:flex;align-items:center;gap:8px;color:var(--text-primary);font-weight:500">
@@ -110,14 +111,14 @@ export async function render(container) {
         <p style="font-size:12px;color:var(--text-muted)">${t('content.youtube_desc')}</p>
         <input type="text" id="youtubeUrlInput" class="input" placeholder="${t('content.youtube_url_placeholder')}">
         <input type="text" id="youtubeNameInput" class="input" placeholder="${t('content.youtube_name_placeholder')}">
-        <button class="btn btn-primary" id="addYoutubeBtn">${t('content.youtube_add_btn')}</button>
+        <button class="btn btn-primary" id="addYoutubeBtn" data-perm="content.create">${t('content.youtube_add_btn')}</button>
       </div>
     </div>
     </div>
 
     <div style="display:flex;gap:12px;margin-bottom:12px;align-items:center;flex-wrap:wrap">
       <input type="text" id="contentSearch" class="input" placeholder="${t('content.search_placeholder')}" style="max-width:250px;width:100%">
-      <button class="btn btn-secondary btn-sm" id="newFolderBtn">${t('content.new_folder_btn')}</button>
+      <button class="btn btn-secondary btn-sm" id="newFolderBtn" data-perm="content.create">${t('content.new_folder_btn')}</button>
     </div>
     <div id="folderBreadcrumb" style="display:flex;gap:6px;align-items:center;margin-bottom:12px;font-size:13px;flex-wrap:wrap"></div>
     <div id="folderGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px;margin-bottom:16px"></div>
@@ -223,9 +224,11 @@ export async function render(container) {
   // just keeps the UI honest about what will actually succeed.
   try {
     const me = await api.getMe();
-    state.canEdit = !!(me?.acting_as || me?.current_workspace_role !== 'workspace_viewer');
+    state.canEdit = can('content.edit', me);
+    state.canDelete = can('content.delete', me);
   } catch {
     state.canEdit = true;
+    state.canDelete = true;
   }
 
   wireExportMenu();
@@ -237,6 +240,7 @@ export async function render(container) {
 const state = {
   currentFolderId: null, // null = root
   folders: [],           // all folders for this user (flat tree)
+  canDelete: true,
   canEdit: true,          // resolved from /auth/me before first load; default fails open (server still enforces)
 };
 
@@ -353,8 +357,8 @@ async function loadContent() {
         <a href="#" data-folder-nav="${f.id}" style="color:var(--text-primary);text-decoration:none">${esc(f.name)}</a>
       `).join('')}
       ${state.currentFolderId ? `
-        <button class="btn btn-secondary btn-sm" id="renameFolderBtn" style="margin-left:auto">${t('content.rename_btn')}</button>
-        <button class="btn btn-danger btn-sm" id="deleteFolderBtn">${t('content.delete_folder_btn')}</button>
+        <button class="btn btn-secondary btn-sm" id="renameFolderBtn" data-perm="content.edit" style="margin-left:auto">${t('content.rename_btn')}</button>
+        <button class="btn btn-danger btn-sm" id="deleteFolderBtn" data-perm="content.delete">${t('content.delete_folder_btn')}</button>
       ` : ''}
     `;
     breadcrumb.querySelectorAll('[data-folder-nav]').forEach(a => {
@@ -514,7 +518,7 @@ async function loadContent() {
             </svg>
             ${t('content.btn_edit')}
           </button>` : ''}
-          ${state.canEdit ? `
+          ${state.canDelete ? `
           <button class="btn btn-danger btn-sm" data-delete-content="${c.id}" title="${t('content.btn_delete')}">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="3 6 5 6 21 6"/>

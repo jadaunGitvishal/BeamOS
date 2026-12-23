@@ -35,6 +35,9 @@ const {
 } = require("../lib/platform-admin-guard");
 const config = require("../config");
 const { asyncHandler } = require("../lib/async-handler");
+const { resolveRow } = require("../lib/custom-roles"); // Ref 7
+const { clearAdminLostIfAdmin } = require("../lib/workspace-admin-flag"); // Ref 7: needs_admin flag
+const { disconnectUserSockets } = require("../lib/user-deactivation");
 // Ref 43: canonicalize a technician's phone to the SAME E.164 form the
 // field-tech OTP login looks up (lib/field-phone.js is the single source).
 const { normalizePhone } = require("../lib/field-phone");
@@ -940,7 +943,11 @@ router.post("/microsoft", async (req, res) => {
       allowCreate: config.autoCreateOrgOnSignup,
       ip: getClientIp(req),
     });
-    const token = generateToken(user, workspaceId);
+    const token = generateToken(user, workspaceId, {
+      ssoUntil: tenantRestricted && config.ssoSessionHours
+        ? Math.floor(Date.now() / 1000) + Math.round(config.ssoSessionHours * 3600)
+        : null,
+    });
     const { password_hash, ...safeUser } = user;
     res.json({ token, user: safeUser, current_workspace_id: workspaceId });
 
@@ -1020,11 +1027,12 @@ router.get("/me", requireAuth, resolveTenancy, asyncHandler(async (req, res) => 
           .prepare(
             `
         SELECT w.id, w.name, w.organization_id, o.name AS organization_name, w.region_id,
-               wm.role AS workspace_role, om.role AS org_role,
+               wm.role AS workspace_role, wm.custom_role_id, cr.name AS custom_role_name, om.role AS org_role,
                (SELECT COUNT(*) FROM devices WHERE workspace_id = w.id) AS device_count
         FROM workspaces w
         JOIN organizations o ON o.id = w.organization_id
         LEFT JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.user_id = ?
+        LEFT JOIN custom_roles cr ON cr.id = wm.custom_role_id AND cr.organization_id = w.organization_id
         LEFT JOIN organization_members om ON om.organization_id = w.organization_id AND om.user_id = ?
         ${ids ? `WHERE w.id IN (${ids.map(() => "?").join(",")})` : ""}
         ORDER BY o.name, w.name
@@ -1037,7 +1045,28 @@ router.get("/me", requireAuth, resolveTenancy, asyncHandler(async (req, res) => 
   // Refs 49/67: `access` says how the workspace is reached - 'direct' (a
   // workspace_members row; always wins), 'regional' (a regional_viewer scope),
   // 'org' (org_owner / org_admin / field_technician, org-wide) or 'platform'.
+  //
+  // Ref 7: needs_admin - the Entra role sync removed or demoted this workspace's last
+  // workspace_admin (workspaces.admin_lost_at, lib/workspace-admin-flag.js) and nobody
+  // has been appointed since. A workspace that never had an admin is not flagged. Told
+  // only to the org owners and admins of its organization, who can appoint one.
+  const orgManaged = accessible
+    .filter((w) => w.org_role === "org_owner" || w.org_role === "org_admin")
+    .map((w) => w.id);
+  const adminless = new Set(
+    orgManaged.length
+      ? (await db
+          .prepare(
+            `SELECT w.id FROM workspaces w
+             WHERE w.id IN (${orgManaged.map(() => "?").join(",")})
+               AND w.admin_lost_at IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id = w.id AND m.role = 'workspace_admin')`,
+          )
+          .all(...orgManaged)).map((r) => r.id)
+      : [],
+  );
   for (const w of accessible) {
+    if (adminless.has(w.id)) w.needs_admin = true;
     w.can_admin =
       isPlatformAdmin ||
       w.org_role === "org_owner" ||
@@ -1050,6 +1079,15 @@ router.get("/me", requireAuth, resolveTenancy, asyncHandler(async (req, res) => 
         : ["org_owner", "org_admin", "field_technician"].includes(w.org_role)
           ? "org"
           : "platform";
+    // Ref 7: what a custom role allows there (a built-in role is described by can_admin and
+    // workspace_role). Advisory, like can_admin: the server re-checks every action.
+    if (w.custom_role_id) {
+      const { permissions } = await resolveRow(db, { custom_role_id: w.custom_role_id }, w.organization_id);
+      w.permissions = [...permissions];
+    } else {
+      delete w.custom_role_id;
+      delete w.custom_role_name;
+    }
     delete w.org_role; // internal-only; don't leak to client
   }
 
@@ -1073,6 +1111,8 @@ router.get("/me", requireAuth, resolveTenancy, asyncHandler(async (req, res) => 
     current_organization: currentOrg,
     current_workspace_role: req.workspaceRole,
     current_org_role: req.orgRole,
+    current_custom_role: req.customRole,
+    permissions: [...req.permissions], // Ref 7: in the current workspace; drives what the UI shows
     is_platform_admin: req.isPlatformAdmin,
     acting_as: req.actingAs,
     accessible_workspaces: accessible,
@@ -1102,7 +1142,7 @@ router.post("/switch-workspace", requireAuth, asyncHandler(async (req, res) => {
   if (!canAct)
     return res.status(403).json({ error: "Access denied to that workspace" });
 
-  const token = generateToken(req.user, ws.id);
+  const token = generateToken(req.user, ws.id, { ssoUntil: req.ssoUntil });
   res.json({ token, current_workspace_id: ws.id });
 }));
 
@@ -1330,6 +1370,8 @@ router.put("/users/:id/role", requireAuth, requireSuperAdmin, asyncHandler(async
   }
   const { before } = outcome;
   if (before && before.role !== role && !outcome.grant) {
+    // Ref 7: an open dashboard socket keeps the platform role from its handshake.
+    disconnectUserSockets(req.app.get("io"), req.params.id);
     await auditOrWarn({ ...roleAudit(before), target: req.params.id });
   }
   res.json({ success: true });
@@ -1482,7 +1524,7 @@ router.post("/accept-invite/:inviteId", requireAuth, asyncHandler(async (req, re
   // db.transaction()'s callback gets a transaction-scoped handle (tx) - statements
   // must be prepared from it, not the outer db, to actually participate in the transaction.
   const accepted = await db.retryOnDeadlock(() => db.transaction(async (tx) => {
-    const live = await tx.prepare("SELECT id FROM workspace_invites WHERE id = ? FOR UPDATE").get(invite.id);
+    const live = await tx.prepare("SELECT id, role, custom_role_id FROM workspace_invites WHERE id = ? FOR UPDATE").get(invite.id);
     if (!live) return null;
     const existing = await tx
       .prepare("SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ? FOR UPDATE")
@@ -1490,10 +1532,11 @@ router.post("/accept-invite/:inviteId", requireAuth, asyncHandler(async (req, re
     if (!existing) {
       await tx.prepare(
         `
-        INSERT INTO workspace_members (workspace_id, user_id, role, invited_by)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO workspace_members (workspace_id, user_id, role, custom_role_id, invited_by)
+        VALUES (?, ?, ?, ?, ?)
       `,
-      ).run(ws.id, req.user.id, invite.role, invite.invited_by);
+      ).run(ws.id, req.user.id, live.role, live.custom_role_id, invite.invited_by);
+      await clearAdminLostIfAdmin(tx, ws.id, live.role);
     }
     await tx.prepare("DELETE FROM workspace_invites WHERE id = ?").run(invite.id);
     await auditInTx(tx, {
@@ -1501,7 +1544,7 @@ router.post("/accept-invite/:inviteId", requireAuth, asyncHandler(async (req, re
       action: "workspace_invite_accepted",
       details: existing
         ? `workspace: ${ws.name} (${ws.id}), already_member, role kept: ${existing.role}`
-        : `workspace: ${ws.name} (${ws.id}), role: ${invite.role}`,
+        : `workspace: ${ws.name} (${ws.id}), role: ${(await resolveRow(tx, live, ws.organization_id)).label}`,
       ipAddress: getClientIp(req),
       workspaceId: ws.id,
       organizationId: ws.organization_id,

@@ -1,3 +1,4 @@
+const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
 const express = require('express');
 const router = express.Router();
 const { v4: uuidv4 } = require('uuid');
@@ -87,7 +88,7 @@ function summarize(results) {
 // field_technician) with the standard write-gate check, before any device/group
 // lookup or emit. Runs after requireScope, which still gates API tokens as before.
 function denyReadOnly(req, res, next) {
-  if (!req.actingAs && req.workspaceRole === 'workspace_viewer') {
+  if (!can(req, 'devices.control')) {
     return res.status(403).json({ error: 'Read-only access' });
   }
   next();

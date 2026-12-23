@@ -16,6 +16,7 @@ import {
 } from "../lib/tickets";
 import KpiCard from "../components/KpiCard";
 import ShareBars from "../components/ShareBars";
+import { can } from "../lib/permissions";
 
 // Phase 4 Stage D — the Operations page. Pulls the ticket list (Stage A) and the
 // response-time rollup (Stage C) for one workspace and shows: a priority/age
@@ -56,12 +57,7 @@ export default function OperationsView() {
   const { toast } = useToast();
   const wsId = me?.current_workspace_id || null;
   const wsName = me?.current_workspace?.name || "";
-  const canWrite =
-    !!me?.is_platform_admin ||
-    me?.current_org_role === "org_owner" ||
-    me?.current_org_role === "org_admin" ||
-    me?.current_workspace_role === "workspace_admin" ||
-    me?.current_workspace_role === "workspace_editor";
+  const canWrite = can(me, "tickets.manage"); // Ref 7
 
   const [editing, setEditing] = useState(null); // ticket id whose inline editor is open
   const [draft, setDraft] = useState({ status: "", owner_category: "", ticket_category: "" });

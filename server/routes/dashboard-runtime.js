@@ -3,6 +3,7 @@ const router = express.Router();
 const { db } = require("../db/database");
 const { asyncHandler } = require("../lib/async-handler");
 const { getRuntimeSummary, avgRuntimeHoursPerDay, completeUtcDays } = require("../lib/runtime-summary");
+const { requirePermission } = require("../lib/permissions"); // Ref 7
 
 // PMI Ref 71 (Part 1): screen runtime on the Overview dashboard.
 //
@@ -27,6 +28,8 @@ const byName = (a, b) =>
 
 router.get(
   "/",
+  // Ref 7: runtime is report data - reports.view (every built-in role holds it).
+  requirePermission("reports.view"),
   asyncHandler(async (req, res) => {
     const range = completeUtcDays(req.query.period);
     const summary =

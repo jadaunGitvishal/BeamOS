@@ -6,7 +6,10 @@ const { db } = require("../db/database");
 const { canAdminWorkspace } = require("../lib/permissions");
 const { requirePlatformAdmin } = require("../middleware/auth");
 const { logActivity, auditOrWarn, auditInTx, getClientIp, auditRead } = require("../services/activity");
-const { isWorkspaceDemotion } = require("../lib/grant-direction"); // Phase 1C
+const { BUILTIN_ROLES } = require("../lib/workspace-permissions"); // Ref 7
+const { PREFIX, ROLE_ERROR } = require("../lib/custom-roles");
+const { loadRoleToGrant, compareRole } = require("../lib/member-roles");
+const { clearAdminLostIfAdmin } = require("../lib/workspace-admin-flag"); // Ref 7: needs_admin flag
 const {
   deleteWorkspaceCascade,
   deleteOrgCascade,
@@ -30,11 +33,9 @@ const { asyncHandler } = require("../lib/async-handler");
 
 // Same email shape the invite-create endpoint validates against (workspaces.js).
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const WORKSPACE_ROLES = [
-  "workspace_admin",
-  "workspace_editor",
-  "workspace_viewer",
-];
+// Ref 7: a cheap shape check, so a bad role is a 400 before any lookup. loadRoleToGrant
+// then resolves it in the target workspace's organization.
+const looksLikeRole = (v) => typeof v === "string" && (BUILTIN_ROLES.includes(v.trim()) || v.trim().startsWith(PREFIX));
 // Mirror the server-side minimum enforced by PUT /api/auth/me and register.
 const MIN_PASSWORD_LENGTH = 8;
 
@@ -51,18 +52,12 @@ router.post("/users", asyncHandler(async (req, res) => {
   const workspaceId = String(
     req.body?.workspaceId || req.body?.orgId || "",
   ).trim();
-  const role = String(req.body?.role || "").trim();
   const mustChangePassword = !!req.body?.mustChangePassword;
 
   if (!email || !EMAIL_RE.test(email)) {
     return res.status(400).json({ error: "Valid email required" });
   }
-  if (!WORKSPACE_ROLES.includes(role)) {
-    return res.status(400).json({
-      error:
-        "Role must be workspace_admin, workspace_editor, or workspace_viewer",
-    });
-  }
+  if (!looksLikeRole(req.body?.role)) return res.status(400).json({ error: ROLE_ERROR });
   if (password.length < MIN_PASSWORD_LENGTH) {
     return res.status(400).json({
       error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters`,
@@ -76,9 +71,11 @@ router.post("/users", asyncHandler(async (req, res) => {
     .prepare("SELECT * FROM workspaces WHERE id = ?")
     .get(workspaceId);
   if (!ws) return res.status(404).json({ error: "Workspace not found" });
-  if (!await canAdminWorkspace(db, req.user, ws)) {
+  if (!await canAdminWorkspace(db, req.user, ws, "members.manage")) {
     return res.status(403).json({ error: "Admin access required" });
   }
+  const role = await loadRoleToGrant(req, res, ws, req.body?.role);
+  if (!role) return;
   // Stamp the target workspace so the activityLogger middleware (and our
   // explicit audit row) attribute to the right tenant.
   req.workspaceId = ws.id;
@@ -128,14 +125,15 @@ router.post("/users", asyncHandler(async (req, res) => {
     // row, invited_by = the admin who created them.
     await tx.prepare(
       `
-      INSERT INTO workspace_members (workspace_id, user_id, role, invited_by)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO workspace_members (workspace_id, user_id, role, custom_role_id, invited_by)
+      VALUES (?, ?, ?, ?, ?)
     `,
-    ).run(ws.id, id, role, req.user.id);
+    ).run(ws.id, id, role.role, role.custom_role_id, req.user.id);
+    await clearAdminLostIfAdmin(tx, ws.id, role.role);
     await auditInTx(tx, {
       userId: req.user.id,
       action: "admin_create_user",
-      details: `target: ${email}, role: ${role}`,
+      details: `target: ${email}, role: ${role.label}`,
       ipAddress: getClientIp(req),
       workspaceId: ws.id,
       organizationId: ws.organization_id,
@@ -158,7 +156,7 @@ router.post("/users", asyncHandler(async (req, res) => {
     .get(id);
   res
     .status(201)
-    .json({ ...created, workspace_id: ws.id, workspace_role: role });
+    .json({ ...created, workspace_id: ws.id, workspace_role: role.value });
 }));
 
 // POST /api/admin/orgs - create a new organization + its first ("Default")
@@ -340,7 +338,7 @@ router.put("/users/:id/workspace", requirePlatformAdmin, asyncHandler(async (req
   if (memberships.length === 1 && memberships[0].workspace_id === ws.id) {
     const cur = await db
       .prepare(
-        "SELECT role FROM workspace_members WHERE user_id = ? AND workspace_id = ?",
+        "SELECT role, custom_role_id FROM workspace_members WHERE user_id = ? AND workspace_id = ?",
       )
       .get(target.id, ws.id);
     return res.json({
@@ -348,7 +346,7 @@ router.put("/users/:id/workspace", requirePlatformAdmin, asyncHandler(async (req
       workspace_id: ws.id,
       workspace_name: ws.name,
       organization_name: org?.name || null,
-      role: cur ? cur.role : "workspace_viewer",
+      role: cur ? (cur.custom_role_id ? PREFIX + cur.custom_role_id : cur.role) : "workspace_viewer",
       unchanged: true,
     });
   }
@@ -420,7 +418,7 @@ router.put("/users/:id/workspace", requirePlatformAdmin, asyncHandler(async (req
 // victim back and the retry decides again, under the lock.
 function lockWorkspaceMembers(tx, workspaceId) {
   return tx
-    .prepare("SELECT user_id, role FROM workspace_members WHERE workspace_id = ? FOR UPDATE")
+    .prepare("SELECT user_id, role, custom_role_id FROM workspace_members WHERE workspace_id = ? FOR UPDATE")
     .all(workspaceId);
 }
 const adminCount = (rows) => rows.filter((r) => r.role === "workspace_admin").length;
@@ -429,8 +427,10 @@ async function userMembershipList(userId) {
   return db
     .prepare(
       `
-    SELECT wm.workspace_id, w.name AS workspace_name, o.name AS organization_name, wm.role
+    SELECT wm.workspace_id, w.name AS workspace_name, o.name AS organization_name, wm.role,
+           w.organization_id, wm.custom_role_id, cr.name AS custom_role_name
     FROM workspace_members wm
+    LEFT JOIN custom_roles cr ON cr.id = wm.custom_role_id
     JOIN workspaces w ON w.id = wm.workspace_id
     JOIN organizations o ON o.id = w.organization_id
     WHERE wm.user_id = ?
@@ -451,16 +451,10 @@ router.get("/users/:id/workspaces", requirePlatformAdmin, auditRead, asyncHandle
 
 // POST - add the user to a workspace (or update their role if already a member).
 router.post("/users/:id/workspaces", requirePlatformAdmin, asyncHandler(async (req, res) => {
-  const role = String(req.body?.role || "").trim();
   const workspaceId = String(req.body?.workspaceId || "").trim();
   if (!workspaceId)
     return res.status(400).json({ error: "workspaceId required" });
-  if (!WORKSPACE_ROLES.includes(role)) {
-    return res.status(400).json({
-      error:
-        "Role must be workspace_admin, workspace_editor, or workspace_viewer",
-    });
-  }
+  if (!looksLikeRole(req.body?.role)) return res.status(400).json({ error: ROLE_ERROR });
   const target = await db
     .prepare("SELECT id, email FROM users WHERE id = ?")
     .get(req.params.id);
@@ -469,6 +463,8 @@ router.post("/users/:id/workspaces", requirePlatformAdmin, asyncHandler(async (r
     .prepare("SELECT id, name, organization_id FROM workspaces WHERE id = ?")
     .get(workspaceId);
   if (!ws) return res.status(404).json({ error: "Workspace not found" });
+  const role = await loadRoleToGrant(req, res, ws, req.body?.role);
+  if (!role) return;
   req.workspaceId = ws.id;
 
   // Locked check-then-act: re-adding the workspace's LAST admin with a lower role
@@ -479,7 +475,7 @@ router.post("/users/:id/workspaces", requirePlatformAdmin, asyncHandler(async (r
   const addAudit = {
     userId: req.user.id,
     action: "admin_add_user_workspace",
-    details: `target: ${target.email}, workspace: ${ws.id}, role: ${role}`,
+    details: `target: ${target.email}, workspace: ${ws.id}, role: ${role.label}`,
     ipAddress: getClientIp(req),
     workspaceId: ws.id,
     organizationId: ws.organization_id,
@@ -488,19 +484,21 @@ router.post("/users/:id/workspaces", requirePlatformAdmin, asyncHandler(async (r
     const rows = await lockWorkspaceMembers(tx, ws.id);
     const existing = rows.find((r) => r.user_id === target.id);
     if (existing) {
-      if (existing.role === "workspace_admin" && role !== "workspace_admin" && adminCount(rows) <= 1) {
+      if (existing.role === "workspace_admin" && role.role !== "workspace_admin" && adminCount(rows) <= 1) {
         return { status: 409, body: { error: "Cannot demote the last admin" } };
       }
       // Ref 7: manual re-add takes the membership over from the Entra role sync.
       await tx.prepare(
-        "UPDATE workspace_members SET role = ?, source = NULL WHERE workspace_id = ? AND user_id = ?",
-      ).run(role, ws.id, target.id);
+        "UPDATE workspace_members SET role = ?, custom_role_id = ?, source = NULL WHERE workspace_id = ? AND user_id = ?",
+      ).run(role.role, role.custom_role_id, ws.id, target.id);
     } else {
       await tx.prepare(
-        "INSERT INTO workspace_members (workspace_id, user_id, role, invited_by) VALUES (?, ?, ?, ?)",
-      ).run(ws.id, target.id, role, req.user.id);
+        "INSERT INTO workspace_members (workspace_id, user_id, role, custom_role_id, invited_by) VALUES (?, ?, ?, ?, ?)",
+      ).run(ws.id, target.id, role.role, role.custom_role_id, req.user.id);
     }
-    const grant = !existing || !isWorkspaceDemotion(existing.role, role);
+    await clearAdminLostIfAdmin(tx, ws.id, role.role);
+    const change = existing && await compareRole(tx, existing, role, ws.organization_id);
+    const grant = !change || !change.changed || change.grant;
     if (grant) await auditInTx(tx, addAudit);
     return { existing: !!existing, grant };
   })());
@@ -514,7 +512,7 @@ router.post("/users/:id/workspaces", requirePlatformAdmin, asyncHandler(async (r
     workspace_id: ws.id,
     workspace_name: ws.name,
     organization_name: org?.name || null,
-    role,
+    role: role.value,
   });
 }));
 
@@ -523,13 +521,7 @@ router.put(
   "/users/:id/workspaces/:workspaceId",
   requirePlatformAdmin,
   asyncHandler(async (req, res) => {
-    const role = String(req.body?.role || "").trim();
-    if (!WORKSPACE_ROLES.includes(role)) {
-      return res.status(400).json({
-        error:
-          "Role must be workspace_admin, workspace_editor, or workspace_viewer",
-      });
-    }
+    if (!looksLikeRole(req.body?.role)) return res.status(400).json({ error: ROLE_ERROR });
     // Locked check-then-act: demoting the workspace's LAST admin is refused (409).
     // Phase 1C: a role that is not strictly lower than the current one is a grant -
     // audited in this transaction, last (no row, no change: 503). A demotion keeps the
@@ -537,11 +529,14 @@ router.put(
     const target = await db
       .prepare("SELECT email FROM users WHERE id = ?")
       .get(req.params.id);
-    const ws = await db.prepare("SELECT organization_id FROM workspaces WHERE id = ?").get(req.params.workspaceId);
+    const ws = await db.prepare("SELECT id, organization_id FROM workspaces WHERE id = ?").get(req.params.workspaceId);
+    if (!ws) return res.status(404).json({ error: "Membership not found" });
+    const role = await loadRoleToGrant(req, res, ws, req.body?.role);
+    if (!role) return;
     const roleAudit = {
       userId: req.user.id,
       action: "admin_set_user_workspace_role",
-      details: `target: ${target?.email}, workspace: ${req.params.workspaceId}, role: ${role}`,
+      details: `target: ${target?.email}, workspace: ${req.params.workspaceId}, role: ${role.label}`,
       ipAddress: getClientIp(req),
       workspaceId: req.params.workspaceId,
       organizationId: ws?.organization_id || null,
@@ -550,21 +545,23 @@ router.put(
       const rows = await lockWorkspaceMembers(tx, req.params.workspaceId);
       const member = rows.find((r) => r.user_id === req.params.id);
       if (!member) return { status: 404, body: { error: "Membership not found" } };
-      if (member.role === "workspace_admin" && role !== "workspace_admin" && adminCount(rows) <= 1) {
+      if (member.role === "workspace_admin" && role.role !== "workspace_admin" && adminCount(rows) <= 1) {
         return { status: 409, body: { error: "Cannot demote the last admin" } };
       }
       // Ref 7: manual role change takes the membership over from the Entra role sync.
       await tx.prepare(
-        "UPDATE workspace_members SET role = ?, source = NULL WHERE workspace_id = ? AND user_id = ?",
-      ).run(role, req.params.workspaceId, req.params.id);
-      const grant = !isWorkspaceDemotion(member.role, role);
+        "UPDATE workspace_members SET role = ?, custom_role_id = ?, source = NULL WHERE workspace_id = ? AND user_id = ?",
+      ).run(role.role, role.custom_role_id, req.params.workspaceId, req.params.id);
+      await clearAdminLostIfAdmin(tx, req.params.workspaceId, role.role);
+      const change = await compareRole(tx, member, role, ws.organization_id);
+      const grant = !change.changed || change.grant;
       if (grant) await auditInTx(tx, roleAudit);
       return { grant };
     })());
     if (outcome.status) return res.status(outcome.status).json(outcome.body);
     req.workspaceId = req.params.workspaceId;
     if (!outcome.grant) await auditOrWarn({ ...roleAudit, target: req.params.id });
-    res.json({ workspace_id: req.params.workspaceId, role });
+    res.json({ workspace_id: req.params.workspaceId, role: role.value });
   }),
 );
 

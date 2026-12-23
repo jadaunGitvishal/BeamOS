@@ -32,7 +32,7 @@ export async function render(container) {
   container.innerHTML = `
     <div class="page-header">
       <div><h1>${t('schedule.title')} <span class="help-tip" data-tip="${t('schedule.help_tip')}">?</span></h1><div class="subtitle">${t('schedule.subtitle')}</div></div>
-      <div class="export-menu-wrap" id="exportMenuWrap">
+      <div class="export-menu-wrap" id="exportMenuWrap" data-perm="data.export">
         <button type="button" class="btn btn-secondary" id="exportBtn" aria-haspopup="true" aria-expanded="false">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
@@ -53,7 +53,7 @@ export async function render(container) {
       <button class="btn btn-secondary btn-sm" id="prevWeek">${t('schedule.prev_week')}</button>
       <span id="weekLabel" style="color:var(--text-secondary);font-size:13px"></span>
       <button class="btn btn-secondary btn-sm" id="nextWeek">${t('schedule.next_week')}</button>
-      <button class="btn btn-primary btn-sm" id="addScheduleBtn">${t('schedule.add_schedule')}</button>
+      <button class="btn btn-primary btn-sm" id="addScheduleBtn" data-perm="schedules.edit">${t('schedule.add_schedule')}</button>
     </div>
     <div style="overflow-x:auto">
       <div id="calendar" style="display:grid;grid-template-columns:60px repeat(7,1fr);min-width:800px;border:1px solid var(--border);border-radius:var(--radius-lg);overflow:hidden"></div>
@@ -121,10 +121,10 @@ export async function render(container) {
           <div class="form-group"><label>${t('schedule.color')}</label><input type="color" id="schedColor" value="#3B82F6" style="width:60px;height:32px;border:none;cursor:pointer"></div>
         </div>
         <div class="modal-footer" style="display:flex;justify-content:space-between;gap:8px">
-          <button class="btn btn-danger" id="deleteScheduleBtn" style="display:none">${t('common.delete')}</button>
+          <button class="btn btn-danger" id="deleteScheduleBtn" data-perm="schedules.delete" style="display:none">${t('common.delete')}</button>
           <div style="display:flex;gap:8px;margin-left:auto">
             <button class="btn btn-secondary" onclick="document.getElementById('scheduleModal').style.display='none'">${t('common.cancel')}</button>
-            <button class="btn btn-primary" id="saveScheduleBtn">${t('common.save')}</button>
+            <button class="btn btn-primary" id="saveScheduleBtn" data-perm="schedules.edit">${t('common.save')}</button>
           </div>
         </div>
       </div>

@@ -14,6 +14,8 @@ import { showToast } from '../components/toast.js';
 import { openInviteMemberModal } from '../components/workspace-members-invite-modal.js';
 import { openAddUserModal } from '../components/workspace-members-add-user-modal.js';
 import { isPlatformAdmin } from '../utils.js';
+import { canInWorkspace } from '../permissions.js'; // Ref 7
+import { roleOptionsHtml, roleValue, roleName } from '../components/role-options.js';
 
 export async function render(container, workspaceId) {
   container.innerHTML = `
@@ -21,7 +23,7 @@ export async function render(container, workspaceId) {
       <h1>${t('members.title')}</h1>
       <div style="display:flex;gap:8px;align-items:center">
         <div id="membersHeaderActions"></div>
-        <div class="export-menu-wrap" id="exportMenuWrap">
+        <div class="export-menu-wrap" id="exportMenuWrap" data-perm="data.export">
           <button type="button" class="btn btn-secondary" id="exportBtn" aria-haspopup="true" aria-expanded="false">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
@@ -63,7 +65,7 @@ export async function render(container, workspaceId) {
     return;
   }
 
-  const canAdmin = !!(meWorkspace && meWorkspace.can_admin);
+  const canAdmin = canInWorkspace(meWorkspace, 'members.manage'); // Ref 7: admins, or a custom role with it
   const workspaceName = meWorkspace?.name || '';
 
   // /invites is admin-only. Non-admins get 403; suppress silently. We could
@@ -71,7 +73,9 @@ export async function render(container, workspaceId) {
   // in depth: if /me drift ever leaves can_admin stale, the server still
   // returns the right answer.
   let invites = null;
+  let roles = null; // Ref 7: what this caller can assign here; null = the built-in three
   if (canAdmin) {
+    roles = await api.getWorkspaceRoles(workspaceId).catch(() => null);
     try {
       invites = await api.getWorkspaceInvites(workspaceId);
     } catch (err) {
@@ -92,6 +96,7 @@ export async function render(container, workspaceId) {
     `;
     document.getElementById('inviteMemberBtn').addEventListener('click', () => {
       openInviteMemberModal({ id: workspaceId, name: workspaceName }, {
+        roles,
         onSuccess: (result) => {
           showToast(t('members.success.invite_sent', { email: result.email }), 'success');
           render(container, workspaceId);
@@ -101,8 +106,10 @@ export async function render(container, workspaceId) {
     });
     document.getElementById('addUserBtn').addEventListener('click', () => {
       openAddUserModal({ id: workspaceId, name: workspaceName }, {
+        roles,
         onSuccess: (result) => {
           showToast(t('members.success.user_created', { email: result.email }), 'success');
+          window.dispatchEvent(new CustomEvent('members-changed')); // Ref 7: refresh /me (admin-needed banner)
           render(container, workspaceId);
         },
         mapError: mapMutationError,
@@ -118,7 +125,7 @@ export async function render(container, workspaceId) {
       titleKey: 'members.section.direct',
       count: direct.length,
       emptyKey: 'members.empty.members',
-      rows: direct.map(m => renderMemberRow(m, { showJoined: true, canAdmin })).join(''),
+      rows: direct.map(m => renderMemberRow(m, { showJoined: true, canAdmin, roles })).join(''),
     })}
     ${viaOrg.length > 0 ? renderSection({
       titleKey: 'members.section.via_org',
@@ -153,7 +160,7 @@ function renderSection({ titleKey, count, emptyKey, rows }) {
 }
 
 function renderMemberRow(m, opts = {}) {
-  const { showJoined = false, viaOrg = false, canAdmin = false } = opts;
+  const { showJoined = false, viaOrg = false, canAdmin = false, roles = null } = opts;
   const initial = ((m.name || m.email || '?')[0] || '?').toUpperCase();
   const rightCell = viaOrg
     ? `<span class="member-via-org">${t('members.via_org_label')}</span>`
@@ -178,13 +185,13 @@ function renderMemberRow(m, opts = {}) {
   // plain text otherwise. Platform takes precedence over org when both apply.
   const roleCell = (canAdmin && !viaOrg && !isLocked)
     ? `<select class="member-role-select" data-member-id="${esc(m.user_id)}" aria-label="${esc(t('members.col.role'))}">
-         ${WORKSPACE_ROLES.map(r => `<option value="${r}"${r === m.role ? ' selected' : ''}>${esc(t('members.role.' + r))}</option>`).join('')}
+         ${roleOptionsHtml(roles, roleValue(m), roleName(m))}
        </select>`
     : isPlatformOwner
       ? `<div class="member-role" title="${esc(t('members.platform_role_tooltip'))}">${esc(t('admin.role.' + m.platform_role))}</div>`
       : isOrgLocked
         ? `<div class="member-role" title="${esc(t('members.org_role_tooltip'))}">${esc(t('members.role.' + m.org_role))}</div>`
-        : `<div class="member-role">${esc(t('members.role.' + m.role))}</div>`;
+        : `<div class="member-role">${esc(roleName(m))}</div>`;
 
   // Actions cell: remove on direct-member rows only when canAdmin and not locked.
   const actionsCell = (canAdmin && !viaOrg && !isLocked)
@@ -240,7 +247,7 @@ function renderInviteRow(inv, opts = {}) {
         </div>
         <div class="member-email">${esc(invitedBy)}</div>
       </div>
-      <div class="member-role">${esc(t('members.role.' + inv.role))}</div>
+      <div class="member-role">${esc(roleName(inv))}</div>
       <div class="member-detail">${esc(expires)}</div>
       ${actionsCell}
     </div>
@@ -260,6 +267,7 @@ function attachMutationHandlers(container, workspaceId) {
       try {
         await api.updateWorkspaceMemberRole(workspaceId, userId, newRole);
         showToast(t('members.success.role_changed'), 'success');
+        window.dispatchEvent(new CustomEvent('members-changed')); // Ref 7: refresh /me (admin-needed banner)
         render(container, workspaceId);
       } catch (err) {
         showToast(mapMutationError(err), 'error');
@@ -277,6 +285,7 @@ function attachMutationHandlers(container, workspaceId) {
       try {
         await api.removeWorkspaceMember(workspaceId, userId);
         showToast(t('members.success.member_removed', { name }), 'success');
+        window.dispatchEvent(new CustomEvent('members-changed')); // Ref 7: refresh /me (admin-needed banner)
         render(container, workspaceId);
       } catch (err) {
         showToast(mapMutationError(err), 'error');
@@ -311,6 +320,7 @@ function attachMutationHandlers(container, workspaceId) {
 // it's because server wording changed without updating this mapper.
 export function mapMutationError(err) {
   const msg = err?.message || '';
+  if (/more permissions than your own/i.test(msg)) return t('members.error.escalation');
   if (/rate limit/i.test(msg)) return t('members.error.rate_limit');
   if (/already pending/i.test(msg)) return t('members.error.invite_exists');
   if (/Cannot demote the last admin/i.test(msg)) return t('members.error.last_admin_demote');
@@ -396,5 +406,4 @@ function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 }
 
-const WORKSPACE_ROLES = ['workspace_admin', 'workspace_editor', 'workspace_viewer'];
 const REMOVE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';

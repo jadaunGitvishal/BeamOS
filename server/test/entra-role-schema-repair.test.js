@@ -101,6 +101,9 @@ test('startup repair: run 1 creates entra_role_mappings and adds both source col
     '[schema-check] repaired organization_members.source',
     '[schema-check] required column workspace_members.source is missing — applying repair...',
     '[schema-check] repaired workspace_members.source',
+    // Ref 7 custom roles: the re-created mapping table predates the column.
+    '[schema-check] required column entra_role_mappings.custom_role_id is missing — applying repair...',
+    '[schema-check] repaired entra_role_mappings.custom_role_id',
   ]);
   assert.ok(!run1.missing.some((m) => /entra_role_mappings|\.source/.test(m)), JSON.stringify(run1.missing));
   assert.equal(await columnExists('organization_members', 'source'), true);

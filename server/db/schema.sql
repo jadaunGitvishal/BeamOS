@@ -246,6 +246,9 @@ CREATE TABLE IF NOT EXISTS workspaces (
     billing_notes         TEXT,
     billing_contact_email VARCHAR(255),
     billing_contract_ref  VARCHAR(255),
+    -- Ref 7: set when the Entra role sync removed or demoted this workspace's last
+    -- workspace_admin; cleared when an admin is appointed. Drives /me needs_admin.
+    admin_lost_at         BIGINT NULL,
     created_at            BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     updated_at            BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     UNIQUE(organization_id, slug),
@@ -260,11 +263,36 @@ CREATE TABLE IF NOT EXISTS workspaces (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE INDEX idx_workspaces_organization ON workspaces(organization_id);
 
+-- Ref 7: custom workspace roles, defined per organization. Permission keys are the
+-- catalogue in lib/workspace-permissions.js. Memberships, invites and Entra mappings
+-- point here through custom_role_id and then always store role = 'workspace_viewer',
+-- so anything that doesn't know custom roles sees a read-only viewer.
+CREATE TABLE IF NOT EXISTS custom_roles (
+    id              VARCHAR(64) PRIMARY KEY,
+    organization_id VARCHAR(64) NOT NULL,
+    name            VARCHAR(80) NOT NULL,
+    description     VARCHAR(500) NULL,
+    created_by      VARCHAR(64) NULL,
+    created_at      BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+    updated_at      BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+    UNIQUE KEY uniq_custom_roles_org_name (organization_id, name),
+    FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE,
+    FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS custom_role_permissions (
+    role_id    VARCHAR(64) NOT NULL,
+    permission VARCHAR(64) NOT NULL,
+    PRIMARY KEY (role_id, permission),
+    FOREIGN KEY (role_id) REFERENCES custom_roles(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS workspace_members (
     id              INT AUTO_INCREMENT PRIMARY KEY,
     workspace_id    VARCHAR(64) NOT NULL,
     user_id         VARCHAR(64) NOT NULL,
     role            VARCHAR(50) NOT NULL DEFAULT 'workspace_viewer',
+    -- Ref 7: when set, this custom role decides access and role is workspace_viewer.
+    custom_role_id  VARCHAR(64) NULL,
     invited_by      VARCHAR(64),
     joined_at       BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     -- Ref 7: NULL = manual, 'entra' = managed by the Entra app-role sync.
@@ -272,7 +300,8 @@ CREATE TABLE IF NOT EXISTS workspace_members (
     UNIQUE(workspace_id, user_id),
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-    FOREIGN KEY (invited_by) REFERENCES users(id)
+    FOREIGN KEY (invited_by) REFERENCES users(id),
+    FOREIGN KEY (custom_role_id) REFERENCES custom_roles(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE INDEX idx_workspace_members_user ON workspace_members(user_id);
 
@@ -290,13 +319,15 @@ CREATE TABLE IF NOT EXISTS entra_role_mappings (
     claim_value     VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
     workspace_id    VARCHAR(64) NULL,
     role            VARCHAR(50) NOT NULL,
+    custom_role_id  VARCHAR(64) NULL,
     created_by      VARCHAR(64) NULL,
     created_at      BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     workspace_key   VARCHAR(64) AS (COALESCE(workspace_id, '')) VIRTUAL,
     UNIQUE KEY uniq_entra_role_mapping (organization_id, claim_value, workspace_key),
     FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE,
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
-    FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+    FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+    FOREIGN KEY (custom_role_id) REFERENCES custom_roles(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS workspace_invites (
@@ -304,11 +335,13 @@ CREATE TABLE IF NOT EXISTS workspace_invites (
     workspace_id    VARCHAR(64) NOT NULL,
     email           VARCHAR(255) NOT NULL,
     role            VARCHAR(50) NOT NULL DEFAULT 'workspace_viewer',
+    custom_role_id  VARCHAR(64) NULL,
     invited_by      VARCHAR(64) NOT NULL,
     expires_at      BIGINT NOT NULL,
     created_at      BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
-    FOREIGN KEY (invited_by) REFERENCES users(id)
+    FOREIGN KEY (invited_by) REFERENCES users(id),
+    FOREIGN KEY (custom_role_id) REFERENCES custom_roles(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS devices (

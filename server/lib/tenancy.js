@@ -7,6 +7,10 @@
 //   req.workspace        object | null   the full workspaces row
 //   req.organizationId   string | null   parent org of req.workspace
 //   req.workspaceRole    string | null   'workspace_admin' | 'workspace_editor' | 'workspace_viewer'
+//   req.permissions      Set             granular permissions here (lib/workspace-permissions.js);
+//                                        gate with can(req, 'key'). Empty without a workspace
+//   req.customRole       object | null   { id, name } when a custom role decides access (then
+//                                        workspaceRole is 'workspace_viewer')
 //   req.orgRole          string | null   'org_owner' | 'org_admin'
 //   req.isPlatformAdmin  boolean         true when req.user.role is a platform-owner role
 //                                        (isPlatformRole: platform_admin / legacy superadmin)
@@ -32,6 +36,9 @@
 const { db } = require('../db/database');
 const { isPlatformRole, isPlatformStaff } = require('../middleware/auth');
 const { asyncHandler } = require('./async-handler');
+// Ref 7: what the resolved role may do (req.permissions / ctx.permissions).
+const { ALL_PERMISSIONS, OPERATOR_PERMISSIONS, builtinPermissions, customPermissions } = require('./workspace-permissions');
+const { resolveRow } = require('./custom-roles');
 // Refs 49/67: regional_viewer scope resolution (region tree + region_viewer_scopes).
 const { isWorkspaceInRegionalScope, regionalWorkspaceIds, firstRegionalWorkspace } = require('./region-scope');
 
@@ -47,7 +54,7 @@ function isOrgWideRole(role) {
 
 async function membershipOf(userId, workspaceId) {
   return db.prepare(
-    'SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?'
+    'SELECT role, custom_role_id FROM workspace_members WHERE workspace_id = ? AND user_id = ?'
   ).get(workspaceId, userId);
 }
 
@@ -72,17 +79,26 @@ async function firstAccessibleWorkspace(userId) {
   `).get(userId);
 }
 
+const staffContext = (role) => ({
+  workspaceRole: null, actingAs: true, permissions: isPlatformRole(role) ? ALL_PERMISSIONS : OPERATOR_PERMISSIONS, customRole: null,
+});
+const viewerContext = () => ({
+  workspaceRole: 'workspace_viewer', actingAs: false, permissions: builtinPermissions('workspace_viewer'), customRole: null,
+});
+
 // Check whether userId can access workspace via any path (member, org admin,
-// or platform staff). Returns the access context: { workspaceRole, actingAs }
+// or platform staff). Returns the access context:
+// { workspaceRole, actingAs, permissions, customRole }
 // or null if no access.
 async function accessContext(userId, role, workspace) {
   const wsMembership = await membershipOf(userId, workspace.id);
   if (wsMembership) {
-    return { workspaceRole: wsMembership.role, actingAs: false };
+    const r = await resolveRow(db, wsMembership, workspace.organization_id);
+    return { workspaceRole: r.role, actingAs: false, permissions: r.permissions, customRole: r.customRole };
   }
   const orgMembership = await orgMembershipOf(userId, workspace.organization_id);
   if (orgMembership && (orgMembership.role === 'org_owner' || orgMembership.role === 'org_admin')) {
-    return { workspaceRole: null, actingAs: true };
+    return { workspaceRole: null, actingAs: true, permissions: ALL_PERMISSIONS, customRole: null };
   }
   // #14: isPlatformRole (not a bare === 'platform_admin') so a legacy
   // 'superadmin' can act-as too. #13: isPlatformStaff additionally lets
@@ -91,7 +107,7 @@ async function accessContext(userId, role, workspace) {
   // in any workspace - while canAdmin()/canAdminWorkspace() stay owner-gated,
   // so operators still can't perform workspace-admin actions.
   if (isPlatformStaff(role)) {
-    return { workspaceRole: null, actingAs: true };
+    return staffContext(role);
   }
   // Ref 43: a field_technician has ORG-WIDE reach into every workspace of their
   // org (same scope as canLogFieldVisit), but that reach is READ-ONLY outside
@@ -100,10 +116,8 @@ async function accessContext(userId, role, workspace) {
   //   - a real workspaceRole makes canRead()/GET routes/socket-room visibility
   //     work, so a technician can browse workspaces + devices to pick where they
   //     are (Ref 43 Stage B2's device picker);
-  //   - every write gate in the codebase is `!ctx.actingAs && ctx.workspaceRole
-  //     === 'workspace_viewer'` (routes/content, devices, playlists, schedules,
-  //     layouts, …) — with actingAs:false and role exactly 'workspace_viewer'
-  //     that fires, so every non-field-visit write is denied;
+  //   - every write gate asks can(ctx, '<permission>') (Ref 7), and a viewer's
+  //     permissions hold no write, so every non-field-visit write is denied;
   //   - canWrite()/canAdmin() gate on org_owner/org_admin or editor/admin, which
   //     this is neither.
   // Field-visit writes are gated independently by canLogFieldVisit
@@ -111,7 +125,7 @@ async function accessContext(userId, role, workspace) {
   // Checked AFTER isPlatformStaff so a platform operator who also holds a
   // field_technician row still acts-as (write) rather than being downgraded.
   if (orgMembership && orgMembership.role === 'field_technician') {
-    return { workspaceRole: 'workspace_viewer', actingAs: false };
+    return viewerContext();
   }
   // Refs 49/67: a regional_viewer reads - read-only, exactly like the
   // field_technician branch above - every workspace whose region is one of their
@@ -119,7 +133,7 @@ async function accessContext(userId, role, workspace) {
   // no region: no access. A direct workspace_members row (checked first) wins.
   if (orgMembership && orgMembership.role === 'regional_viewer'
       && await isWorkspaceInRegionalScope(db, userId, workspace)) {
-    return { workspaceRole: 'workspace_viewer', actingAs: false };
+    return viewerContext();
   }
   return null;
 }
@@ -205,8 +219,7 @@ const resolveTenancy = asyncHandler(async function resolveTenancy(req, res, next
     const regionalCtx = regional && await accessContext(req.user.id, req.user.role, regional);
     if (first) {
       workspace = first;
-      const wm = await membershipOf(req.user.id, first.id);
-      context = { workspaceRole: wm.role, actingAs: false };
+      context = await accessContext(req.user.id, req.user.role, first);
     } else if (regionalCtx) {
       workspace = regional;
       context = regionalCtx;
@@ -218,7 +231,7 @@ const resolveTenancy = asyncHandler(async function resolveTenancy(req, res, next
       const any = await db.prepare('SELECT * FROM workspaces LIMIT 1').get();
       if (any) {
         workspace = any;
-        context = { workspaceRole: null, actingAs: true };
+        context = staffContext(req.user.role);
       }
     }
   }
@@ -229,6 +242,8 @@ const resolveTenancy = asyncHandler(async function resolveTenancy(req, res, next
     req.organizationId = workspace.organization_id;
     req.workspaceRole = context.workspaceRole;
     req.actingAs = context.actingAs;
+    req.permissions = context.permissions;
+    req.customRole = context.customRole;
     const orgMembership = await orgMembershipOf(req.user.id, workspace.organization_id);
     req.orgRole = orgMembership ? orgMembership.role : null;
   } else {
@@ -238,6 +253,8 @@ const resolveTenancy = asyncHandler(async function resolveTenancy(req, res, next
     req.workspaceRole = null;
     req.orgRole = null;
     req.actingAs = false;
+    req.permissions = new Set();
+    req.customRole = null;
   }
 
   next();
@@ -277,10 +294,59 @@ async function accessibleWorkspaceIds(userId, role) {
   return regional.length ? [...new Set([...ids, ...regional])] : ids;
 }
 
+// Ref 7: accessContext(...).permissions for MANY workspaces at once, in a fixed number
+// of queries (not one set per workspace). `workspaces`: rows { id, organization_id }
+// the caller can already reach (from accessibleWorkspaceIds - so a regional_viewer's
+// scope has been applied). Same precedence as accessContext: a direct membership
+// (built-in or custom role of the workspace's own org) wins, then org owner/admin,
+// platform staff, field technician, regional viewer. Returns Map<workspaceId, Set>.
+async function permissionsByWorkspace(userId, role, workspaces) {
+  const out = new Map();
+  if (!userId || !workspaces.length) return out;
+  const ids = workspaces.map((w) => w.id);
+  const orgIds = [...new Set(workspaces.map((w) => w.organization_id))];
+  const ph = (a) => a.map(() => '?').join(',');
+  const direct = new Map((await db.prepare(
+    `SELECT workspace_id, role, custom_role_id FROM workspace_members WHERE user_id = ? AND workspace_id IN (${ph(ids)})`,
+  ).all(userId, ...ids)).map((r) => [r.workspace_id, r]));
+  const customIds = [...new Set([...direct.values()].map((r) => r.custom_role_id).filter(Boolean))];
+  const custom = new Map(); // role id -> { organization_id, keys[] }
+  if (customIds.length) {
+    for (const r of await db.prepare(
+      `SELECT r.id, r.organization_id, p.permission FROM custom_roles r
+       LEFT JOIN custom_role_permissions p ON p.role_id = r.id WHERE r.id IN (${ph(customIds)})`,
+    ).all(...customIds)) {
+      if (!custom.has(r.id)) custom.set(r.id, { organization_id: r.organization_id, keys: [] });
+      if (r.permission) custom.get(r.id).keys.push(r.permission);
+    }
+  }
+  const orgRole = new Map((await db.prepare(
+    `SELECT organization_id, role FROM organization_members WHERE user_id = ? AND organization_id IN (${ph(orgIds)})`,
+  ).all(userId, ...orgIds)).map((r) => [r.organization_id, r.role]));
+  for (const w of workspaces) {
+    const row = direct.get(w.id);
+    const om = orgRole.get(w.organization_id);
+    let perms = null;
+    if (row) {
+      if (!row.custom_role_id) perms = builtinPermissions(row.role);
+      else {
+        const c = custom.get(row.custom_role_id);
+        // Same as resolveRow: a role of another org (or a vanished one) grants view only.
+        perms = customPermissions(c && c.organization_id === w.organization_id ? c.keys : []);
+      }
+    } else if (om === 'org_owner' || om === 'org_admin') perms = ALL_PERMISSIONS;
+    else if (isPlatformStaff(role)) perms = staffContext(role).permissions;
+    else if (om === 'field_technician' || om === 'regional_viewer') perms = viewerContext().permissions;
+    if (perms) out.set(w.id, perms);
+  }
+  return out;
+}
+
 module.exports = {
   resolveTenancy,
   // Exported for testing / direct use by routes that need ad-hoc checks.
   accessContext,
+  permissionsByWorkspace,
   membershipOf,
   orgMembershipOf,
   firstAccessibleWorkspace,

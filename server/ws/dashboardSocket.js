@@ -1,5 +1,6 @@
 const heartbeat = require('../services/heartbeat');
-const { verifyToken } = require('../middleware/auth');
+const { sessionUser } = require('../middleware/auth');
+const { can } = require('../lib/workspace-permissions');
 const { db } = require('../db/database');
 const { accessContext, accessibleWorkspaceIds } = require('../lib/tenancy');
 const { workspaceRoom } = require('../lib/socket-rooms');
@@ -27,10 +28,8 @@ async function canActOnDevice(socket, deviceId, tier /* 'read' | 'write' */) {
   if (!ws) return false;
   const ctx = await accessContext(socket.userId, socket.userRole, ws);
   if (!ctx) return false;
-  if (ctx.actingAs) return true; // platform_admin or org admin
-  if (tier === 'read') return !!ctx.workspaceRole; // viewer/editor/admin all OK
-  // write tier: workspace_editor or workspace_admin
-  return ctx.workspaceRole === 'workspace_editor' || ctx.workspaceRole === 'workspace_admin';
+  // read: anyone in the workspace. write: Ref 7, the devices.control permission.
+  return tier === 'read' || can(ctx, 'devices.control');
 }
 
 module.exports = function setupDashboardSocket(io) {
@@ -40,25 +39,19 @@ module.exports = function setupDashboardSocket(io) {
   dashboardNs.use(async (socket, next) => {
     const token = socket.handshake.auth?.token;
     if (!token) return next(new Error('Authentication required'));
-    let decoded;
-    try {
-      decoded = verifyToken(token);
-    } catch {
-      return next(new Error('Invalid token'));
-    }
     // Ref 5/8: refuse a deactivated user's socket at handshake. An ALREADY-connected
     // socket is closed at deactivation time instead (lib/user-deactivation.js ->
     // disconnectUserSockets), since this middleware only runs once per connection.
-    if (!decoded.recovery) {
-      try {
-        const u = await db.prepare('SELECT deactivated_at FROM users WHERE id = ?').get(decoded.id);
-        if (!u || u.deactivated_at) return next(new Error('Invalid token'));
-      } catch {
-        return next(new Error('Authentication unavailable'));
-      }
+    // Ref 7: the platform role comes from the DB, not the token (sessionUser).
+    let session;
+    try {
+      session = await sessionUser(token);
+    } catch {
+      return next(new Error('Authentication unavailable'));
     }
-    socket.userId = decoded.id;
-    socket.userRole = decoded.role;
+    if (!session.user) return next(new Error('Invalid token'));
+    socket.userId = session.user.id;
+    socket.userRole = session.user.role;
     next();
   });
 

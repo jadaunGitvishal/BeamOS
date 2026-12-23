@@ -4,6 +4,8 @@ import Breadcrumb from "./Breadcrumb";
 import PeriodSelector from "./PeriodSelector";
 import WorkspaceSwitcher from "./WorkspaceSwitcher";
 import { usePeriod } from "../hooks/usePeriod";
+import { useSession } from "../hooks/useSession";
+import { can } from "../lib/permissions"; // Ref 7
 import { periodWindow, isoDateOnly } from "../lib/format";
 
 // Authenticated download of the Overview report for the selected period -
@@ -37,7 +39,10 @@ async function downloadOverview(format, period) {
 export default function Topbar() {
   const location = useLocation();
   const { period } = usePeriod();
+  const { me } = useSession();
   const onOverview = location.pathname === "/" || location.pathname === "/overview";
+  // Ref 7: the server needs both for GET /api/dashboard/overview/export.
+  const canExport = can(me, "reports.view") && can(me, "data.export");
 
   const [exportOpen, setExportOpen] = useState(false);
   const exportRef = useRef(null);
@@ -57,7 +62,7 @@ export default function Topbar() {
       <div className="ctl">
         <WorkspaceSwitcher />
         <PeriodSelector />
-        {onOverview ? (
+        {onOverview && canExport ? (
           <div className="export-menu-wrap" ref={exportRef}>
             <button className="btn" onClick={() => setExportOpen((v) => !v)} aria-haspopup="true" aria-expanded={exportOpen}>
               Export report ↗

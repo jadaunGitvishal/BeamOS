@@ -60,7 +60,7 @@ async function loadAdminWorkspace(req, res, workspaceId) {
     res.status(404).json({ error: 'Workspace not found' });
     return null;
   }
-  if (!(await canAdminWorkspace(db, req.user, ws))) {
+  if (!(await canAdminWorkspace(db, req.user, ws, 'registration_codes.manage'))) {
     res.status(403).json({ error: 'Workspace admin required' });
     return null;
   }

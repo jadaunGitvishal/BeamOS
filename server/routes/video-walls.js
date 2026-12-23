@@ -8,6 +8,8 @@ const { asyncHandler } = require('../lib/async-handler');
 // dead code after the Phase 2.1 role rename (no users carry role='admin'
 // anymore; team_members is a vestigial table from the pre-workspace model).
 const { accessContext } = require('../lib/tenancy');
+const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { requirePermission } = require('../lib/permissions');
 const { toCsvRow } = require('../lib/csv');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
 
@@ -21,15 +23,15 @@ function formatTimestamp(epochSeconds) {
 const EXPORT_ROW_CAP = 5000;
 
 // Load a wall + access context. Returns the wall row or null after sending
-// 403/404. requireWrite=true also denies workspace_viewer.
-async function loadWallAccess(req, res, requireWrite) {
+// 403/404. permission: what a write needs (Ref 7); null = a read.
+async function loadWallAccess(req, res, permission) {
   const wall = await db.prepare('SELECT * FROM video_walls WHERE id = ?').get(req.params.id);
   if (!wall) { res.status(404).json({ error: 'Wall not found' }); return null; }
   if (!wall.workspace_id) { res.status(403).json({ error: 'Wall not assigned to a workspace' }); return null; }
   const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(wall.workspace_id);
   const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
   if (!ctx) { res.status(403).json({ error: 'Access denied' }); return null; }
-  if (requireWrite && !ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  if (permission && !can(ctx, permission)) {
     res.status(403).json({ error: 'Read-only access' }); return null;
   }
   req.wall = wall;
@@ -38,12 +40,12 @@ async function loadWallAccess(req, res, requireWrite) {
 }
 
 const requireWallRead = asyncHandler(async (req, res, next) => {
-  if (!await loadWallAccess(req, res, false)) return;
+  if (!await loadWallAccess(req, res, null)) return;
   next();
 });
 
-const requireWallWrite = asyncHandler(async (req, res, next) => {
-  if (!await loadWallAccess(req, res, true)) return;
+const requireWallWrite = (permission) => asyncHandler(async (req, res, next) => {
+  if (!await loadWallAccess(req, res, permission)) return;
   next();
 });
 
@@ -68,7 +70,7 @@ router.get('/', asyncHandler(async (req, res) => {
 // GET /export?format=csv|xlsx|pdf|json - mirrors GET /'s exact scoping
 // (workspace_id = ? - no shared-template exception for video walls) plus a
 // device-count aggregation equivalent to GET /'s per-wall w.devices array.
-router.get('/export', asyncHandler(async (req, res) => {
+router.get('/export', requirePermission('data.export'), asyncHandler(async (req, res) => {
   let walls = [];
   if (req.workspaceId) {
     walls = await db.prepare(`
@@ -174,7 +176,7 @@ router.post('/', asyncHandler(async (req, res) => {
   const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(req.workspaceId);
   const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
   if (!ctx) return res.status(403).json({ error: 'Access denied' });
-  if (!ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  if (!can(ctx, 'walls.edit')) {
     return res.status(403).json({ error: 'Read-only access' });
   }
 
@@ -204,7 +206,7 @@ router.post('/', asyncHandler(async (req, res) => {
 // Update wall (name, grid, bezels, playlist, leader, sync_mode). Phase 2.2l:
 // closes pre-existing leaks where playlist_id / content_id / leader_device_id
 // were accepted without any cross-tenant check.
-router.put('/:id', requireWallWrite, asyncHandler(async (req, res) => {
+router.put('/:id', requireWallWrite('walls.edit'), asyncHandler(async (req, res) => {
   const wall = req.wall;
 
   if (req.body.playlist_id) {
@@ -259,7 +261,7 @@ router.put('/:id', requireWallWrite, asyncHandler(async (req, res) => {
 
 // Delete wall — clear playlists + wall_id on every former member (matches
 // group-dissolve semantics: leaving the wall returns devices to ungrouped).
-router.delete('/:id', requireWallWrite, asyncHandler(async (req, res) => {
+router.delete('/:id', requireWallWrite('walls.delete'), asyncHandler(async (req, res) => {
   const wallWorkspaceId = req.wall.workspace_id; // capture before the DELETE
   const members = await db.prepare('SELECT device_id FROM video_wall_devices WHERE wall_id = ?').all(req.params.id);
   const tx = db.transaction(async (t) => {
@@ -284,7 +286,7 @@ router.delete('/:id', requireWallWrite, asyncHandler(async (req, res) => {
 // effectively only the device.user_id direct-ownership branch was active,
 // missing the workspace dimension. Now: every device must be in the wall's
 // workspace.
-router.put('/:id/devices', requireWallWrite, asyncHandler(async (req, res) => {
+router.put('/:id/devices', requireWallWrite('walls.edit'), asyncHandler(async (req, res) => {
   const { devices } = req.body;
   if (!Array.isArray(devices)) return res.status(400).json({ error: 'devices array required' });
 
@@ -357,7 +359,7 @@ router.put('/:id/devices', requireWallWrite, asyncHandler(async (req, res) => {
 // Set wall content (legacy single-video path — kept for back-compat).
 // Phase 2.2l: closes pre-existing leak where content_id was accepted with
 // NO cross-tenant check.
-router.put('/:id/content', requireWallWrite, asyncHandler(async (req, res) => {
+router.put('/:id/content', requireWallWrite('walls.edit'), asyncHandler(async (req, res) => {
   const wall = req.wall;
   const { content_id } = req.body;
   if (content_id) {

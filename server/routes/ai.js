@@ -14,8 +14,9 @@ const { generateImage } = require('../lib/image-gen');
 const { logActivity, getClientIp } = require('../services/activity');
 const { asyncHandler } = require('../lib/async-handler');
 
-const isWorkspaceAdmin = (req) => req.isPlatformAdmin || req.actingAs || req.workspaceRole === 'workspace_admin';
-const canEdit = (req) => req.isPlatformAdmin || req.actingAs || ['workspace_admin', 'workspace_editor'].includes(req.workspaceRole);
+const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const isWorkspaceAdmin = (req) => req.isPlatformAdmin || can(req, 'ai.settings');
+const canEdit = (req) => req.isPlatformAdmin || can(req, 'ai.generate');
 
 // SSRF guard. Self-hosted instances may point at localhost/LAN (the whole point);
 // the hosted instance must not let a tenant admin reach the host's private network.

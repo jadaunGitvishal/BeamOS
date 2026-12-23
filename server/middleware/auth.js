@@ -8,12 +8,14 @@ const { asyncHandler } = require('../lib/async-handler');
 // every request. Callers that don't know the workspace yet (legacy paths,
 // recovery tokens) pass null and the tenancy resolver falls back to the
 // user's first accessible workspace.
-function generateToken(user, currentWorkspaceId) {
-  return jwt.sign(
-    { id: user.id, email: user.email, role: user.role, current_workspace_id: currentWorkspaceId || null },
-    config.jwtSecret,
-    { algorithm: 'HS256', expiresIn: config.jwtExpiry }
-  );
+//
+// Ref 7: ssoUntil (epoch seconds) caps the session at a fixed end - see
+// config.ssoSessionHours. It is carried as sso_until so a token minted FROM this session
+// (switch-workspace) keeps the same end instead of starting a new one.
+function generateToken(user, currentWorkspaceId, { ssoUntil = null } = {}) {
+  const claims = { id: user.id, email: user.email, role: user.role, current_workspace_id: currentWorkspaceId || null };
+  if (ssoUntil) return jwt.sign({ ...claims, sso_until: ssoUntil, exp: ssoUntil }, config.jwtSecret, { algorithm: 'HS256' });
+  return jwt.sign(claims, config.jwtSecret, { algorithm: 'HS256', expiresIn: config.jwtExpiry });
 }
 
 // #100: issued after password verification but BEFORE the TOTP step, so the client
@@ -81,6 +83,7 @@ const requireAuth = asyncHandler(async function requireAuth(req, res, next) {
   // so its shape is unchanged for every downstream handler.
   if (deactivated_at) return res.status(401).json({ error: 'account_deactivated' });
   req.user = user;
+  req.ssoUntil = decoded.sso_until || null;
   // Tenancy middleware reads this on the resolver step.
   req.jwtWorkspaceId = decoded.current_workspace_id || null;
   // #7: enforce the forced first-login password change SERVER-SIDE (was a
@@ -95,6 +98,29 @@ const requireAuth = asyncHandler(async function requireAuth(req, res, next) {
   }
   next();
 });
+
+// Ref 7: the user behind a session JWT, for the entry points that can't run requireAuth
+// (an <img> URL, public content, the dashboard socket). One place for the rules they
+// each used to copy: the role comes from the DB on every call, never from the token (a
+// demoted admin's token still says platform_admin until it expires), and a deactivated
+// user or a pre-TOTP token is no session. Returns { user } or { user: null, error }.
+async function sessionUser(token) {
+  let decoded;
+  try {
+    decoded = verifyToken(token);
+  } catch {
+    return { user: null, error: 'Invalid or expired token' };
+  }
+  if (decoded.recovery) return { user: recoveryUser(decoded) };
+  if (decoded.mfa_pending || !decoded.id) return { user: null, error: 'mfa_required' };
+  const row = await db.prepare('SELECT id, email, role, must_change_password, deactivated_at FROM users WHERE id = ?').get(decoded.id);
+  if (!row) return { user: null, error: 'User not found' };
+  if (row.deactivated_at) return { user: null, error: 'account_deactivated' };
+  // As in requireAuth (#7): until the forced password change is done, the session opens
+  // nothing but the profile routes - none of which come through here.
+  if (row.must_change_password) return { user: null, error: 'password_change_required' };
+  return { user: { id: row.id, email: row.email, role: row.role } };
+}
 
 // Ref 5/8: shared message for LOGIN routes refusing a deactivated account (password,
 // TOTP verify, Google, Microsoft, field-tech OTP). Only ever returned AFTER the
@@ -184,4 +210,4 @@ function requireSuperAdmin(req, res, next) {
 // Preferred alias for new code.
 const requirePlatformAdmin = requireSuperAdmin;
 
-module.exports = { ACCOUNT_DEACTIVATED_MESSAGE, generateToken, generateMfaPendingToken, verifyToken, requireAuth, optionalAuth, requireAdmin, requireSuperAdmin, requirePlatformAdmin, isPlatformRole, isPlatformStaff, PLATFORM_ROLES, PLATFORM_STAFF, ELEVATED_ROLES };
+module.exports = { ACCOUNT_DEACTIVATED_MESSAGE, generateToken, generateMfaPendingToken, verifyToken, requireAuth, sessionUser, optionalAuth, requireAdmin, requireSuperAdmin, requirePlatformAdmin, isPlatformRole, isPlatformStaff, PLATFORM_ROLES, PLATFORM_STAFF, ELEVATED_ROLES };

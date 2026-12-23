@@ -19,7 +19,7 @@ async function renderList(container) {
     <div class="page-header">
       <div><h1>${t('layout.title')} <span class="help-tip" data-tip="${t('layout.help_tip')}">?</span></h1><div class="subtitle">${t('layout.subtitle')}</div></div>
       <div style="display:flex;gap:8px;align-items:center">
-        <div class="export-menu-wrap" id="exportMenuWrap">
+        <div class="export-menu-wrap" id="exportMenuWrap" data-perm="data.export">
           <button type="button" class="btn btn-secondary" id="exportBtn" aria-haspopup="true" aria-expanded="false">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
@@ -32,7 +32,7 @@ async function renderList(container) {
             <button type="button" class="export-menu-item" data-format="pdf" role="menuitem">PDF</button>
           </div>
         </div>
-        <button class="btn btn-primary" id="newLayoutBtn">
+        <button class="btn btn-primary" id="newLayoutBtn" data-perm="layouts.edit">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           ${t('layout.new_layout')}
         </button>
@@ -168,10 +168,10 @@ function renderLayoutCard(layout, isTemplate) {
       </div>
       <div class="content-item-actions">
         ${isTemplate
-          ? `<button class="btn btn-primary btn-sm" data-use-template="${layout.id}">${t('layout.use_template')}</button>`
-          : `<button class="btn btn-secondary btn-sm" data-edit-layout="${layout.id}">${t('common.edit')}</button>`
+          ? `<button class="btn btn-primary btn-sm" data-use-template="${layout.id}" data-perm="layouts.edit">${t('layout.use_template')}</button>`
+          : `<button class="btn btn-secondary btn-sm" data-edit-layout="${layout.id}" data-perm="layouts.edit">${t('common.edit')}</button>`
         }
-        <button class="btn btn-danger btn-sm" data-delete-layout="${layout.id}" data-layout-name="${esc(layout.name)}" style="margin-left:4px">${t('common.delete')}</button>
+        <button class="btn btn-danger btn-sm" data-delete-layout="${layout.id}" data-perm="layouts.delete" data-layout-name="${esc(layout.name)}" style="margin-left:4px">${t('common.delete')}</button>
       </div>
     </div>
   `;
@@ -191,8 +191,8 @@ async function renderEditor(container, layoutId) {
     <div class="page-header">
       <h1 id="layoutName">${esc(layout.name)}</h1>
       <div style="display:flex;gap:8px">
-        <button class="btn btn-secondary btn-sm" id="addZoneBtn">${t('layout.add_zone')}</button>
-        <button class="btn btn-primary btn-sm" id="saveLayoutBtn">${t('common.save')}</button>
+        <button class="btn btn-secondary btn-sm" id="addZoneBtn" data-perm="layouts.edit">${t('layout.add_zone')}</button>
+        <button class="btn btn-primary btn-sm" id="saveLayoutBtn" data-perm="layouts.edit">${t('common.save')}</button>
       </div>
     </div>
     <div style="display:flex;gap:20px">
@@ -225,7 +225,7 @@ async function renderEditor(container, layoutId) {
             </select>
             <div style="font-size:11px;color:var(--text-muted);margin-top:4px">${t('layout.fit_hint')}</div>
           </div>
-          <button class="btn btn-danger btn-sm" id="deleteZoneBtn" style="width:100%;justify-content:center;margin-top:8px">${t('layout.delete_zone')}</button>
+          <button class="btn btn-danger btn-sm" id="deleteZoneBtn" data-perm="layouts.edit" style="width:100%;justify-content:center;margin-top:8px">${t('layout.delete_zone')}</button>
         </div>
       </div>
     </div>

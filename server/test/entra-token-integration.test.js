@@ -48,7 +48,7 @@ db.exec(`
   CREATE TABLE organizations (id TEXT PRIMARY KEY, max_token_lifetime_days INTEGER); -- Ref 34: apiTokenAuth joins it
   CREATE TABLE workspace_members (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT, user_id TEXT, role TEXT,
-    joined_at INTEGER DEFAULT 0
+    custom_role_id TEXT, joined_at INTEGER DEFAULT 0
   );
   CREATE TABLE organization_members (
     id INTEGER PRIMARY KEY AUTOINCREMENT, organization_id TEXT, user_id TEXT, role TEXT

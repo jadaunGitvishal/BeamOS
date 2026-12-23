@@ -16,6 +16,20 @@
 
 const { isPlatformRole, isPlatformStaff } = require('../middleware/auth');
 const { isWorkspaceInRegionalScope } = require('./region-scope'); // Refs 49/67
+const { can, ALL_PERMISSIONS } = require('./workspace-permissions'); // Ref 7
+const { resolveRow } = require('./custom-roles'); // Ref 7
+const { accessContext } = require('./tenancy');
+
+// Ref 7: the caller's own workspace_members row, resolved:
+// { role, customRole, permissions } or null. A custom role always has role
+// 'workspace_viewer', so the built-in role checks below refuse it; what it may do is in
+// `permissions`, and only a call that names a permission can admit it.
+async function memberOf(db, user, workspace) {
+  const row = await db.prepare('SELECT role, custom_role_id FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
+    .get(workspace.id, user.id);
+  return row ? resolveRow(db, row, workspace.organization_id) : null;
+}
+const customCan = (m, permission) => !!(permission && m && m.customRole && can(m, permission));
 
 // #13: platform staff (admin OR operator) get cross-org read/write. canRead and
 // canWrite include req.isPlatformStaff; canAdmin deliberately does NOT - it stays
@@ -79,6 +93,36 @@ function requireWorkspaceAdmin(req, res, next) {
   next();
 }
 
+// Ref 7. Admin tier as in requireWorkspaceAdmin, or a custom role holding `permission`.
+function requireWorkspaceAdminOr(permission) {
+  return (req, res, next) => {
+    if (!canAdmin(req) && !can(req, permission)) {
+      return res.status(403).json({ error: 'Workspace admin required' });
+    }
+    next();
+  };
+}
+
+// Ref 7. Gate for permissions every built-in role holds (reports.view, data.export), so
+// it only ever refuses a custom role. Without a workspace the route answers as before.
+function requirePermission(permission) {
+  return (req, res, next) => {
+    if (req.workspaceId && !can(req, permission)) {
+      return res.status(403).json({ error: 'Your role does not allow this', permission });
+    }
+    next();
+  };
+}
+
+// Ref 7. For a whole report router: reports.view, plus data.export for a file download.
+function requireReports(req, res, next) {
+  requirePermission('reports.view')(req, res, (err) => {
+    if (err) return next(err);
+    const file = /\/export\/?$/.test(req.path) || ['csv', 'xlsx', 'pdf'].includes(String(req.query.format || ''));
+    return file ? requirePermission('data.export')(req, res, next) : next();
+  });
+}
+
 function requireOrgAdmin(req, res, next) {
   if (!isOrgAdmin(req)) {
     return res.status(403).json({ error: 'Organization admin required' });
@@ -104,7 +148,9 @@ function requireOrgOwner(req, res, next) {
 // so it works for routes that operate on a target workspace specified by URL
 // param (rename, future settings/delete) rather than the caller's currently
 // active one. Does its own DB lookups against workspace_members + organization_members.
-async function canAdminWorkspace(db, user, workspace) {
+// Ref 7: `permission` names what the caller wants to do; a custom role holding it is
+// admitted too. Left out, only the built-in admin tier passes.
+async function canAdminWorkspace(db, user, workspace, permission = null) {
   if (!user || !workspace) return false;
   // Owner only (isPlatformRole) - platform_operator is intentionally excluded,
   // so operators cannot manage workspace members, rename, or set branding (#13).
@@ -112,9 +158,8 @@ async function canAdminWorkspace(db, user, workspace) {
   const om = await db.prepare('SELECT role FROM organization_members WHERE organization_id = ? AND user_id = ?')
     .get(workspace.organization_id, user.id);
   if (om && (om.role === 'org_owner' || om.role === 'org_admin')) return true;
-  const wm = await db.prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
-    .get(workspace.id, user.id);
-  return wm && wm.role === 'workspace_admin';
+  const wm = await memberOf(db, user, workspace);
+  return !!wm && (wm.role === 'workspace_admin' || customCan(wm, permission));
 }
 
 // Read-access companion to canAdminWorkspace. Same (user, workspace) shape but
@@ -144,15 +189,30 @@ async function canAccessWorkspace(db, user, workspace) {
 // or a workspace_admin / workspace_editor of the target workspace. Same
 // (user, workspace) shape, for URL-param-target routes with no resolveTenancy
 // on the request (Phase 4: workspace tickets).
-async function canWriteWorkspace(db, user, workspace) {
+async function canWriteWorkspace(db, user, workspace, permission = null) {
   if (!user || !workspace) return false;
   if (isPlatformStaff(user.role)) return true;
   const om = await db.prepare('SELECT role FROM organization_members WHERE organization_id = ? AND user_id = ?')
     .get(workspace.organization_id, user.id);
   if (om && (om.role === 'org_owner' || om.role === 'org_admin')) return true;
-  const wm = await db.prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
-    .get(workspace.id, user.id);
-  return !!wm && (wm.role === 'workspace_admin' || wm.role === 'workspace_editor');
+  const wm = await memberOf(db, user, workspace);
+  return !!wm && (wm.role === 'workspace_admin' || wm.role === 'workspace_editor' || customCan(wm, permission));
+}
+
+// Ref 7: does the caller hold a VIEW-tier permission (members.view, data.export, ...) in
+// this workspace? The admin tier always does. For URL-param routes, after
+// canAccessWorkspace has already admitted the caller.
+async function hasWorkspacePermission(db, user, workspace, permission) {
+  if (await canAdminWorkspace(db, user, workspace)) return true;
+  return can(await accessContext(user.id, user.role, workspace), permission);
+}
+
+// Ref 7: the caller's full permission set in a workspace - the ceiling on what roles they
+// may hand out or change there (no escalation through members.manage).
+async function workspacePermissionsOf(db, user, workspace) {
+  if (await canAdminWorkspace(db, user, workspace)) return ALL_PERMISSIONS;
+  const ctx = await accessContext(user.id, user.role, workspace);
+  return ctx ? ctx.permissions : new Set();
 }
 
 // Decoupled org-level companions to canAdminWorkspace/canAccessWorkspace above -
@@ -216,9 +276,8 @@ async function canLogFieldVisit(db, user, workspace) {
   const om = await db.prepare('SELECT role FROM organization_members WHERE organization_id = ? AND user_id = ?')
     .get(workspace.organization_id, user.id);
   if (om && (om.role === 'field_technician' || om.role === 'org_admin' || om.role === 'org_owner')) return true;
-  const wm = await db.prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
-    .get(workspace.id, user.id);
-  return !!wm && (wm.role === 'workspace_admin' || wm.role === 'workspace_editor');
+  const wm = await memberOf(db, user, workspace);
+  return !!wm && (wm.role === 'workspace_admin' || wm.role === 'workspace_editor' || customCan(wm, 'field_visits.log'));
 }
 
 // Ref 43 read gate for field-visit data: anyone who can LOG a visit here, OR any
@@ -233,11 +292,15 @@ async function canReadFieldVisits(db, user, workspace) {
 module.exports = {
   // boolean predicates
   canRead, canWrite, canAdmin, canAdminWorkspace, canAccessWorkspace, canWriteWorkspace, canLogFieldVisit, canReadFieldVisits, canAdminOrg, canAccessOrg, canManageOrgRegions, isOrgAdmin, isOrgOwner,
+  hasWorkspacePermission, workspacePermissionsOf, can,
   // express middleware
   requireWorkspace,
   requireWorkspaceRead,
   requireWorkspaceWrite,
   requireWorkspaceAdmin,
+  requireWorkspaceAdminOr,
+  requirePermission,
+  requireReports,
   requireOrgAdmin,
   requireOrgOwner,
 };

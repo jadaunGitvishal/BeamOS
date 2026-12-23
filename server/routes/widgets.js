@@ -8,6 +8,8 @@ const appConfig = require('../config');
 const { PLATFORM_ROLES, ELEVATED_ROLES } = require('../middleware/auth');
 // Phase 2.2d: workspace-aware access. Same pattern as devices.js / content.js.
 const { accessContext } = require('../lib/tenancy');
+const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { requirePermission } = require('../lib/permissions');
 const { asyncHandler } = require('../lib/async-handler');
 const { toCsvRow } = require('../lib/csv');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
@@ -123,7 +125,7 @@ router.get('/', asyncHandler(async (req, res) => {
 // (workspace_id = ? OR workspace_id IS NULL - own workspace's widgets plus
 // platform-template rows shared with every workspace) and its "no workspace
 // context" behavior (empty/headers-only export rather than an error).
-router.get('/export', asyncHandler(async (req, res) => {
+router.get('/export', requirePermission('data.export'), asyncHandler(async (req, res) => {
   let widgets = [];
   if (req.workspaceId) {
     widgets = await db.prepare(
@@ -178,7 +180,7 @@ router.post('/', asyncHandler(async (req, res) => {
   const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(req.workspaceId);
   const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
   if (!ctx) return res.status(403).json({ error: 'Access denied' });
-  if (!ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  if (!can(ctx, 'widgets.edit')) {
     return res.status(403).json({ error: 'Read-only access' });
   }
   const { widget_type, name, config } = req.body;
@@ -204,7 +206,7 @@ async function checkWidgetRead(req, res) {
   return widget;
 }
 
-async function checkWidgetWrite(req, res) {
+async function checkWidgetWrite(req, res, permission = 'widgets.edit') {
   const widget = await db.prepare('SELECT * FROM widgets WHERE id = ?').get(req.params.id);
   if (!widget) { res.status(404).json({ error: 'Widget not found' }); return null; }
   if (!widget.workspace_id) {
@@ -216,7 +218,7 @@ async function checkWidgetWrite(req, res) {
   const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(widget.workspace_id);
   const ctx = ws && await accessContext(req.user.id, req.user.role, ws);
   if (!ctx) { res.status(403).json({ error: 'Access denied' }); return null; }
-  if (!ctx.actingAs && ctx.workspaceRole === 'workspace_viewer') {
+  if (!can(ctx, permission)) {
     res.status(403).json({ error: 'Read-only access' }); return null;
   }
   return widget;
@@ -243,7 +245,7 @@ router.put('/:id', asyncHandler(async (req, res) => {
 
 // Delete widget
 router.delete('/:id', asyncHandler(async (req, res) => {
-  const widget = await checkWidgetWrite(req, res);
+  const widget = await checkWidgetWrite(req, res, 'widgets.delete');
   if (!widget) return;
   await db.prepare('DELETE FROM widgets WHERE id = ?').run(req.params.id);
   res.json({ success: true });

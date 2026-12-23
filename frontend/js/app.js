@@ -21,12 +21,15 @@ import * as designer from "./views/designer.js";
 import * as playlists from "./views/playlists.js";
 import * as workspaceMembers from "./views/workspace-members.js";
 import * as orgMembers from "./views/org-members.js";
+import * as orgRoles from "./views/org-roles.js";
+import { applyPermissions } from "./permissions.js"; // Ref 7
 import * as forcePasswordChange from "./views/force-password-change.js";
 import * as noWorkspace from "./views/no-workspace.js";
 import { applyBranding } from "./branding.js";
 import { t } from "./i18n.js";
 import { isPlatformAdmin } from "./utils.js";
 import { renderWorkspaceSwitcher } from "./components/workspace-switcher.js";
+import { renderAdminNeededBanner } from "./components/admin-needed-banner.js"; // Ref 7
 import { showToast } from "./components/toast.js";
 import { api } from "./api.js";
 
@@ -260,9 +263,11 @@ async function refreshCurrentUser() {
     if (!res.ok) return;
     const fresh = await res.json();
     localStorage.setItem("user", JSON.stringify(fresh));
+    applyPermissions(fresh);
     // Re-render the workspace switcher on every /me refresh - cheap, and keeps
     // the dropdown in sync if a workspace was added/removed in another tab.
     renderWorkspaceSwitcher(fresh);
+    renderAdminNeededBanner(fresh); // Ref 7: workspaces left without a workspace_admin
     window.dispatchEvent(new CustomEvent("user-refreshed", { detail: fresh }));
     // #12: /me is the first place accessible_workspaces is known. If it resolves
     // to zero (org-less user), send them to the empty state now - on a fresh
@@ -504,6 +509,9 @@ function route() {
     const wsId = hash.split("#/workspace/")[1].split("/")[0];
     currentView = workspaceMembers;
     workspaceMembers.render(app, wsId);
+  } else if (/^#\/organizations\/[^/]+\/roles(\?|$)/.test(hash)) {
+    currentView = orgRoles;
+    orgRoles.render(app, decodeURIComponent(hash.split("/")[2]));
   } else if (hash.startsWith("#/organizations/") && hash.includes("/members")) {
     const orgId = hash.split("#/organizations/")[1].split("/")[0];
     currentView = orgMembers;
@@ -615,6 +623,11 @@ if (isAuthenticated()) {
 // Refresh the cached user on every route transition so plan/role changes
 // made by an admin propagate without requiring a re-login.
 window.addEventListener("hashchange", () => {
+  if (isAuthenticated()) refreshCurrentUser();
+});
+// Ref 7: a membership change on the members page can give a workspace its admin back
+// (or take it away) - refresh /me so the admin-needed banner follows at once.
+window.addEventListener("members-changed", () => {
   if (isAuthenticated()) refreshCurrentUser();
 });
 

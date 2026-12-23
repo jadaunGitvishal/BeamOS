@@ -7,9 +7,11 @@ honest gaps called out rather than glossed over.
 
 ## The permission model, in plain language
 
-Every authorization decision in the API funnels through
-[`server/lib/permissions.js`](../server/lib/permissions.js) — nine functions,
-each a yes/no predicate. Six read from the current request (`req`, already
+Workspace actions are checked against named permissions — see
+[Custom roles and granular permissions](#custom-roles-and-granular-permissions-ref-7).
+The tier checks below, in
+[`server/lib/permissions.js`](../server/lib/permissions.js), decide the
+admin tier and org-level access: nine functions, each a yes/no predicate. Six read from the current request (`req`, already
 populated by `resolveTenancy` — see
 [`server/lib/tenancy.js`](../server/lib/tenancy.js)); three take an explicit
 `(user, target)` pair for routes that act on a workspace/org named in the
@@ -210,6 +212,79 @@ fully deleted via the real `deleteUserCascade` admin path (`DELETE
 post-delete lookup. The demo ticket used earlier was closed. Nothing in
 this section is live production data.)*
 
+## Custom roles and granular permissions (Ref 7)
+
+**Permissions.** [`server/lib/workspace-permissions.js`](../server/lib/workspace-permissions.js)
+is the one list of permission keys (`playlists.publish`, `devices.delete`,
+`members.manage`, …), grouped into screens, content, operations, data and
+administration. It also defines the built-in workspace roles as sets of those
+keys; what they can do is unchanged.
+
+**Checks are allow lists.** `lib/tenancy.accessContext` resolves the caller's
+permissions on every request, and each write route asks for the key it needs:
+`can(ctx, 'playlists.delete')`. A role nobody recognises holds only
+`workspace.view`. (Before Ref 7, 30 write checks across 15 files asked "is this
+`workspace_viewer`?" and let every other role name through.)
+
+**Custom roles.** An org owner or org admin (or a platform admin) creates them
+under *Organization members → Roles*, or `/api/organizations/{orgId}/roles`:
+
+| Method | Path | Body |
+|---|---|---|
+| GET | `/roles` | the permission list, built-in roles and custom roles |
+| POST | `/roles` | `{ name, description?, permissions: [] }` |
+| PUT | `/roles/{id}` | any of the same fields |
+| DELETE | `/roles/{id}` | `409` while a member, a pending invite or an Entra mapping uses it |
+
+They are given **per workspace**. Everywhere the API takes a workspace role
+(members, invites, platform Users page, Entra mappings) it also takes
+`custom:<role id>`. `GET /api/workspaces/{id}/roles` lists what the caller may
+assign there.
+
+Rules:
+
+- **Reading is not split up.** Every member can open the workspace and see its
+  screens, content, playlists and tickets. Only reports, exports and the member
+  list can be withheld from a custom role.
+- **Reports need `reports.view`**, in the dashboard as in the app: the runtime
+  KPIs (`GET /api/dashboard/runtime`), and the SLA and regional figures on
+  Overview. The Overview export needs `reports.view` **and** `data.export`, and
+  its button is shown only with both. Without `reports.view` the Overview still
+  loads, without those sections.
+- **The organization's regional SLA rollup**
+  (`GET /api/organizations/{orgId}/regions/sla-overview`) counts only the
+  workspaces where the caller holds `reports.view`; `403` if there are none.
+  Built-in roles, org owners/admins and regional viewers all hold it, so for
+  them nothing changes. Permissions for all the org's workspaces are resolved
+  in one batch (`tenancy.permissionsByWorkspace`), not one query per workspace.
+- **No escalation.** Someone with `members.manage` can't give, change, remove
+  or invite a role that has a permission they don't have themselves.
+- **Edits are live.** Changing a role applies to everyone who holds it on their
+  next request.
+- **The last workspace admin** can't be moved to a custom role, however many
+  permissions it has.
+- **A direct custom role wins** over a regional_viewer or field_technician's
+  org-wide read access in that workspace, as any direct membership does.
+- **`data.import`** creates screens, content and playlists in bulk, whatever the
+  role's other permissions are.
+- **API tokens and agency keys** never do more than their owner's role allows,
+  checked on each request.
+- **Audit:** `custom_role_created` / `_updated` / `_deleted`, in the same
+  transaction as the change (no audit row, no change: `503`).
+
+**Fail-safe storage.** A membership with a custom role stores
+`role = 'workspace_viewer'` plus `custom_role_id`. If the role disappears, or
+an older build runs against the same database, that person is a read-only
+viewer. The tables and columns are added at the first start after upgrading.
+
+**The UI** hides buttons the caller can't use (`data-perm` in the views,
+[`frontend/js/permissions.js`](../frontend/js/permissions.js)). That is a
+convenience: the server decides.
+
+Tests: [`server/test/custom-roles.test.js`](../server/test/custom-roles.test.js)
+checks every permission both ways — a role with only that permission passes, a
+role with everything except it gets `403`.
+
 ## Creating workspaces in an organization
 
 An organization starts with one workspace, "Default" (created with the org by
@@ -358,12 +433,12 @@ Microsoft sign-in. Setup, timing and the full rules are in
    `id_token`. BeamOS reads only that claim, never the `groups` claim.
 2. An org owner or org admin maps each app role value to a BeamOS role in
    *Settings → Entra role mappings* (`/api/organizations/:orgId/entra-role-mappings`).
-   Only four roles can be mapped:
+   These roles can be mapped:
 
    | BeamOS role | Target |
    |---|---|
    | `org_admin` | the organization |
-   | `workspace_admin`, `workspace_editor`, `workspace_viewer` | one workspace of that organization |
+   | `workspace_admin`, `workspace_editor`, `workspace_viewer`, or a custom role | one workspace of that organization |
 
    `org_owner`, `field_technician`, platform roles and anything else are
    refused. A workspace from another organization is refused.
@@ -386,9 +461,36 @@ then on.
 **What the sync does not do.** It does not map `org_owner`,
 `field_technician` or platform roles. It does not read SCIM groups
 (`/scim/v2/Groups` is still `501`). It does not run for API tokens or service
-principals. It does not apply the "last admin" guards that the manual member
-routes apply, so an Entra change can remove the last `'entra'`
-`workspace_admin` of a workspace.
+principals.
+
+**Entra wins over the last-admin rule.** The manual member routes refuse to
+demote or remove a workspace's last `workspace_admin` (`409`). The sync does not:
+when a user's `roles` claim no longer maps to `workspace_admin`, their `'entra'`
+admin membership is removed or demoted even if it was the last admin there.
+The identity provider's revocation always applies. Then:
+
+- The sync's `entra_role_sync` audit row lists the workspace under
+  `left_without_admin` (and the server logs a warning).
+- **Org owners and org admins** of that organization still manage the workspace
+  (they reach every workspace of their org) and can appoint a new admin from its
+  members page.
+- The sync stamps the workspace (`workspaces.admin_lost_at`). The flag is kept
+  on the workspace itself, not read back from the audit log, which is pruned.
+- Until an admin is appointed, the app shows org owners and org admins a
+  **warning banner** naming each such workspace, with a link to its members
+  page. `GET /api/auth/me` marks those workspaces `needs_admin: true` in
+  `accessible_workspaces`, and only for org owners and org admins of that
+  organization.
+- Appointing a `workspace_admin` there (members page, invite, platform Users
+  page or a later Entra sync) clears the flag and the banner.
+- Only the sync sets the flag. A workspace that simply never had a
+  `workspace_admin` (for example a new one) shows no warning.
+
+Tests: [`server/test/entra-role-signin.test.js`](../server/test/entra-role-signin.test.js)
+(removal applied and audited, warning shown and cleared, org admin appoints a
+new admin, no warning for a new workspace without an admin).
+[`server/test/custom-roles-schema-upgrade.test.js`](../server/test/custom-roles-schema-upgrade.test.js)
+covers the new column on fresh and upgraded databases.
 
 Note: [`docs/entra-auth.md`](entra-auth.md) (Ref 9) is a separate feature:
 Entra ID service principal (machine-to-machine) API authentication. SCIM

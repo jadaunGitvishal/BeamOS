@@ -19,6 +19,8 @@
 // in the member routes), after which the sync leaves it alone too.
 
 const { auditInTx } = require('../services/activity');
+const { builtinPermissions } = require('./workspace-permissions');
+const { markAdminLost, clearAdminLostIfAdmin } = require('./workspace-admin-flag');
 
 const SOURCE_ENTRA = 'entra';
 
@@ -30,7 +32,17 @@ const MAPPABLE_ROLES = {
   workspace_editor: 'workspace',
   workspace_viewer: 'workspace',
 };
-const WORKSPACE_ROLE_RANK = { workspace_viewer: 1, workspace_editor: 2, workspace_admin: 3 };
+// How much a workspace mapping grants: its number of permissions, so workspace_admin always
+// ranks first and viewer < editor < admin as before. A custom role's count comes from the
+// query in syncEntraRoles. Ties: the built-in role, then the lower id - so the outcome
+// never depends on row order.
+const strength = (m) => (m.custom_role_id ? Number(m.permission_count || 0) + 1 : builtinPermissions(m.role).size);
+function stronger(a, b) {
+  const d = strength(a) - strength(b);
+  if (d) return d > 0;
+  return (a.custom_role_id || '') < (b.custom_role_id || '');
+}
+const sameRole = (row, t) => row.role === t.role && (row.custom_role_id || null) === (t.custom_role_id || null);
 
 const MAX_CLAIM_VALUES = 100;
 const MAX_CLAIM_LENGTH = 255;
@@ -56,8 +68,8 @@ function normalizeRoleClaims(roleClaims) {
 // Pure. mappings: rows { organization_id, claim_value, workspace_id, role } from
 // every org. Matching is exact (case-sensitive). Returns
 //   { org: [{ organization_id, role }], workspace: [{ workspace_id, organization_id, role }] }
-// When several mappings hit the same workspace the highest role wins
-// (admin > editor > viewer). The only org-level role is org_admin.
+// (plus custom_role_id on a workspace target that is a custom role). When several
+// mappings hit the same workspace the one with the most permissions wins (see strength). The only org-level role is org_admin.
 function computeTargetMemberships(roleClaims, mappings) {
   const claims = new Set(normalizeRoleClaims(roleClaims));
   const org = new Map();
@@ -69,19 +81,20 @@ function computeTargetMemberships(roleClaims, mappings) {
       org.set(m.organization_id, { organization_id: m.organization_id, role: m.role });
     } else if (level === 'workspace' && m.workspace_id) {
       const cur = workspace.get(m.workspace_id);
-      if (!cur || WORKSPACE_ROLE_RANK[m.role] > WORKSPACE_ROLE_RANK[cur.role]) {
-        workspace.set(m.workspace_id, {
-          workspace_id: m.workspace_id,
-          organization_id: m.organization_id,
-          role: m.role,
-        });
-      }
+      if (!cur || stronger(m, cur)) workspace.set(m.workspace_id, m);
     }
   }
   const byId = (k) => (a, b) => String(a[k]).localeCompare(String(b[k]));
   return {
     org: [...org.values()].sort(byId('organization_id')),
-    workspace: [...workspace.values()].sort(byId('workspace_id')),
+    workspace: [...workspace.values()]
+      .map((m) => ({
+        workspace_id: m.workspace_id,
+        organization_id: m.organization_id,
+        role: m.role,
+        ...(m.custom_role_id ? { custom_role_id: m.custom_role_id } : {}),
+      }))
+      .sort(byId('workspace_id')),
   };
 }
 
@@ -101,10 +114,13 @@ async function syncEntraRoles(db, userId, roleClaims, opts = {}) {
       // in another org).
       const mappings = await tx
         .prepare(
-          `SELECT m.organization_id, m.claim_value, m.workspace_id, m.role
+          `SELECT m.organization_id, m.claim_value, m.workspace_id, m.role, m.custom_role_id,
+                  (SELECT COUNT(*) FROM custom_role_permissions p WHERE p.role_id = m.custom_role_id) AS permission_count
            FROM entra_role_mappings m
            LEFT JOIN workspaces w ON w.id = m.workspace_id
-           WHERE m.workspace_id IS NULL OR w.organization_id = m.organization_id`,
+           LEFT JOIN custom_roles cr ON cr.id = m.custom_role_id
+           WHERE (m.workspace_id IS NULL OR w.organization_id = m.organization_id)
+             AND (m.custom_role_id IS NULL OR cr.organization_id = m.organization_id)`,
         )
         .all();
       const target = computeTargetMemberships(roleClaims, mappings);
@@ -115,7 +131,7 @@ async function syncEntraRoles(db, userId, roleClaims, opts = {}) {
         .prepare('SELECT organization_id, role, source FROM organization_members WHERE user_id = ? FOR UPDATE')
         .all(userId);
       const wsRows = await tx
-        .prepare('SELECT workspace_id, role, source FROM workspace_members WHERE user_id = ? FOR UPDATE')
+        .prepare('SELECT workspace_id, role, custom_role_id, source FROM workspace_members WHERE user_id = ? FOR UPDATE')
         .all(userId);
       const wsOrg = new Map();
       if (wsRows.length) {
@@ -149,19 +165,21 @@ async function syncEntraRoles(db, userId, roleClaims, opts = {}) {
 
       const wsHave = new Map(wsRows.map((r) => [r.workspace_id, r]));
       for (const t of target.workspace) {
-        const key = `ws:${t.workspace_id}:${t.role}`;
+        const key = `ws:${t.workspace_id}:${t.custom_role_id ? `custom:${t.custom_role_id}` : t.role}`;
         const row = wsHave.get(t.workspace_id);
         if (!row) {
           await tx
-            .prepare('INSERT INTO workspace_members (workspace_id, user_id, role, source) VALUES (?, ?, ?, ?)')
-            .run(t.workspace_id, userId, t.role, SOURCE_ENTRA);
+            .prepare('INSERT INTO workspace_members (workspace_id, user_id, role, custom_role_id, source) VALUES (?, ?, ?, ?, ?)')
+            .run(t.workspace_id, userId, t.role, t.custom_role_id || null, SOURCE_ENTRA);
+          await clearAdminLostIfAdmin(tx, t.workspace_id, t.role);
           summary.added.push(key);
         } else if (row.source !== SOURCE_ENTRA) {
           summary.skipped_manual.push(key);
-        } else if (row.role !== t.role) {
+        } else if (!sameRole(row, t)) {
           await tx
-            .prepare("UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND user_id = ? AND source = 'entra'")
-            .run(t.role, t.workspace_id, userId);
+            .prepare("UPDATE workspace_members SET role = ?, custom_role_id = ? WHERE workspace_id = ? AND user_id = ? AND source = 'entra'")
+            .run(t.role, t.custom_role_id || null, t.workspace_id, userId);
+          await clearAdminLostIfAdmin(tx, t.workspace_id, t.role);
           summary.updated.push(key);
         }
       }
@@ -186,7 +204,24 @@ async function syncEntraRoles(db, userId, roleClaims, opts = {}) {
         await tx
           .prepare("DELETE FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND source = 'entra'")
           .run(r.workspace_id, userId);
-        summary.removed.push(`ws:${r.workspace_id}:${r.role}`);
+        summary.removed.push(`ws:${r.workspace_id}:${r.custom_role_id ? `custom:${r.custom_role_id}` : r.role}`);
+      }
+      // An Entra change always applies, even to a workspace's last admin (the identity
+      // provider's revocation must win; org owners and admins still administer it). Say so
+      // in the audit row and the log, so someone can appoint a new one.
+      const lostAdmin = wsRows.filter((r) => r.source === SOURCE_ENTRA && r.role === 'workspace_admin'
+        && !target.workspace.some((t) => t.workspace_id === r.workspace_id && t.role === 'workspace_admin'));
+      const withoutAdmin = [];
+      for (const r of lostAdmin) {
+        const left = await tx
+          .prepare("SELECT 1 AS hit FROM workspace_members WHERE workspace_id = ? AND role = 'workspace_admin' LIMIT 1")
+          .get(r.workspace_id);
+        if (!left) withoutAdmin.push(r.workspace_id);
+      }
+      // Ref 7: flag them (workspaces.admin_lost_at) for the org owners' and admins' warning.
+      await markAdminLost(tx, withoutAdmin);
+      if (withoutAdmin.length) {
+        console.warn(`[entra-role-sync] workspace(s) left without a workspace_admin: ${withoutAdmin.join(', ')}`);
       }
       // Only when something changed; skipped_manual rides along but never triggers
       // an entry on its own (it would otherwise repeat at every sign-in).
@@ -194,7 +229,7 @@ async function syncEntraRoles(db, userId, roleClaims, opts = {}) {
       // means no change (auditInTx throws, everything rolls back, and the caller's
       // fail-closed path refuses the sign-in).
       if (summary.added.length || summary.updated.length || summary.removed.length) {
-        await auditInTx(tx, { userId, action: 'entra_role_sync', details: JSON.stringify(summary), ipAddress: opts.ip || null });
+        await auditInTx(tx, { userId, action: 'entra_role_sync', details: JSON.stringify(withoutAdmin.length ? { ...summary, left_without_admin: withoutAdmin } : summary), ipAddress: opts.ip || null });
       }
       return summary;
     })();
@@ -204,7 +239,6 @@ async function syncEntraRoles(db, userId, roleClaims, opts = {}) {
 
 module.exports = {
   MAPPABLE_ROLES,
-  WORKSPACE_ROLE_RANK,
   MAX_CLAIM_VALUES,
   MAX_CLAIM_LENGTH,
   SOURCE_ENTRA,

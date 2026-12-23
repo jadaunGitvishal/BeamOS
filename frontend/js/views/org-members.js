@@ -102,6 +102,7 @@ export async function render(container, orgId) {
   headerActions.style.display = 'flex';
   headerActions.style.gap = '8px';
   headerActions.innerHTML = `
+    ${canScopes ? `<a class="btn btn-secondary" id="orgRolesLink" style="text-decoration:none" href="#/organizations/${encodeURIComponent(orgId)}/roles${orgName ? `?name=${encodeURIComponent(orgName)}` : ''}">${t('roles.manage')}</a>` : ''}
     ${canScopes ? `<button class="btn btn-secondary" id="createOrgWorkspaceBtn">${t('org_workspace.button.create')}</button>` : ''}
     ${canAdmin ? `<button class="btn btn-primary" id="addOrgMemberBtn">${t('org_members.button.add')}</button>` : ''}
   `;

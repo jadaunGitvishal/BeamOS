@@ -15,11 +15,13 @@
 
 import { api } from '../api.js';
 import { t } from '../i18n.js';
+import { roleOptionsHtml } from './role-options.js'; // Ref 7
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // open the modal.
 //   workspace: { id, name } - id used for the API call, name shown in title
+//   opts.roles: from api.getWorkspaceRoles (null = the built-in roles)
 //   opts.onSuccess: (result) => void - fires on 200; result is the server
 //     response body { id, email, role, expires_at }
 //   opts.mapError: (err) => string - translates server error to display text
@@ -45,9 +47,7 @@ export function openInviteMemberModal(workspace, opts = {}) {
         <div class="form-group">
           <label for="inviteRole">${t('members.modal.role_label')}</label>
           <select id="inviteRole" class="input" style="width:100%">
-            <option value="workspace_viewer">${t('members.role.workspace_viewer')}</option>
-            <option value="workspace_editor">${t('members.role.workspace_editor')}</option>
-            <option value="workspace_admin">${t('members.role.workspace_admin')}</option>
+            ${roleOptionsHtml(opts.roles)}
           </select>
         </div>
         <div id="inviteModalError" style="display:none;color:var(--danger);font-size:13px;margin-top:8px"></div>
