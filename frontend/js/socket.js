@@ -8,9 +8,10 @@ let endedCode = null;
 const listeners = new Map();
 
 export function connectSocket() {
-  const token = localStorage.getItem('token');
   dashboardSocket = io('/dashboard', {
-    auth: { token },
+    // Read on every (re)connect, so a reconnect uses the latest token (for example the
+    // replacement issued by a password change), not the one held when the page loaded.
+    auth: (cb) => cb({ token: localStorage.getItem('token') }),
     // Prefer WebSocket; fall back to polling on the same connect attempt.
     // Mirrors the player-side fix in 1aee4f2 - skips the polling->WS upgrade
     // dance that was causing the dashboard socket to flicker on Apply.

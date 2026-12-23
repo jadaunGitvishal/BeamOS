@@ -343,14 +343,16 @@ test('password_changed: self, must_change_password cleared true/false; never the
   assert.equal(r.status, 200, r.text);
   let row = await oneRow(since, 'password_changed');
   assert.equal(row.user_id, u.id);
-  assert.equal(row.details, 'self, must_change_password cleared: true');
+  assert.equal(row.details, 'self, must_change_password cleared: true, other sessions ended');
   const hash = (await app.db.prepare('SELECT password_hash FROM users WHERE id = ?').get(u.id)).password_hash;
   await assertNoSecrets(since, [PW, NEW1, hash]);
 
   since = await maxAuditId(app.db);
-  assert.equal((await call('PUT', '/api/auth/me', u.token, { password: NEW2, current_password: NEW1 })).status, 200);
+  // The change ended the old token; the response carries this session's replacement.
+  assert.ok(r.json.token, 'a replacement token');
+  assert.equal((await call('PUT', '/api/auth/me', r.json.token, { password: NEW2, current_password: NEW1 })).status, 200);
   row = await oneRow(since, 'password_changed');
-  assert.equal(row.details, 'self, must_change_password cleared: false');
+  assert.equal(row.details, 'self, must_change_password cleared: false, other sessions ended');
   await assertNoSecrets(since, [NEW1, NEW2]);
 });
 
@@ -424,7 +426,7 @@ test('password_reset_for_user and delete_user are written before the response (a
   assert.equal(r.status, 200, r.text);
   let row = await oneRow(since, 'password_reset_for_user');
   assert.equal(row.user_id, admin.id);
-  assert.equal(row.details, `target: ${target.email}`);
+  assert.equal(row.details, `target: ${target.email}, sessions ended`);
   await assertNoSecrets(since, [NEWPW]);
 
   since = await maxAuditId(app.db);
