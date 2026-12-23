@@ -3,7 +3,7 @@ import { useApi } from "../hooks/useApi";
 import { useSession } from "../hooks/useSession";
 import { useClock } from "../hooks/useClock";
 import { useToast } from "../hooks/useToast";
-import { apiFetch, UnauthenticatedError } from "../lib/api";
+import { apiFetch, UnauthenticatedError, unauthenticated } from "../lib/api";
 import { n0 } from "../lib/format";
 import {
   CAMPAIGN_STATUS as STATUS,
@@ -36,7 +36,7 @@ async function sendCampaign(method, wsId, campaignId, body) {
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("token")}` },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (resp.status === 401) throw new UnauthenticatedError();
+  if (resp.status === 401) throw await unauthenticated(resp);
   const json = await resp.json().catch(() => ({}));
   if (!resp.ok) throw new Error(json.error || `${method} -> ${resp.status}`);
   return json;

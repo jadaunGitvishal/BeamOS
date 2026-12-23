@@ -51,6 +51,12 @@ const SSO_REQUIRED = {
   code: "SSO_REQUIRED",
   error: "Your organization requires Microsoft sign-in.",
 };
+// Microsoft sign-in for an SSO-only member while it can't be verified (SSO_TENANT_ID
+// unset). Nothing the user can do; their administrator has to.
+const SSO_UNVERIFIED = {
+  code: "SSO_UNVERIFIED",
+  error: "Your organization requires Microsoft sign-in, but this server can't verify Microsoft sign-ins at the moment. Contact your administrator.",
+};
 // Ref 7: Entra app roles -> org/workspace roles, synced at verified Microsoft
 // sign-in. Called through the module object (not destructured).
 const entraRoleSync = require("../lib/entra-role-sync");
@@ -301,7 +307,7 @@ router.post("/register", asyncHandler(async (req, res) => {
       "SELECT id, email, name, role, auth_provider, avatar_url, plan_id, stripe_customer_id, stripe_subscription_id, subscription_status, subscription_ends FROM users WHERE id = ?",
     )
     .get(created.user.id);
-  const token = generateToken(user, workspaceId);
+  const token = generateToken(user, workspaceId, { authMethod: "password" });
 
   res.status(201).json({ token, user, current_workspace_id: workspaceId });
 
@@ -362,7 +368,7 @@ async function issueSession(req, res, user, extra = {}) {
     allowCreate: config.autoCreateOrgOnSignup,
     ip: getClientIp(req),
   });
-  const token = generateToken(user, workspaceId);
+  const token = generateToken(user, workspaceId, { authMethod: "password" }); // with or without TOTP
   // #100: callers pass a SELECT * row. Strip password_hash AND the TOTP internals
   // (the encrypted secret + the replay counter) so no secret/internal rides in the
   // response body - "secrets never in responses", same as the API token work.
@@ -727,7 +733,7 @@ router.post("/google", async (req, res) => {
       allowCreate: config.autoCreateOrgOnSignup,
       ip: getClientIp(req),
     });
-    const token = generateToken(user, workspaceId);
+    const token = generateToken(user, workspaceId, { authMethod: "google" });
     const { password_hash, ...safeUser } = user;
     res.json({ token, user: safeUser, current_workspace_id: workspaceId });
 
@@ -846,6 +852,14 @@ router.post("/microsoft", async (req, res) => {
       logFailedLogin(user.email, getClientIp(req), "Account deactivated");
       return res.status(403).json({ error: ACCOUNT_DEACTIVATED_MESSAGE });
     }
+    // An SSO-only organization accepts only Microsoft sign-ins verified against
+    // SSO_TENANT_ID. Without it this sign-in is unverified: refuse it here - no
+    // session, no account link - rather than issue a session the session rule would
+    // refuse on its first request.
+    if (!tenantRestricted && user && await isSsoOnlyUser(db, user)) {
+      await logFailedLogin(user.email, getClientIp(req), "SSO required, Microsoft sign-in unverified");
+      return res.status(403).json(SSO_UNVERIFIED);
+    }
 
     if (!user) {
       if (!await canRegister()) {
@@ -943,8 +957,12 @@ router.post("/microsoft", async (req, res) => {
       allowCreate: config.autoCreateOrgOnSignup,
       ip: getClientIp(req),
     });
+    // A verified sign-in is "microsoft"; without SSO_TENANT_ID it is
+    // "microsoft_unverified", which an SSO-only organization doesn't accept
+    // (lib/session-policy.js). SSO_SESSION_HOURS gives a verified session its fixed end.
     const token = generateToken(user, workspaceId, {
-      ssoUntil: tenantRestricted && config.ssoSessionHours
+      authMethod: tenantRestricted ? "microsoft" : "microsoft_unverified",
+      exp: tenantRestricted && config.ssoSessionHours
         ? Math.floor(Date.now() / 1000) + Math.round(config.ssoSessionHours * 3600)
         : null,
     });
@@ -1097,6 +1115,22 @@ router.get("/me", requireAuth, resolveTenancy, asyncHandler(async (req, res) => 
         .get(req.organizationId)
     : null;
 
+  // SSO-only organizations whose members can't sign in because the server can't verify
+  // Microsoft sign-ins (SSO_TENANT_ID unset): told to platform admins (every such
+  // organization) and to that organization's owners and admins.
+  const ssoUnverifiedOrgs = config.ssoTenantId
+    ? []
+    : isPlatformAdmin
+      ? await db.prepare("SELECT id, name FROM organizations WHERE sso_only = 1 ORDER BY name").all()
+      : await db
+          .prepare(
+            `SELECT o.id, o.name FROM organizations o
+             JOIN organization_members om ON om.organization_id = o.id
+             WHERE o.sso_only = 1 AND om.user_id = ? AND om.role IN ('org_owner', 'org_admin')
+             ORDER BY o.name`,
+          )
+          .all(req.user.id);
+
   res.json({
     ...req.user,
     hide_billing: config.hideBilling, // #116: client hides the Subscription nav + guards #/billing
@@ -1116,6 +1150,7 @@ router.get("/me", requireAuth, resolveTenancy, asyncHandler(async (req, res) => 
     is_platform_admin: req.isPlatformAdmin,
     acting_as: req.actingAs,
     accessible_workspaces: accessible,
+    sso_unverified_organizations: ssoUnverifiedOrgs,
   });
 }));
 
@@ -1142,7 +1177,13 @@ router.post("/switch-workspace", requireAuth, asyncHandler(async (req, res) => {
   if (!canAct)
     return res.status(403).json({ error: "Access denied to that workspace" });
 
-  const token = generateToken(req.user, ws.id, { ssoUntil: req.ssoUntil });
+  // Same session: same sign-in method, same id, same fixed end. Switching never
+  // extends a session; a token from before these claims keeps its own exp.
+  const token = generateToken(req.user, ws.id, {
+    authMethod: req.authMethod,
+    sid: req.sessionId,
+    exp: req.sessionExp,
+  });
   res.json({ token, current_workspace_id: ws.id });
 }));
 

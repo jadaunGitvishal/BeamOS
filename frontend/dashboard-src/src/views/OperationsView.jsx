@@ -3,7 +3,7 @@ import { useApi } from "../hooks/useApi";
 import { useSession } from "../hooks/useSession";
 import { useClock } from "../hooks/useClock";
 import { useToast } from "../hooks/useToast";
-import { apiFetch, UnauthenticatedError } from "../lib/api";
+import { apiFetch, UnauthenticatedError, unauthenticated } from "../lib/api";
 import { n0, formatDuration } from "../lib/format";
 import {
   PRIORITY_COLOR,
@@ -45,7 +45,7 @@ async function patchTicket(wsId, ticketId, body) {
       body: JSON.stringify(body),
     },
   );
-  if (resp.status === 401) throw new UnauthenticatedError();
+  if (resp.status === 401) throw await unauthenticated(resp);
   const json = await resp.json().catch(() => ({}));
   if (!resp.ok) throw new Error(json.error || `PATCH -> ${resp.status}`);
   return json;

@@ -1,4 +1,9 @@
+import { api, signOut } from './api.js';
+
 let dashboardSocket = null;
+// Set when the server ends this session (session:ended), so the disconnect that
+// follows signs out with the server's reason.
+let endedReason = null;
 const listeners = new Map();
 
 export function connectSocket() {
@@ -19,12 +24,27 @@ export function connectSocket() {
 
   dashboardSocket.on('connect_error', (err) => {
     console.error('Dashboard socket connect error:', err.message);
+    // The organization requires Microsoft sign-in for this session (lib/session-policy.js).
+    // The HTTP 401 says why; this covers a socket that reconnects first.
+    if (err.message === 'SSO_REQUIRED') signOut(endedReason);
+  });
+
+  // The server closes the socket when this session may no longer be used (for example
+  // the organization turned SSO-only on).
+  dashboardSocket.on('session:ended', (data) => {
+    endedReason = (data && data.error) || null;
   });
 
   dashboardSocket.on('disconnect', (reason) => {
     console.log('Dashboard disconnected:', reason);
     updateConnectionStatus(false);
     emit('disconnected');
+    // Closed by the server: if it said why, sign out with that; otherwise ask the server
+    // (a refused session gets 401, and the API client signs out with its reason).
+    if (reason === 'io server disconnect') {
+      if (endedReason) signOut(endedReason);
+      else api.getMe().catch(() => {});
+    }
   });
 
   // Device status updates

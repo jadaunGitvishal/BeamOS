@@ -19,6 +19,11 @@ db.exec(`
     role TEXT NOT NULL DEFAULT 'user', plan_id TEXT DEFAULT 'free', email_alerts INTEGER DEFAULT 1,
     must_change_password INTEGER NOT NULL DEFAULT 0, deactivated_at INTEGER
   );
+  -- What requireAuth's session rule reads (lib/session-policy.js -> lib/sso-policy.js).
+  CREATE TABLE organizations (id TEXT PRIMARY KEY, sso_only INTEGER NOT NULL DEFAULT 0);
+  CREATE TABLE organization_members (organization_id TEXT, user_id TEXT, role TEXT);
+  CREATE TABLE workspaces (id TEXT PRIMARY KEY, organization_id TEXT);
+  CREATE TABLE workspace_members (workspace_id TEXT, user_id TEXT, role TEXT);
 `);
 const dbModulePath = require.resolve('../db/database');
 require.cache[dbModulePath] = { id: dbModulePath, filename: dbModulePath, loaded: true, exports: { db } };

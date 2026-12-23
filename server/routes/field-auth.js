@@ -43,6 +43,7 @@ const router = express.Router();
 const config = require('../config');
 const { db } = require('../db/database');
 const { generateToken, ACCOUNT_DEACTIVATED_MESSAGE } = require('../middleware/auth');
+const { technicianOnlyRefusal: sharedTechnicianOnlyRefusal } = require('../lib/field-technician');
 const { asyncHandler } = require('../lib/async-handler');
 // Single source of truth for phone canonicalization — the SAME function the
 // phone-write path (routes/auth.js PUT /me) uses before storing, so a number
@@ -74,25 +75,8 @@ async function findUserByPhone(phone) {
     .get(phone);
 }
 
-// Returns null when the user may sign in with the field OTP, else a short reason
-// for the audit log (never shown to the caller). Technician-only means: plain
-// 'user' platform role, >= 1 org membership, ALL of them field_technician, no
-// workspace membership at all, and no TOTP (the same users.totp_enabled flag
-// /api/auth/login gates on).
-async function technicianOnlyRefusal(user) {
-  if (user.role !== 'user') return 'platform role';
-  const orgRoles = await db
-    .prepare('SELECT role FROM organization_members WHERE user_id = ?')
-    .all(user.id);
-  if (!orgRoles.some((r) => r.role === 'field_technician')) return 'not a field technician';
-  if (orgRoles.some((r) => r.role !== 'field_technician')) return 'has another org role';
-  const ws = await db
-    .prepare('SELECT 1 AS hit FROM workspace_members WHERE user_id = ? LIMIT 1')
-    .get(user.id);
-  if (ws) return 'has a workspace membership';
-  if (user.totp_enabled) return 'TOTP enabled';
-  return null;
-}
+// Technician-only check: lib/field-technician.js (shared with the session policy).
+const technicianOnlyRefusal = (user) => sharedTechnicianOnlyRefusal(db, user);
 
 // The single refusal used for unknown phone, wrong code and ineligible account,
 // so the caller cannot tell them apart. Records the MASKED phone ('***' + last 3
@@ -155,7 +139,7 @@ router.post('/verify-otp', asyncHandler(async (req, res) => {
   // Reuse the existing session mechanism. A technician-only user has no
   // workspace_members row, so current_workspace_id is null; the field-visit
   // routes (URL-param scoped, no resolveTenancy) work regardless.
-  const token = generateToken(user, null);
+  const token = generateToken(user, null, { authMethod: 'field_otp' });
 
   try {
     await db

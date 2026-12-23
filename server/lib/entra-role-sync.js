@@ -125,6 +125,20 @@ async function syncEntraRoles(db, userId, roleClaims, opts = {}) {
         .all();
       const target = computeTargetMemberships(roleClaims, mappings);
 
+      // Workspaces where this user is an Entra-managed workspace_admin: the sync may take
+      // that admin away. Lock those workspace rows FIRST (in id order), so two sign-ins
+      // that remove the same workspace's last two admins run one after the other and the
+      // second sees the first's removal - otherwise each still sees the other admin and
+      // neither flags the workspace (admin_lost_at below).
+      const adminWs = (await tx
+        .prepare("SELECT workspace_id FROM workspace_members WHERE user_id = ? AND source = 'entra' AND role = 'workspace_admin' ORDER BY workspace_id")
+        .all(userId)).map((r) => r.workspace_id);
+      if (adminWs.length) {
+        await tx
+          .prepare(`SELECT id FROM workspaces WHERE id IN (${adminWs.map(() => '?').join(',')}) ORDER BY id FOR UPDATE`)
+          .all(...adminWs);
+      }
+
       // Lock this user's membership rows (and, via the user_id index, the gaps
       // where new ones would go) so two concurrent sign-ins serialize.
       const orgRows = await tx
@@ -213,8 +227,10 @@ async function syncEntraRoles(db, userId, roleClaims, opts = {}) {
         && !target.workspace.some((t) => t.workspace_id === r.workspace_id && t.role === 'workspace_admin'));
       const withoutAdmin = [];
       for (const r of lostAdmin) {
+        // A locking read: it sees what other transactions committed while this one
+        // waited for the workspace lock, which this transaction's snapshot would not.
         const left = await tx
-          .prepare("SELECT 1 AS hit FROM workspace_members WHERE workspace_id = ? AND role = 'workspace_admin' LIMIT 1")
+          .prepare("SELECT 1 AS hit FROM workspace_members WHERE workspace_id = ? AND role = 'workspace_admin' LIMIT 1 FOR UPDATE")
           .get(r.workspace_id);
         if (!left) withoutAdmin.push(r.workspace_id);
       }

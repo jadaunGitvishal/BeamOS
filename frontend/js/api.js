@@ -5,17 +5,28 @@ function getAuthHeaders() {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+// Signs out and returns to the sign-in page. `message` (optional) is shown there, e.g.
+// why the session ended (views/login.js reads it from sessionStorage).
+export function signOut(message = null) {
+  localStorage.removeItem('token');
+  localStorage.removeItem('user');
+  // With a time: the sign-in page may render more than once (the hash change, then the
+  // reload), so it shows the reason for a minute instead of removing it on first read.
+  if (message) sessionStorage.setItem('signout_reason', JSON.stringify({ message, at: Date.now() }));
+  window.location.hash = '#/login';
+  window.location.reload();
+}
+
 async function request(url, options = {}) {
   const res = await fetch(API_BASE + url, {
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders(), ...options.headers },
     ...options,
   });
   if (res.status === 401) {
-    // Token expired or invalid - redirect to login
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
-    window.location.hash = '#/login';
-    window.location.reload();
+    // Token expired or invalid - redirect to login. SSO_REQUIRED: the organization now
+    // requires Microsoft sign-in for this session; say so on the sign-in page.
+    const body = await res.json().catch(() => ({}));
+    signOut(body.code === 'SSO_REQUIRED' ? body.error : null);
     throw new Error('Session expired');
   }
   if (!res.ok) {

@@ -239,6 +239,20 @@ function setupHandlers(config, isSetup) {
     msBtn.focus();
   };
 
+  // The previous session was ended by the server because the organization requires
+  // Microsoft sign-in (js/api.js signOut, stored as { message, at }). Shown for a minute
+  // after sign-out: this page can render more than once on the way here.
+  try {
+    const stored = JSON.parse(sessionStorage.getItem("signout_reason") || "null");
+    if (stored && stored.message && Date.now() - stored.at < 60000) {
+      showAuthError({ code: "SSO_REQUIRED", error: stored.message });
+    } else if (stored) {
+      sessionStorage.removeItem("signout_reason");
+    }
+  } catch {
+    sessionStorage.removeItem("signout_reason");
+  }
+
   // Support token login
   document
     .getElementById("supportLoginBtn")

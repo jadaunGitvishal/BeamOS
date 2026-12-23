@@ -22,24 +22,30 @@ export function getAuthHeaders() {
 // tag can't carry the Authorization header, and unlike /api/devices/:id/screenshot
 // the field-visit photo route has no ?token= fallback — so pull the bytes with a
 // normal authed fetch and hand back a blob: URL. Caller must revokeObjectURL it.
+// A 401: clears the stored session and returns the error to throw. When the session
+// was refused because the organization requires Microsoft sign-in (SSO_REQUIRED), the
+// server's message is kept for the sign-in page (frontend/js/views/login.js).
+export async function unauthenticated(resp) {
+  const body = await resp.json().catch(() => ({}));
+  localStorage.removeItem("token");
+  localStorage.removeItem("user");
+  if (body && body.code === "SSO_REQUIRED" && body.error) {
+    // Same format as frontend/js/api.js signOut: { message, at }.
+    sessionStorage.setItem("signout_reason", JSON.stringify({ message: body.error, at: Date.now() }));
+  }
+  return new UnauthenticatedError();
+}
+
 export async function apiObjectUrl(path, { signal } = {}) {
   const resp = await fetch(path, { headers: getAuthHeaders(), signal });
-  if (resp.status === 401) {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
-    throw new UnauthenticatedError();
-  }
+  if (resp.status === 401) throw await unauthenticated(resp);
   if (!resp.ok) throw new Error(`${path} -> ${resp.status}`);
   return URL.createObjectURL(await resp.blob());
 }
 
 export async function apiFetch(path, { signal } = {}) {
   const resp = await fetch(path, { headers: getAuthHeaders(), signal });
-  if (resp.status === 401) {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
-    throw new UnauthenticatedError();
-  }
+  if (resp.status === 401) throw await unauthenticated(resp);
   if (!resp.ok) throw new Error(`${path} -> ${resp.status}`);
   return resp.json();
 }

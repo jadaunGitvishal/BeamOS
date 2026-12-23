@@ -3,7 +3,7 @@ import { useApi } from "../hooks/useApi";
 import { useSession } from "../hooks/useSession";
 import { useClock } from "../hooks/useClock";
 import { useToast } from "../hooks/useToast";
-import { apiFetch, UnauthenticatedError } from "../lib/api";
+import { apiFetch, UnauthenticatedError, unauthenticated } from "../lib/api";
 import { SIM_STATUSES, SIM_STATUS } from "../lib/sim-inventory";
 import CategoryBarChart from "../components/CategoryBarChart";
 import { can } from "../lib/permissions";
@@ -29,7 +29,7 @@ async function sendSim(method, id, body) {
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("token")}` },
     body: JSON.stringify(body),
   });
-  if (resp.status === 401) throw new UnauthenticatedError();
+  if (resp.status === 401) throw await unauthenticated(resp);
   const json = await resp.json().catch(() => ({}));
   if (!resp.ok) throw new Error(json.error || `${method} -> ${resp.status}`);
   return json;

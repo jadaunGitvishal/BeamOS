@@ -16,6 +16,7 @@ const express = require('express');
 const router = express.Router();
 const { sessionUser, isPlatformRole } = require('../middleware/auth');
 const { accessContext } = require('../lib/tenancy');
+const { getClientIp } = require('../services/activity');
 const path = require('path');
 const config = require('../config');
 const { asyncHandler } = require('../lib/async-handler');
@@ -31,7 +32,7 @@ async function requesterCanAccessContent(req, content) {
     const m = (req.headers.authorization || '').match(/^Bearer (.+)$/);
     if (!m) return false;
     // Ref 7: current role and access from the DB, never the token's own role claim.
-    const { user } = await sessionUser(m[1]);
+    const { user } = await sessionUser(m[1], { ip: getClientIp(req) });
     if (!user) return false;
     if (isPlatformRole(user.role)) return true;
     if (!content.workspace_id) return false;

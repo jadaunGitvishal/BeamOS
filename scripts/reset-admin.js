@@ -20,6 +20,7 @@ const token = jwt.sign(
     email: "admin@localhost",
     role: "admin",
     recovery: true,
+    auth_method: "recovery",
   },
   config.jwtSecret,
   { expiresIn: "1h" },

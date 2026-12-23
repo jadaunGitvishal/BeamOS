@@ -14,6 +14,7 @@ const { toCsvRow } = require("../lib/csv");
 const { renderXlsx, renderPdf } = require("../lib/report-export");
 const { parseLifetimeDays } = require("../lib/token-lifetime"); // Ref 34
 const config = require("../config"); // Ref 5: ssoTenantId gates SSO-only mode
+const { closeRefusedSockets } = require("../lib/session-policy");
 const { MAPPABLE_ROLES, MAX_CLAIM_LENGTH } = require("../lib/entra-role-sync"); // Ref 7
 const { parseRole, resolveRow, PREFIX } = require("../lib/custom-roles"); // Ref 7: custom roles
 const { REGION_LEVELS, MAX_REGION_DEPTH, REGIONAL_VIEWER, levelRank } = require("../lib/region-scope"); // Refs 49/67
@@ -1042,17 +1043,19 @@ router.patch(
 // Same gate as token-policy (loadOrgForRegions). Enforcement lives in
 // routes/auth.js via lib/sso-policy.js. Enabling needs SSO_TENANT_ID (otherwise
 // there is no verified Microsoft login to require), and - so an admin can't lock
-// themselves out - a caller whose own account already signs in with Microsoft.
-// Platform admins are exempt from that check (they are exempt from enforcement
-// too). Disabling is always allowed. The tenant id itself is never returned.
-function authPolicyView(org, user) {
+// themselves out - a caller whose current session is a verified Microsoft sign-in
+// (the only kind an SSO-only organization keeps: lib/session-policy.js). Platform
+// admins are exempt from that check (they are exempt from enforcement too).
+// Disabling is always allowed, from any session the policy still accepts. The
+// tenant id itself is never returned.
+function authPolicyView(org, req) {
   const ssoTenantConfigured = !!config.ssoTenantId;
   return {
     organization_id: org.id,
     sso_only: !!org.sso_only,
     sso_tenant_configured: ssoTenantConfigured,
     caller_can_enable:
-      ssoTenantConfigured && (isPlatformRole(user.role) || user.auth_provider === "microsoft"),
+      ssoTenantConfigured && (isPlatformRole(req.user.role) || req.authMethod === "microsoft"),
   };
 }
 
@@ -1062,7 +1065,7 @@ router.get(
   asyncHandler(async (req, res) => {
     const org = await loadOrgForRegions(req, res);
     if (!org) return;
-    res.json(authPolicyView(org, req.user));
+    res.json(authPolicyView(org, req));
   }),
 );
 
@@ -1082,7 +1085,7 @@ router.patch(
           error: "SSO-only mode needs Microsoft sign-in restricted to your tenant. Ask the server administrator to set SSO_TENANT_ID first.",
         });
       }
-      if (!isPlatformRole(req.user.role) && req.user.auth_provider !== "microsoft") {
+      if (!isPlatformRole(req.user.role) && req.authMethod !== "microsoft") {
         return res.status(403).json({
           error: "Sign in with Microsoft before enabling SSO-only, so you don't lock yourself out.",
         });
@@ -1111,8 +1114,11 @@ router.patch(
     })());
     if (!before && next) {
       await auditOrWarn({ ...audit(before), target: org.id });
+      // HTTP requests meet the session rule on their next call; an open dashboard socket
+      // was authenticated once, at connect, so the ones it now refuses are closed here.
+      await closeRefusedSockets(req.app.get("io"), db);
     }
-    res.json(authPolicyView({ ...org, sso_only: next ? 1 : 0 }, req.user));
+    res.json(authPolicyView({ ...org, sso_only: next ? 1 : 0 }, req));
   }),
 );
 
