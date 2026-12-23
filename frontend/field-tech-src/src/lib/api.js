@@ -86,10 +86,11 @@ export class NetworkError extends Error {
 // Thrown for a non-2xx response. `.message` is a human string (the server's
 // { error } when present), never a raw JSON blob.
 export class ApiError extends Error {
-  constructor(message, status) {
+  constructor(message, status, code = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code; // the server's machine-readable code, e.g. "SSO_REQUIRED"
   }
 }
 
@@ -114,7 +115,7 @@ export async function postJson(path, body) {
   }
   const data = await readBody(resp);
   if (!resp.ok) {
-    throw new ApiError(data?.error || `Request failed (${resp.status})`, resp.status);
+    throw new ApiError(data?.error || `Request failed (${resp.status})`, resp.status, data?.code || null);
   }
   return data;
 }

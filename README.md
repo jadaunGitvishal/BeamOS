@@ -277,6 +277,11 @@ To create the very first platform_admin account directly (bypassing the public r
 node scripts/create-platform-admin.js <email> <name> <password> <mobile>
 
 
+Someone lost their authenticator app and recovery codes, and no platform admin can sign in to reset it from the Users page? Turn off two-factor for that account (it also ends the account's sessions; see [docs/sign-in.md](docs/sign-in.md)):
+
+node scripts/reset-two-factor.js <email>
+
+
 ### Building the Android APK
 
 cd android

@@ -97,3 +97,20 @@ test('verify lockout: repeated bad codes -> 429 (per-user, atop the route rate-l
   }
   assert.equal(last.status, 429, 'locked out after repeated bad codes');
 });
+
+test('disable and regenerate have their own per-address request limit (10 a minute)', async () => {
+  // Unauthenticated requests: the limit sits in front of the route, so it counts them
+  // too (the first 10 get the route's 401). Own forwarded address per route, so no
+  // other test's requests count.
+  for (const [p, ip] of [['/api/auth/totp/disable', '198.51.100.201'], ['/api/auth/totp/recovery-codes/regenerate', '198.51.100.202']]) {
+    const seen = [];
+    for (let i = 0; i < 11; i++) {
+      const r = await jfetch(p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip }, body: JSON.stringify({ code: '000000' }) });
+      seen.push(r.status);
+    }
+    assert.deepEqual(seen, [...Array(10).fill(401), 429], p);
+    // Another address is not affected.
+    const other = await jfetch(p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.203' }, body: '{}' });
+    assert.equal(other.status, 401, p);
+  }
+});

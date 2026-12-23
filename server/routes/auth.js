@@ -433,7 +433,7 @@ router.post("/login", asyncHandler(async (req, res) => {
   if (user.totp_enabled) {
     return res.json({
       mfa_required: true,
-      mfa_token: generateMfaPendingToken(user),
+      mfa_token: generateMfaPendingToken(user, { viaMobile: identifier.kind === "phone" }),
     });
   }
   await issueSession(req, res, user, {}, { viaMobile: identifier.kind === "phone" });
@@ -492,19 +492,32 @@ async function resetRecoveryCodes(userId) {
 }
 
 // Consume one single-use recovery code (mark used). True if a fresh code matched.
+// One conditional UPDATE, no read first: of two requests with the same code at the
+// same time, only the one whose UPDATE changes the row wins (used_at IS NULL is
+// re-checked under the row lock), so a code is never accepted twice.
 async function consumeRecoveryCode(userId, input) {
   if (!input) return false;
-  const row = await db
-    .prepare(
-      "SELECT id FROM totp_recovery_codes WHERE user_id = ? AND code_hash = ? AND used_at IS NULL",
-    )
-    .get(userId, totp.hashRecoveryCode(input));
-  if (!row) return false;
-  await db.prepare(
-    "UPDATE totp_recovery_codes SET used_at = UNIX_TIMESTAMP() WHERE id = ?",
-  ).run(row.id);
-  return true;
+  const r = await db.prepare(
+    "UPDATE totp_recovery_codes SET used_at = UNIX_TIMESTAMP() WHERE user_id = ? AND code_hash = ? AND used_at IS NULL LIMIT 1",
+  ).run(userId, totp.hashRecoveryCode(input));
+  return Number(r && r.changes) === 1;
 }
+
+// Record a valid authenticator code's time step as used. True only for the request
+// whose conditional UPDATE moved totp_last_step forward: a second request with the
+// same code (same step), even at the same moment, finds totp_last_step already at
+// that step and changes nothing. extraWhere narrows it further (e.g. "totp_enabled = 1").
+async function claimTotpStep(userId, step, extraWhere = "") {
+  const r = await db.prepare(
+    `UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_last_step < ?${extraWhere ? ` AND ${extraWhere}` : ""}`,
+  ).run(step, userId, step);
+  return Number(r && r.changes) === 1;
+}
+
+// The wrong-code lockout (lib/totp-lockout), keyed by user id and shared by
+// /totp/verify, /totp/disable and /totp/recovery-codes/regenerate: 5 wrong codes on
+// any of them lock all three for 15 minutes.
+const TOTP_LOCKED = { error: "Too many invalid codes. Try again later." };
 
 router.get("/totp/status", requireAuth, asyncHandler(async (req, res) => {
   const u = await db
@@ -565,9 +578,17 @@ router.post("/totp/enable", requireAuth, asyncHandler(async (req, res) => {
     u.totp_last_step,
   );
   if (!step) return res.status(400).json({ error: "Invalid code" });
-  await db.prepare(
-    "UPDATE users SET totp_enabled = 1, totp_last_step = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?",
-  ).run(step, req.user.id);
+  // Conditional: still off, still the secret that was checked, and the step not used.
+  // Of two requests at once, one turns it on and gets the recovery codes; the other
+  // changes nothing.
+  const on = await db.prepare(
+    "UPDATE users SET totp_enabled = 1, totp_last_step = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ? AND totp_enabled = 0 AND totp_secret_enc = ? AND totp_last_step < ?",
+  ).run(step, req.user.id, u.totp_secret_enc, step);
+  if (Number(on && on.changes) !== 1) {
+    const now = await db.prepare("SELECT totp_enabled FROM users WHERE id = ?").get(req.user.id);
+    if (now && now.totp_enabled) return res.status(409).json({ error: "TOTP already enabled." });
+    return res.status(400).json({ error: "Invalid code" });
+  }
   const recoveryCodes = await resetRecoveryCodes(req.user.id);
   // Audit (awaited): the count only - never the codes or the secret.
   await auditOrWarn({
@@ -590,13 +611,20 @@ router.post("/totp/disable", requireAuth, asyncHandler(async (req, res) => {
     .get(req.user.id);
   if (!u.totp_enabled)
     return res.status(400).json({ error: "TOTP is not enabled." });
-  const viaTotpCode = !!totp.verifyCode(
+  if (totpLockout.isLocked(req.user.id)) return res.status(429).json(TOTP_LOCKED);
+  // Each code once: the step is claimed (conditional UPDATE), or the recovery code used.
+  const step = totp.verifyCode(
     req.body.code,
     totp.decryptSecret(u.totp_secret_enc),
     u.totp_last_step,
   );
+  const viaTotpCode = !!step && await claimTotpStep(req.user.id, step, "totp_enabled = 1");
   const ok = viaTotpCode || await consumeRecoveryCode(req.user.id, req.body.code);
-  if (!ok) return res.status(400).json({ error: "Invalid code" });
+  if (!ok) {
+    totpLockout.recordFailure(req.user.id);
+    return res.status(400).json({ error: "Invalid code" });
+  }
+  totpLockout.reset(req.user.id);
   // db.transaction()'s callback gets a transaction-scoped handle (tx) - statements
   // must be prepared from it, not the outer db, to actually participate in the transaction.
   await db.transaction(async (tx) => {
@@ -628,16 +656,19 @@ router.post("/totp/recovery-codes/regenerate", requireAuth, asyncHandler(async (
     .get(req.user.id);
   if (!u.totp_enabled)
     return res.status(400).json({ error: "TOTP is not enabled." });
+  if (totpLockout.isLocked(req.user.id)) return res.status(429).json(TOTP_LOCKED);
   const step = totp.verifyCode(
     req.body.code,
     totp.decryptSecret(u.totp_secret_enc),
     u.totp_last_step,
   );
-  if (!step) return res.status(400).json({ error: "Invalid code" });
-  await db.prepare("UPDATE users SET totp_last_step = ? WHERE id = ?").run(
-    step,
-    req.user.id,
-  );
+  // The step is claimed with a conditional UPDATE: the same code twice, even at once,
+  // creates one new set of recovery codes.
+  if (!step || !(await claimTotpStep(req.user.id, step, "totp_enabled = 1"))) {
+    totpLockout.recordFailure(req.user.id);
+    return res.status(400).json({ error: "Invalid code" });
+  }
+  totpLockout.reset(req.user.id);
   const recoveryCodes = await resetRecoveryCodes(req.user.id);
   // Audit (awaited): the count only - never the codes.
   await auditOrWarn({
@@ -664,10 +695,7 @@ router.post("/totp/verify", asyncHandler(async (req, res) => {
   }
   if (!decoded.mfa_pending || !decoded.id)
     return res.status(401).json({ error: "invalid mfa token" });
-  if (totpLockout.isLocked(decoded.id))
-    return res
-      .status(429)
-      .json({ error: "Too many invalid codes. Try again later." });
+  if (totpLockout.isLocked(decoded.id)) return res.status(429).json(TOTP_LOCKED);
 
   const user = await db.prepare("SELECT * FROM users WHERE id = ?").get(decoded.id);
   if (!user || !user.totp_enabled)
@@ -682,18 +710,17 @@ router.post("/totp/verify", asyncHandler(async (req, res) => {
     return res.status(403).json(SSO_REQUIRED);
   }
 
-  // TOTP first (with intra-window replay block via totp_last_step), then a recovery code.
+  // TOTP first, then a recovery code. Each is accepted once: the step is claimed with
+  // a conditional UPDATE on totp_last_step (replay, including two requests at the same
+  // moment with the same code), the recovery code with a conditional UPDATE on used_at.
   const step = totp.verifyCode(
     code,
     totp.decryptSecret(user.totp_secret_enc),
     user.totp_last_step,
   );
   let viaRecovery = false;
-  if (step) {
-    await db.prepare("UPDATE users SET totp_last_step = ? WHERE id = ?").run(
-      step,
-      user.id,
-    );
+  if (step && await claimTotpStep(user.id, step, "totp_enabled = 1")) {
+    // accepted
   } else if (await consumeRecoveryCode(user.id, code)) {
     viaRecovery = true;
   } else {
@@ -705,7 +732,7 @@ router.post("/totp/verify", asyncHandler(async (req, res) => {
   await issueSession(req, res, user, {
     via_recovery: viaRecovery,
     recovery_codes_remaining: await recoveryCodesRemaining(user.id),
-  });
+  }, { viaMobile: decoded.via_mobile === true });
 }));
 
 // ==================== Google OAuth ====================
@@ -1262,12 +1289,15 @@ router.post("/switch-workspace", requireAuth, asyncHandler(async (req, res) => {
   if (!canAct)
     return res.status(403).json({ error: "Access denied to that workspace" });
 
-  // Same session: same sign-in method, same id, same fixed end. Switching never
-  // extends a session; a token from before these claims keeps its own exp.
+  // Same session: same sign-in method, same id, same fixed end, same start. Switching
+  // never extends a session; a token from before these claims keeps its own exp. The
+  // start (iat_ms) is carried over, so a switched token is still ended by a two-factor
+  // reset that ends the session it came from.
   const token = generateToken(req.user, ws.id, {
     authMethod: req.authMethod,
     sid: req.sessionId,
     exp: req.sessionExp,
+    issuedAtMs: req.sessionIssuedAt,
   });
   res.json({ token, current_workspace_id: ws.id });
 }));
@@ -1365,7 +1395,9 @@ router.put("/me", requireAuth, asyncHandler(async (req, res) => {
         !current_password ||
         !bcrypt.compareSync(current_password, row.password_hash)
       ) {
-        return res.status(401).json({ error: "Current password is incorrect" });
+        // 403, not 401: the signed-in session is still valid, and the web app signs
+        // out on any 401. The user stays signed in and sees this message.
+        return res.status(403).json({ error: "Current password is incorrect", code: "CURRENT_PASSWORD_INCORRECT" });
       }
     }
     const hash = bcrypt.hashSync(password, 10);
@@ -1403,7 +1435,7 @@ router.get("/users", requireAuth, requireAdmin, auditRead, asyncHandler(async (r
       .prepare(
         `
       SELECT u.id, u.email, u.name, u.role, u.auth_provider, u.avatar_url, u.plan_id, u.created_at, u.last_login,
-             u.phone,
+             u.phone, u.totp_enabled,
              COUNT(wm.workspace_id) AS workspace_count,
              CASE WHEN COUNT(wm.workspace_id) = 1 THEN MAX(w.id)   END AS workspace_id,
              CASE WHEN COUNT(wm.workspace_id) = 1 THEN MAX(w.name) END AS workspace_name,
@@ -1419,7 +1451,8 @@ router.get("/users", requireAuth, requireAdmin, auditRead, asyncHandler(async (r
       .all();
     // Mobile numbers only for platform admins (who can manage every member);
     // PLATFORM_ROLES has no platform_operator, but keep the rule explicit here.
-    if (!isPlatformRole(req.user.role)) for (const u of users) delete u.phone;
+    // Same for whether two-factor is on: it drives the platform admin's reset button.
+    if (!isPlatformRole(req.user.role)) for (const u of users) { delete u.phone; delete u.totp_enabled; }
     res.json(users);
   } else {
     // Admin sees themselves + users in their teams

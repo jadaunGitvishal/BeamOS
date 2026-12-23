@@ -7,12 +7,12 @@ function getAuthHeaders() {
 
 // Signs out and returns to the sign-in page. `message` (optional) is shown there, e.g.
 // why the session ended (views/login.js reads it from sessionStorage).
-export function signOut(message = null) {
+export function signOut(message = null, code = null) {
   localStorage.removeItem('token');
   localStorage.removeItem('user');
   // With a time: the sign-in page may render more than once (the hash change, then the
   // reload), so it shows the reason for a minute instead of removing it on first read.
-  if (message) sessionStorage.setItem('signout_reason', JSON.stringify({ message, at: Date.now() }));
+  if (message) sessionStorage.setItem('signout_reason', JSON.stringify({ message, code, at: Date.now() }));
   window.location.hash = '#/login';
   window.location.reload();
 }
@@ -24,9 +24,11 @@ async function request(url, options = {}) {
   });
   if (res.status === 401) {
     // Token expired or invalid - redirect to login. SSO_REQUIRED: the organization now
-    // requires Microsoft sign-in for this session; say so on the sign-in page.
+    // requires Microsoft sign-in for this session; SESSION_ENDED: an admin reset this
+    // account's two-factor authentication. Either way, say so on the sign-in page.
     const body = await res.json().catch(() => ({}));
-    signOut(body.code === 'SSO_REQUIRED' ? body.error : null);
+    const explained = body.code === 'SSO_REQUIRED' || body.code === 'SESSION_ENDED';
+    signOut(explained ? body.error : null, explained ? body.code : null);
     throw new Error('Session expired');
   }
   if (!res.ok) {
@@ -264,6 +266,12 @@ export const api = {
   // Current user
   getMe: () => request('/auth/me'),
   updateMe: (data) => request('/auth/me', { method: 'PUT', body: JSON.stringify(data) }),
+  // Two-factor authentication (components/two-factor-settings.js)
+  totpStatus: () => request('/auth/totp/status'),
+  totpSetup: () => request('/auth/totp/setup', { method: 'POST', body: '{}' }),
+  totpEnable: (code) => request('/auth/totp/enable', { method: 'POST', body: JSON.stringify({ code }) }),
+  totpDisable: (code) => request('/auth/totp/disable', { method: 'POST', body: JSON.stringify({ code }) }),
+  totpRegenerateRecoveryCodes: (code) => request('/auth/totp/recovery-codes/regenerate', { method: 'POST', body: JSON.stringify({ code }) }),
   switchWorkspace: (workspaceId) => request('/auth/switch-workspace', { method: 'POST', body: JSON.stringify({ workspace_id: workspaceId }) }),
   renameWorkspace: (id, data) => request(`/workspaces/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
 
@@ -329,6 +337,8 @@ export const api = {
   // Admin - Users
   getUsers: () => request('/auth/users'),
   deleteUser: (id) => request(`/auth/users/${id}`, { method: 'DELETE' }),
+  // Platform admin: turn off another user's two-factor authentication (and end their sessions).
+  resetUserTwoFactor: (id) => request(`/admin/users/${encodeURIComponent(id)}/two-factor`, { method: 'DELETE' }),
   resetUserPassword: (id, password) => request(`/auth/users/${id}/password`, {
     method: 'PUT',
     body: JSON.stringify({ password }),

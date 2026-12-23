@@ -16,6 +16,10 @@ import { normalizePhone } from "../lib/phone.js";
 //
 // When the code sign-in is unavailable (GET /api/auth/config field_otp_enabled is
 // false: FIELD_OTP_ENABLED off, or production), the password form is shown directly.
+//
+// Accounts with two-factor authentication: after the password, the server returns
+// { mfa_required, mfa_token } and this screen asks for the authenticator code (or a
+// recovery code), sent to POST /api/auth/totp/verify - the same step as the web app.
 
 const PHONE_UNAVAILABLE = "Sign-in with a code is currently unavailable. Please use your password.";
 
@@ -29,8 +33,13 @@ async function loadAuthConfig() {
 }
 
 export default function LoginScreen({ onAuthed }) {
-  // "loading" | "phone" | "otp" | "password". "phone" and "otp" are the code flow.
+  // "loading" | "phone" | "otp" | "password" | "mfa" | "recovery".
+  // "phone" and "otp" are the phone code flow; "mfa" is the two-factor code after the
+  // password; "recovery" says a recovery code was used and how many are left.
   const [step, setStep] = useState("loading");
+  const [mfaToken, setMfaToken] = useState("");
+  const [mfaCode, setMfaCode] = useState("");
+  const [recoverySession, setRecoverySession] = useState(null);
   const [otpAvailable, setOtpAvailable] = useState(false);
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
@@ -134,8 +143,7 @@ export default function LoginScreen({ onAuthed }) {
 
   // Email or mobile number + password: the same POST /api/auth/login as the web app.
   // The server tells email and mobile apart ("@" = email) and applies the same checks
-  // to both. TOTP-enabled accounts get a clear message rather than a half-built MFA
-  // flow here.
+  // to both. A two-factor account continues to the code step.
   async function submitPassword(e) {
     e.preventDefault();
     if (busy) return;
@@ -147,13 +155,68 @@ export default function LoginScreen({ onAuthed }) {
     setBusy(true);
     try {
       const res = await postJson("/api/auth/login", { identifier: identifier.trim(), password });
-      if (res.mfa_required) {
-        setError("Two-factor accounts aren't supported here yet — sign in on the desktop dashboard instead.");
+      if (res.mfa_required && res.mfa_token) {
+        setMfaToken(res.mfa_token);
+        setMfaCode("");
+        setStep("mfa");
         return;
       }
       await finish(res);
     } catch (err) {
       setError(messageFor(err, "Could not sign in. Check your details and password."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Back to the password form (the 5-minute code step ran out, or the account can no
+  // longer sign in with a password). The password is cleared; the identifier is kept.
+  function backToPassword(message) {
+    setMfaToken("");
+    setMfaCode("");
+    setPassword("");
+    setStep("password");
+    setError(message || "");
+  }
+
+  // The two-factor code: an authenticator code or a recovery code. POST
+  // /api/auth/totp/verify re-checks deactivation and SSO-only, then the code.
+  async function submitMfa(e) {
+    e.preventDefault();
+    if (busy) return;
+    const trimmed = mfaCode.replace(/\s+/g, "");
+    if (!trimmed) {
+      setError("Enter the code from your authenticator app or a recovery code.");
+      return;
+    }
+    setError("");
+    setBusy(true);
+    try {
+      const res = await postJson("/api/auth/totp/verify", { mfa_token: mfaToken, code: trimmed });
+      if (res.via_recovery) {
+        setRecoverySession(res);
+        setStep("recovery");
+        return;
+      }
+      await finish(res);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401 && err.message === "Invalid code") {
+        setMfaCode("");
+        setError("That code didn’t work. Check it and try again. Each code works only once.");
+      } else if (err instanceof ApiError && err.status === 401) {
+        backToPassword("Your sign-in timed out. Enter your password again.");
+      } else if (err instanceof ApiError && err.status === 429) {
+        setError(
+          err.message === "Too many requests, try again later"
+            ? "Too many attempts. Wait a minute and try again."
+            : "Too many wrong codes. Wait 15 minutes, then sign in again.",
+        );
+      } else if (err instanceof ApiError && err.status === 403) {
+        // Deactivated, or the organization now requires Microsoft sign-in.
+        backToPassword(err.message);
+      } else {
+        setError(messageFor(err, "Could not check the code. Try again."));
+      }
     } finally {
       setBusy(false);
     }
@@ -252,6 +315,60 @@ export default function LoginScreen({ onAuthed }) {
               </button>
             )}
           </form>
+        )}
+
+        {step === "mfa" && (
+          <form onSubmit={submitMfa} noValidate>
+            <p className="muted">
+              Two-factor authentication: enter the 6-digit code from your authenticator
+              app. If you can’t use the app, enter one of your recovery codes instead.
+            </p>
+            <label className="field-label" htmlFor="mfa-code">
+              Authentication or recovery code
+            </label>
+            <input
+              id="mfa-code"
+              className="input input--code"
+              type="text"
+              autoComplete="one-time-code"
+              autoCapitalize="off"
+              spellCheck={false}
+              autoFocus
+              maxLength={32}
+              placeholder="6-digit code"
+              value={mfaCode}
+              onChange={(e) => setMfaCode(e.target.value)}
+            />
+            {error && <p className="error" role="alert">{error}</p>}
+            <button className="button" type="submit" disabled={busy}>
+              {busy ? "Verifying…" : "Verify"}
+            </button>
+            <button
+              className="button button--link"
+              type="button"
+              disabled={busy}
+              onClick={() => backToPassword("")}
+            >
+              Back to sign in
+            </button>
+          </form>
+        )}
+
+        {step === "recovery" && recoverySession && (
+          <div>
+            <p>
+              <strong>You signed in with a recovery code.</strong> It can’t be used again.
+              You have {Number(recoverySession.recovery_codes_remaining) || 0} left.
+            </p>
+            {Number(recoverySession.recovery_codes_remaining) <= 3 && (
+              <p className="error" role="alert">
+                Create new recovery codes in Settings in the BeamOS web app before you run out.
+              </p>
+            )}
+            <button className="button" type="button" disabled={busy} onClick={() => finish(recoverySession)}>
+              Continue
+            </button>
+          </div>
         )}
 
         {step === "otp" && (

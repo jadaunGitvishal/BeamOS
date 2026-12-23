@@ -12,6 +12,7 @@ import { resetBranding } from "../branding.js";
 import { canInWorkspace } from "../permissions.js"; // Ref 7
 import { roleOptionsHtml } from "../components/role-options.js";
 import { phoneFieldHtml, readPhone, validPhone, defaultCountryCode } from "../components/phone-input.js";
+import { renderTwoFactorSection } from "../components/two-factor-settings.js";
 
 // Ref 30: blob URLs for the Device Provisioning QR images, revoked on view exit.
 let provObjectUrls = [];
@@ -129,9 +130,11 @@ export async function render(container) {
         </div>
         <button class="btn btn-primary btn-sm" id="changePwBtn">${t("settings.change_password")}</button>
       </div>
+      <div style="border-top:1px solid var(--border);margin-top:20px;padding-top:16px" id="twofaSection"></div>
       `
           : `
       <p style="color:var(--text-muted);font-size:12px;margin-top:16px">${t("settings.sso_note", { provider: esc(user.auth_provider || "SSO") })}</p>
+      <p style="color:var(--text-muted);font-size:12px;margin-top:6px" id="twofaSsoNote">${t("twofa.sso_note", { provider: esc(user.auth_provider || "SSO") })}</p>
       `
       }
     </div>
@@ -1530,6 +1533,9 @@ export async function render(container) {
   document.getElementById("removePhoneBtn")?.addEventListener("click", () =>
     savePhone({ phone: "" }, t("phone.toast_removed")),
   );
+
+  // Two-factor authentication: password accounts only (the section exists only for them).
+  renderTwoFactorSection(document.getElementById("twofaSection"));
 
   document
     .getElementById("changePwBtn")

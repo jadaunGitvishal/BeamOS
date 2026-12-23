@@ -23,6 +23,8 @@ const { asyncHandler } = require("../lib/async-handler");
 const { parsePhone, parseRequiredPhone, duplicateUserError, PHONE_IN_USE, EMAIL_IN_USE } = require("../lib/user-phone");
 const { maskPhone } = require("../lib/mask");
 const { isDuplicateKeyError } = require("../lib/outage-format");
+const { resetTwoFactor } = require("../lib/two-factor-reset");
+const { closeRefusedSockets } = require("../lib/session-policy");
 
 // Admin-provisioned user creation (#10). Operates on a target workspace
 // specified in the body, NOT the caller's active workspace - so this router is
@@ -204,6 +206,35 @@ router.put("/users/:id/phone", requirePlatformAdmin, asyncHandler(async (req, re
   }
   if (!outcome) return res.status(404).json({ error: "User not found" });
   res.json({ id: outcome.cur.id, phone: next, changed: outcome.changed });
+}));
+
+// DELETE /api/admin/users/:id/two-factor - turn off another user's two-factor
+// authentication (lost phone and recovery codes). platform_admin only: not
+// platform_operator, not org or workspace admins, and not for their own account (they
+// turn it off in Settings with a code). Removes the secret and the recovery codes and
+// ends the user's sessions, with the audit row, in one transaction
+// (lib/two-factor-reset.js). The user can then sign in with the password alone and
+// turn two-factor on again. 200 { id, changed }; changed=false when it was already off.
+router.delete("/users/:id/two-factor", requirePlatformAdmin, asyncHandler(async (req, res) => {
+  if (req.params.id === req.user.id) {
+    return res.status(400).json({ error: "Use Settings to turn off your own two-factor authentication" });
+  }
+  const outcome = await resetTwoFactor(db, { id: req.params.id }, {
+    userId: req.user.id,
+    via: "admin",
+    ip: getClientIp(req),
+  });
+  if (!outcome) return res.status(404).json({ error: "User not found" });
+  // Open dashboard sockets of that user are closed now; HTTP requests are refused
+  // from their next request on (requireAuth).
+  if (outcome.changed) {
+    try {
+      await closeRefusedSockets(req.app.get("io"), db, [outcome.user.id]);
+    } catch (err) {
+      console.warn(`[admin] two-factor reset: socket close failed: ${err.message}`);
+    }
+  }
+  res.json({ id: outcome.user.id, changed: outcome.changed });
 }));
 
 // POST /api/admin/orgs - create a new organization + its first ("Default")

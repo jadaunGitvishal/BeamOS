@@ -16,3 +16,14 @@ build step.
   # drop the trailing sourcemap comment (the .map is intentionally not vendored)
   sed -i '/sourceMappingURL=redoc.standalone.js.map/d' frontend/vendor/redoc.standalone.js
   ```
+
+## qrcode.js
+- **Library:** node-qrcode (core encoder + SVG renderer only) — draws the QR code on the
+  two-factor setup screen in Settings, in the browser, so the secret is never sent to
+  another service.
+- **Version:** 1.5.4 (MIT), the same `qrcode` package the server already depends on.
+- **Exports:** `toSvg(text, options)` → an `<svg>` string.
+- **Regenerate / update** (after bumping `qrcode` in `server/package.json`):
+  ```sh
+  cd server && node scripts/build-vendor-qrcode.mjs
+  ```

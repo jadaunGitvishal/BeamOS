@@ -23,7 +23,7 @@ const config = require('../config');
 const { db } = require('../db/database');
 const jwt = require('jsonwebtoken');
 const { generateToken } = require('../middleware/auth');
-const { sessionIdOf } = require('../lib/session-policy');
+const { sessionIdOf, issuedAtMs } = require('../lib/session-policy');
 const { startServer } = require('./helpers/spawn-server');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
 const shot = require('../lib/screenshot-url');
@@ -48,7 +48,7 @@ async function mkUser(key) {
 // The session a user's token stands for, as GET /api/devices passes it to the signer.
 function sessionOf(u) {
   const c = jwt.decode(u.token);
-  return { userId: c.id, sessionId: sessionIdOf(c), authMethod: c.auth_method || null, sessionExp: c.exp };
+  return { userId: c.id, sessionId: sessionIdOf(c), authMethod: c.auth_method || null, sessionExp: c.exp, sessionIssuedAt: issuedAtMs(c) };
 }
 const sign = (dev, u, opts) => shot.signScreenshotUrl(dev, sessionOf(u), opts);
 
@@ -143,7 +143,7 @@ test('device list and detail carry a signed screenshot_url that loads without a 
   const list = await (await get('/api/devices', { authorization: `Bearer ${token}` })).json();
   const row = list.find((d) => d.id === D.shot);
   assert.ok(row && typeof row.screenshot_url === 'string', 'list row has screenshot_url');
-  assert.match(row.screenshot_url, /^\/api\/devices\/[^?]+\/screenshot\?uid=.+&sid=.+&am=password&sx=\d+&exp=\d+&sig=/);
+  assert.match(row.screenshot_url, /^\/api\/devices\/[^?]+\/screenshot\?uid=.+&sid=.+&am=password&sx=\d+&iat=\d{13}&exp=\d+&sig=/);
   // The link carries no session token, and the session's sid only.
   assert.ok(!row.screenshot_url.includes(token.split('.')[1]), 'no session token in the URL');
   assert.ok(!/[?&]token=/.test(row.screenshot_url));
@@ -220,8 +220,120 @@ test('signed URL stops working once the session is refused under SSO-only, and w
   assert.equal((await get(url)).status, 200);
 });
 
+// ------------------------------------------------------------------ two-factor reset
+// A reset (lib/two-factor-reset.js) sets users.sessions_valid_after: sessions issued at
+// or before it end, links included; sessions issued after it, and their links, work.
+
+const { resetTwoFactor } = require('../lib/two-factor-reset');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// A session token for u, issued now (a sign-in), in workspace ws.
+const freshToken = (u, ws = W.a) => generateToken({ id: u.id, email: u.email, role: 'user' }, ws, { authMethod: 'password' });
+// The signed link GET /api/devices mints for that session (server side).
+async function listedLink(token) {
+  const r = await get('/api/devices', { authorization: `Bearer ${token}` });
+  assert.equal(r.status, 200, `device list: ${r.status}`);
+  const row = (await r.json()).find((d) => d.id === D.shot);
+  assert.ok(row && row.screenshot_url, 'a signed link');
+  return row.screenshot_url;
+}
+async function detailLink(token) {
+  const r = await get(`/api/devices/${D.shot}`, { authorization: `Bearer ${token}` });
+  assert.equal(r.status, 200);
+  return (await r.json()).screenshot_url;
+}
+async function resetUser(u) {
+  await db.prepare("UPDATE users SET totp_enabled = 1, totp_secret_enc = 'x' WHERE id = ?").run(u.id);
+  const out = await resetTwoFactor(db, { id: u.id }, { via: 'admin' });
+  assert.equal(out.changed, true);
+}
+async function resetMember(key) {
+  const u = await mkUser(key);
+  await db.prepare("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_editor')").run(W.a, u.id);
+  return u;
+}
+
+test('after a two-factor reset, an old link is refused; after signing in again, a new link loads', async () => {
+  const u = await resetMember('reset1');
+  const before = freshToken(u);
+  const oldList = await listedLink(before);
+  const oldDetail = await detailLink(before);
+  assert.equal((await get(oldList)).status, 200, 'loads before the reset');
+
+  await resetUser(u);
+  for (const link of [oldList, oldDetail]) {
+    const r = await get(link);
+    assert.equal(r.status, 401, 'old link refused');
+    assert.equal((await r.json()).code, 'SESSION_ENDED');
+  }
+  assert.equal((await get(shotPath(D.shot), { authorization: `Bearer ${before}` })).status, 401, 'old session refused');
+
+  await sleep(5);
+  const after = freshToken(u); // signing in again
+  const newList = await listedLink(after);
+  const newDetail = await detailLink(after);
+  assert.equal((await get(newList)).status, 200, 'new link from the device list loads');
+  assert.equal((await get(newDetail)).status, 200, 'new link from the device page loads');
+  assert.equal((await get(shotPath(D.shot), { authorization: `Bearer ${after}` })).status, 200);
+});
+
+test('a link whose issue time was changed is refused', async () => {
+  const u = await resetMember('reset2');
+  const link = await listedLink(freshToken(u));
+  assert.equal((await get(link)).status, 200);
+  const url = new URL(link, 'http://x');
+  const iat = url.searchParams.get('iat');
+  assert.match(iat, /^\d{13}$/, 'the link carries the session issue time (ms)');
+  // Later (as if issued after a reset) or earlier: either way the signature fails.
+  for (const v of [String(Number(iat) + 60000), String(Number(iat) - 1), '']) {
+    const t = new URL(link, 'http://x');
+    t.searchParams.set('iat', v);
+    assert.equal((await get(`${t.pathname}${t.search}`)).status, 401, `iat=${v}`);
+  }
+  const gone = new URL(link, 'http://x');
+  gone.searchParams.delete('iat');
+  assert.equal((await get(`${gone.pathname}${gone.search}`)).status, 401, 'iat removed');
+});
+
+test('a session that switched workspace before the reset is still ended by it (and keeps its issue time)', async () => {
+  const u = await resetMember('reset3');
+  await db.prepare("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_viewer')").run(W.b, u.id);
+  const first = freshToken(u, W.b);
+  await sleep(5);
+  const sw = await fetch(`${srv.base}/api/auth/switch-workspace`, {
+    method: 'POST', headers: { authorization: `Bearer ${first}`, 'content-type': 'application/json' }, body: JSON.stringify({ workspace_id: W.a }),
+  });
+  assert.equal(sw.status, 200);
+  const switched = (await sw.json()).token;
+  assert.equal(jwt.decode(switched).iat_ms, jwt.decode(first).iat_ms, 'switching carries the issue time over');
+  assert.equal(jwt.decode(switched).sid, jwt.decode(first).sid);
+  const link = await listedLink(switched);
+  assert.equal(new URL(link, 'http://x').searchParams.get('iat'), String(jwt.decode(first).iat_ms));
+  assert.equal((await get(link)).status, 200);
+
+  await resetUser(u);
+  assert.equal((await get('/api/auth/me', { authorization: `Bearer ${switched}` })).status, 401);
+  assert.equal((await get(link)).status, 401);
+  // And it can't switch its way out after the reset.
+  const again = await fetch(`${srv.base}/api/auth/switch-workspace`, {
+    method: 'POST', headers: { authorization: `Bearer ${switched}`, 'content-type': 'application/json' }, body: JSON.stringify({ workspace_id: W.b }),
+  });
+  assert.equal(again.status, 401);
+});
+
+test('a token from before iat_ms: its link carries iat (seconds) in ms and works; a user never reset is unaffected', async () => {
+  const u = await resetMember('reset4');
+  const legacy = jwt.sign({ id: u.id, email: u.email, role: 'user', current_workspace_id: W.a, auth_method: 'password' }, config.jwtSecret, { algorithm: 'HS256', expiresIn: '1h' });
+  const link = await listedLink(legacy);
+  assert.equal(new URL(link, 'http://x').searchParams.get('iat'), String(jwt.decode(legacy).iat * 1000));
+  assert.equal((await get(link)).status, 200);
+  assert.equal((await db.prepare('SELECT sessions_valid_after FROM users WHERE id = ?').get(u.id)).sessions_valid_after, null);
+  // The long-standing member's links keep working too.
+  assert.equal((await get(await listedLink(freshToken(U.member)))).status, 200);
+  assert.equal((await get(await detailLink(freshToken(U.member)))).status, 200);
+});
+
 test('lib: signing is refused for an empty, unset or placeholder secret', () => {
-  const session = { userId: 'u1', sessionId: 's1', authMethod: 'password', sessionExp: Math.floor(Date.now() / 1000) + 3600 };
+  const session = { userId: 'u1', sessionId: 's1', authMethod: 'password', sessionExp: Math.floor(Date.now() / 1000) + 3600, sessionIssuedAt: 1798000000123 };
   for (const secret of ['', '   ', undefined, null, PLACEHOLDER]) {
     assert.equal(shot.secretUsable(secret), false, String(secret));
     assert.equal(shot.signScreenshotUrl('d1', session, { secret }), null, String(secret));
@@ -230,7 +342,8 @@ test('lib: signing is refused for an empty, unset or placeholder secret', () => 
   // A URL signed with the placeholder is not accepted under the placeholder either.
   const good = shot.signScreenshotUrl('d1', session, { secret: 'a-real-secret' });
   const q = Object.fromEntries(new URL(good, 'http://x').searchParams);
-  assert.deepEqual(shot.verifyScreenshotSignature('d1', q, { secret: 'a-real-secret' }), { id: 'u1', sid: 's1', exp: session.sessionExp, auth_method: 'password' });
+  assert.deepEqual(shot.verifyScreenshotSignature('d1', q, { secret: 'a-real-secret' }), { id: 'u1', sid: 's1', exp: session.sessionExp, iat_ms: 1798000000123, auth_method: 'password' });
+  assert.equal(shot.signScreenshotUrl('d1', { ...session, sessionIssuedAt: undefined }, { secret: 'a-real-secret' }), null, 'no issue time, no link');
   assert.equal(shot.verifyScreenshotSignature('d1', q, { secret: PLACEHOLDER }), null);
   assert.equal(shot.verifyScreenshotSignature('d1', q, { secret: '' }), null);
 });
