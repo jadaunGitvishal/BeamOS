@@ -3,7 +3,7 @@ import { showToast } from '../components/toast.js';
 import { esc } from '../utils.js';
 import { t } from '../i18n.js';
 import { can } from '../permissions.js'; // Ref 7
-import { hydrateAuthImages } from '../components/auth-image.js';
+import { hydrateAuthImages, forgetContentImages } from '../components/auth-image.js';
 
 function formatFileSize(bytes) {
   if (!bytes) return '--';
@@ -547,6 +547,7 @@ async function loadContent() {
           btn.disabled = true;
           btn.textContent = t('content.btn_deleting');
           await api.deleteContent(id);
+          forgetContentImages(id);
           showToast(t('content.toast.deleted'), 'success');
           loadContent();
         } catch (err) {
@@ -676,6 +677,7 @@ function showEditModal(contentItem, onSave) {
           const err = await res.json().catch(() => ({ error: res.statusText }));
           throw new Error(err.error || 'Request failed');
         }
+        forgetContentImages(contentItem.id); // the old thumbnail is cached for the page
       }
 
       overlay.remove();

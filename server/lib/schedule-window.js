@@ -34,4 +34,26 @@ function scheduleWindowError({ start_time, end_time, recurrence }) {
   return null;
 }
 
-module.exports = { scheduleWindowError };
+// Playlist item time blocks (lib/schedule-eval.js): the window is [start, end), with
+// "24:00" as the end of the day, and start > end means it runs past midnight (an
+// overnight block, which is fine). Two shapes are accepted by format but never play:
+//   - start equal to end: an empty window;
+//   - an end date before the start date (both inclusive).
+// Call after the format checks. Returns null or { error, code } for a 400.
+function itemBlockWindowError({ start, end, start_date, end_date }) {
+  if (start === end) {
+    return {
+      code: 'ITEM_BLOCK_START_EQUALS_END',
+      error: 'start and end are the same time, so the block would never play. For the whole day use start 00:00 and end 24:00.',
+    };
+  }
+  if (start_date && end_date && end_date < start_date) {
+    return {
+      code: 'ITEM_BLOCK_END_DATE_BEFORE_START',
+      error: 'end_date is before start_date, so the block would never play.',
+    };
+  }
+  return null;
+}
+
+module.exports = { scheduleWindowError, itemBlockWindowError };

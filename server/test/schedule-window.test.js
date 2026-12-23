@@ -13,8 +13,9 @@ const { db } = require('../db/database');
 const { generateToken } = require('../middleware/auth');
 const { startInProcessApp } = require('./helpers/inprocess-app');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
-const { scheduleWindowError } = require('../lib/schedule-window');
+const { scheduleWindowError, itemBlockWindowError } = require('../lib/schedule-window');
 const { _isScheduleActiveNow } = require('../services/scheduler');
+const { isItemActiveNow } = require('../lib/schedule-eval');
 
 // ---- the rule ----------------------------------------------------------------
 
@@ -67,16 +68,55 @@ test('rule agrees with the scheduler, minute by minute', () => {
   }
 });
 
+// ---- playlist item time blocks (lib/schedule-eval.js) ----------------------------
+
+test('item block rule: start equal to end, and an end date before the start date', () => {
+  const ok = (b) => assert.equal(itemBlockWindowError({ start_date: null, end_date: null, ...b }), null, JSON.stringify(b));
+  ok({ start: '09:00', end: '17:00' });
+  ok({ start: '22:00', end: '06:00' }); // overnight
+  ok({ start: '00:00', end: '24:00' }); // the whole day
+  ok({ start: '09:00', end: '17:00', start_date: '2026-07-01', end_date: '2026-07-01' }); // one day
+  ok({ start: '09:00', end: '17:00', start_date: '2026-07-01' });
+  for (const t of ['00:00', '09:00', '23:59']) {
+    const e = itemBlockWindowError({ start: t, end: t });
+    assert.equal(e.code, 'ITEM_BLOCK_START_EQUALS_END');
+    assert.match(e.error, /00:00 and end 24:00/);
+  }
+  assert.equal(itemBlockWindowError({ start: '09:00', end: '17:00', start_date: '2026-07-31', end_date: '2026-07-01' }).code, 'ITEM_BLOCK_END_DATE_BEFORE_START');
+});
+
+// Refused blocks never play; accepted ones do. Checked against the evaluator the
+// players use, minute by minute over a week that covers the dates.
+test('item block rule agrees with the player evaluator, minute by minute', () => {
+  const all = [0, 1, 2, 3, 4, 5, 6];
+  const cases = [
+    { start: '09:00', end: '17:00' }, { start: '22:00', end: '06:00' }, { start: '00:00', end: '24:00' },
+    { start: '09:00', end: '09:00' }, { start: '00:00', end: '00:00' }, { start: '23:59', end: '23:59' },
+    { start: '09:00', end: '17:00', start_date: '2026-03-03', end_date: '2026-03-03' },
+    { start: '22:00', end: '06:00', start_date: '2026-03-04', end_date: '2026-03-03' },
+    { start: '09:00', end: '17:00', start_date: '2026-03-05', end_date: '2026-03-02' },
+  ];
+  for (const c of cases) {
+    const block = { days: all, start_date: null, end_date: null, ...c };
+    let minutes = 0;
+    for (let m = 0; m < 7 * 24 * 60; m++) {
+      if (isItemActiveNow([block], new Date(Date.UTC(2026, 2, 1, 0, m)), 'UTC')) minutes++;
+    }
+    const refused = itemBlockWindowError(block) !== null;
+    assert.equal(refused, minutes === 0, `${JSON.stringify(c)}: refused=${refused}, plays ${minutes} minutes`);
+  }
+});
+
 // ---- the routes ---------------------------------------------------------------
 
 const P = `sw-${randTag()}`;
-const ID = { user: `${P}-user`, org: `${P}-org`, ws: `${P}-ws`, device: `${P}-device`, legacy: `${P}-legacy` };
+const ID = { user: `${P}-user`, org: `${P}-org`, ws: `${P}-ws`, device: `${P}-device`, legacy: `${P}-legacy`, content: `${P}-content` };
 let app;
 let base;
 let tok;
 
 test.before(async () => {
-  app = await startInProcessApp({ only: ['/api/schedules'] });
+  app = await startInProcessApp({ only: ['/api/schedules', '/api/playlists'] });
   base = app.base;
   const run = (sql, ...p) => db.prepare(sql).run(...p);
   await run("INSERT INTO users (id, email, role, password_hash, auth_provider) VALUES (?, ?, 'user', NULL, 'local')", ID.user, `${P}@example.test`);
@@ -87,6 +127,7 @@ test.before(async () => {
   // A row saved before this rule existed: ends before it starts.
   await run("INSERT INTO schedules (id, user_id, workspace_id, device_id, title, start_time, end_time) VALUES (?, ?, ?, ?, 'legacy', '2026-03-02T09:30:00', '2026-03-02T05:45:00')",
     ID.legacy, ID.user, ID.ws, ID.device);
+  await run("INSERT INTO content (id, user_id, workspace_id, filename, filepath, mime_type, file_size) VALUES (?, ?, ?, 'sw.png', 'sw.png', 'image/png', 1)", ID.content, ID.user, ID.ws);
   tok = generateToken({ id: ID.user, email: `${P}@example.test`, role: 'user' }, ID.ws);
 });
 
@@ -99,7 +140,7 @@ test.after(async () => {
 });
 
 async function call(method, path, body) {
-  const res = await fetch(`${base}/api/schedules${path}`, {
+  const res = await fetch(path.startsWith('/api/') ? base + path : `${base}/api/schedules${path}`, {
     method,
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
     body: body ? JSON.stringify(body) : undefined,
@@ -165,4 +206,31 @@ test('PUT on an existing bad row: other fields still save, the times must be fix
   assert.equal(r.status, 400);
   r = await call('PUT', `/${ID.legacy}`, { end_time: '2026-03-02T17:45:00' });
   assert.equal(r.status, 200);
+});
+
+test('PUT item blocks: refuses start = end and reversed dates with a clear message; overnight and 00:00-24:00 save', async () => {
+  const pl = await call('POST', '/api/playlists', { name: 'sw playlist' });
+  assert.equal(pl.status, 201);
+  const item = await call('POST', `/api/playlists/${pl.body.id}/items`, { content_id: ID.content });
+  assert.equal(item.status, 201);
+  const path = `/api/playlists/${pl.body.id}/items/${item.body.id}/schedules`;
+  const stored = async () => (await db.prepare('SELECT COUNT(*) AS n FROM playlist_item_schedules WHERE playlist_item_id = ?').get(item.body.id)).n;
+  const all = [0, 1, 2, 3, 4, 5, 6];
+
+  let r = await call('PUT', path, { blocks: [{ days: all, start: '22:00', end: '06:00' }, { days: [1], start: '00:00', end: '24:00' }] });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(await stored(), 2);
+
+  r = await call('PUT', path, { blocks: [{ days: all, start: '09:00', end: '17:00' }, { days: all, start: '09:00', end: '09:00' }] });
+  assert.equal(r.status, 400);
+  assert.equal(r.body.code, 'ITEM_BLOCK_START_EQUALS_END');
+  assert.equal(r.body.block, 1);
+  assert.match(r.body.error, /^Block 2: .*00:00 and end 24:00/);
+
+  r = await call('PUT', path, { blocks: [{ days: all, start: '09:00', end: '17:00', start_date: '2026-07-31', end_date: '2026-07-01' }] });
+  assert.equal(r.status, 400);
+  assert.equal(r.body.code, 'ITEM_BLOCK_END_DATE_BEFORE_START');
+  assert.match(r.body.error, /^Block 1: /);
+
+  assert.equal(await stored(), 2, 'refused saves leave the stored blocks as they were');
 });

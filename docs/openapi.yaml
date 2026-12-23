@@ -698,7 +698,7 @@ paths:
     put:
       tags: [playlists]
       summary: Replace a playlist item's schedule blocks
-      description: 'Requires scope: write.'
+      description: 'Requires scope: write. A block plays from start up to end; end 24:00 is the end of the day and an end before the start runs past midnight. start equal to end, or an end_date before start_date, is refused because the block would never play; for the whole day use 00:00 to 24:00.'
       x-required-scope: write
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -725,6 +725,7 @@ paths:
                       end_date: { type: [string, "null"] }
       responses:
         '200': { description: Stored schedule blocks. }
+        '400': { description: 'Invalid blocks. code ITEM_BLOCK_START_EQUALS_END or ITEM_BLOCK_END_DATE_BEFORE_START (with block, the 0-based index) when a block would never play; other format errors carry only error.' }
   /playlists/{id}/assign:
     post:
       tags: [playlists]

@@ -776,6 +776,8 @@ export default {
   'itemsched.err.end': 'Endzeit muss HH:MM sein (oder Tagesende)',
   'itemsched.err.start_date': 'Startdatum muss JJJJ-MM-TT sein',
   'itemsched.err.end_date': 'Enddatum muss JJJJ-MM-TT sein',
+  'itemsched.err.same_time': 'Block {n}: Beginn und Ende sind gleich, daher würde er nie abgespielt. Für den ganzen Tag „Von“ auf 00:00 setzen und „Tagesende“ ankreuzen (00:00 bis 24:00).',
+  'itemsched.err.dates_reversed': 'Block {n}: Das Enddatum liegt vor dem Startdatum, daher würde er nie abgespielt.',
   'device.clock.label': 'Geräteuhr',
   'device.clock.reported': '{time} gemeldet',
   'device.clock.skew': '⚠ Uhr weicht um {amount} ab — Zeitpläne können zur falschen lokalen Zeit auslösen',

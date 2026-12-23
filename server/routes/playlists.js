@@ -12,6 +12,7 @@ const { can } = require('../lib/workspace-permissions'); // Ref 7: granular perm
 const { requirePermission } = require('../lib/permissions');
 const { toCsvRow } = require('../lib/csv');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
+const { itemBlockWindowError } = require('../lib/schedule-window');
 
 function formatTimestamp(epochSeconds) {
   if (epochSeconds === null || epochSeconds === undefined) return '';
@@ -438,14 +439,17 @@ router.get('/:id/items', requirePlaylistRead, asyncHandler(async (req, res) => {
 // evaluator: { days:[0-6], start:"HH:MM", end:"HH:MM"|"24:00", start_date, end_date }.
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+// Returns null, an error string, or { error, code, block } (block = 0-based index).
 function validateBlocks(blocks) {
   if (!Array.isArray(blocks)) return 'blocks must be an array';
-  for (const b of blocks) {
+  for (const [i, b] of blocks.entries()) {
     if (!b || typeof b !== 'object') return 'each block must be an object';
     if (!Array.isArray(b.days) || b.days.length === 0 || !b.days.every(d => Number.isInteger(d) && d >= 0 && d <= 6)) return 'days must be a non-empty array of integers 0-6';
     if (!TIME_RE.test(b.start)) return 'start must be HH:MM (00:00-23:59)';
     if (!(TIME_RE.test(b.end) || b.end === '24:00')) return 'end must be HH:MM or 24:00';
     for (const k of ['start_date', 'end_date']) if (b[k] != null && !DATE_RE.test(b[k])) return `${k} must be YYYY-MM-DD or null`;
+    const w = itemBlockWindowError(b);
+    if (w) return { ...w, error: `Block ${i + 1}: ${w.error}`, block: i };
   }
   return null;
 }
@@ -465,7 +469,7 @@ router.put('/:id/items/:itemId/schedules', requirePlaylistWrite('playlists.edit'
   if (!item) return res.status(404).json({ error: 'Item not found' });
   const blocks = req.body.blocks;
   const err = validateBlocks(blocks);
-  if (err) return res.status(400).json({ error: err });
+  if (err) return res.status(400).json(typeof err === 'string' ? { error: err } : err);
   const transaction = db.transaction(async (tx) => {
     await tx.prepare('DELETE FROM playlist_item_schedules WHERE playlist_item_id = ?').run(item.id);
     const ins = tx.prepare('INSERT INTO playlist_item_schedules (id, playlist_item_id, active_days, start_time, end_time, start_date, end_date, sort_order) VALUES (?,?,?,?,?,?,?,?)');

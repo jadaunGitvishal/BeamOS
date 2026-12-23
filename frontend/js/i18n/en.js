@@ -1186,6 +1186,8 @@ export default {
   "itemsched.err.end": "End time must be HH:MM (or end of day)",
   "itemsched.err.start_date": "Start date must be YYYY-MM-DD",
   "itemsched.err.end_date": "End date must be YYYY-MM-DD",
+  "itemsched.err.same_time": "Block {n}: start and end are the same time, so it would never play. For the whole day, set From to 00:00 and tick \"end of day\" (00:00 to 24:00).",
+  "itemsched.err.dates_reversed": "Block {n}: the end date is before the start date, so it would never play.",
   "device.clock.label": "Device clock",
   "device.clock.reported": "{time} reported",
   "device.clock.skew":

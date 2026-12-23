@@ -64,6 +64,14 @@ test('#73 agency token: full bite-suite (happy path + 4 confinement assertions)'
   const item = await jfetch(`/api/agency/playlists/${pl1.id}/items`, jpost(atok, { content_id: content.id, start_date: '2026-07-01', end_date: '2026-07-31' }));
   assert.equal(item.status, 201, 'item on designated playlist -> 201');
 
+  // a window that would never play is refused, with a message the portal shows
+  const reversed = await jfetch(`/api/agency/playlists/${pl1.id}/items`, jpost(atok, { content_id: content.id, start_date: '2026-07-31', end_date: '2026-07-01' }));
+  assert.equal(reversed.status, 400, 'end_date before start_date -> 400');
+  assert.equal(reversed.body.code, 'ITEM_BLOCK_END_DATE_BEFORE_START');
+  const empty = await jfetch(`/api/agency/playlists/${pl1.id}/items`, jpost(atok, { content_id: content.id, start: '09:00', end: '09:00' }));
+  assert.equal(empty.status, 400, 'start = end -> 400');
+  assert.equal(empty.body.code, 'ITEM_BLOCK_START_EQUALS_END');
+
   // BITE 1 (gate): NON-designated playlist -> 403
   const blocked = await jfetch(`/api/agency/playlists/${pl2.id}/items`, jpost(atok, { content_id: content.id }));
   assert.equal(blocked.status, 403, 'non-designated playlist -> 403');

@@ -37,13 +37,20 @@ function scheduleSummary(schedules) {
   if (!schedules || !schedules.length) return '';
   return schedules.length === 1 ? blockSummary(schedules[0]) : `${blockSummary(schedules[0])} +${schedules.length - 1}`;
 }
+// Returns null or { message, index }. Mirrors validateBlocks + itemBlockWindowError
+// on the server.
 function validateScheduleBlocks(blocks) {
-  for (const b of blocks) {
-    if (!b.days || !b.days.length) return t('itemsched.err.days');
-    if (!SCHED_TIME_RE.test(b.start)) return t('itemsched.err.start');
-    if (!(SCHED_TIME_RE.test(b.end) || b.end === '24:00')) return t('itemsched.err.end');
-    if (b.start_date && !SCHED_DATE_RE.test(b.start_date)) return t('itemsched.err.start_date');
-    if (b.end_date && !SCHED_DATE_RE.test(b.end_date)) return t('itemsched.err.end_date');
+  for (const [index, b] of blocks.entries()) {
+    const fail = (message) => ({ message, index });
+    if (!b.days || !b.days.length) return fail(t('itemsched.err.days'));
+    if (!SCHED_TIME_RE.test(b.start)) return fail(t('itemsched.err.start'));
+    if (!(SCHED_TIME_RE.test(b.end) || b.end === '24:00')) return fail(t('itemsched.err.end'));
+    if (b.start_date && !SCHED_DATE_RE.test(b.start_date)) return fail(t('itemsched.err.start_date'));
+    if (b.end_date && !SCHED_DATE_RE.test(b.end_date)) return fail(t('itemsched.err.end_date'));
+    // An empty window or reversed dates never play (an end before the start is an
+    // overnight block, which is fine).
+    if (b.start === b.end) return fail(t('itemsched.err.same_time', { n: index + 1 }));
+    if (b.start_date && b.end_date && b.end_date < b.start_date) return fail(t('itemsched.err.dates_reversed', { n: index + 1 }));
   }
   return null;
 }
@@ -830,12 +837,15 @@ function showScheduleModal(item) {
   const modal = document.createElement('div');
   modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.6);display:flex;align-items:center;justify-content:center;z-index:1000';
   document.body.appendChild(modal);
+  let error = null; // { message, index } shown under the blocks until the next edit
+  modal.addEventListener('input', () => { if (error) showError(null); });
+  modal.addEventListener('change', () => { if (error) showError(null); });
 
   function blockRow(b, idx) {
     const eod = b.end === '24:00';
     const dayLabels = t('itemsched.dow_short').split(',');
     return `
-      <div style="border:1px solid var(--border);border-radius:var(--radius);padding:12px;margin-bottom:10px">
+      <div class="sched-block" style="border:1px solid var(--border);border-radius:var(--radius);padding:12px;margin-bottom:10px">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
           <strong style="font-size:13px">${t('itemsched.block', { n: idx + 1 })}</strong>
           <button class="sched-remove" data-idx="${idx}" title="${t('itemsched.remove_block')}" style="color:var(--text-muted);background:none;border:none;cursor:pointer;font-size:14px">✕</button>
@@ -857,6 +867,7 @@ function showScheduleModal(item) {
   }
 
   function render() {
+    error = null; // day toggles and add/remove re-render: start without a message
     modal.innerHTML = `
       <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius-lg);padding:24px;width:580px;max-width:94vw;max-height:88vh;overflow:auto">
         <h3 style="margin:0 0 4px">${t('itemsched.title')}</h3>
@@ -864,12 +875,23 @@ function showScheduleModal(item) {
         <p style="font-size:12px;color:#7dd3fc;background:#0c2a3f;border-radius:6px;padding:8px 10px;margin:0 0 16px">${t('itemsched.hint')}</p>
         <div>${blocks.length ? blocks.map(blockRow).join('') : `<p style="font-size:13px;color:var(--text-muted);margin:0 0 10px">${t('itemsched.none')}</p>`}</div>
         <button class="btn btn-secondary btn-sm" id="schedAddBlock" style="margin-bottom:4px">${t('itemsched.add_block')}</button>
+        <p id="schedBlockError" role="alert" style="display:none;color:var(--danger);font-size:12px;margin:10px 0 0"></p>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:20px">
           <button class="btn btn-secondary" id="schedCancel">${t('itemsched.cancel')}</button>
           <button class="btn" id="schedSave" style="background:#f59e0b;color:#000;font-weight:600;border:none">${t('itemsched.save')}</button>
         </div>
       </div>`;
     wire();
+  }
+
+  function showError(e) {
+    error = e;
+    const p = modal.querySelector('#schedBlockError');
+    p.textContent = e ? e.message : '';
+    p.style.display = e ? '' : 'none';
+    modal.querySelectorAll('.sched-block').forEach((el, i) => {
+      el.style.borderColor = e && e.index === i ? 'var(--danger)' : 'var(--border)';
+    });
   }
 
   function wire() {
@@ -903,7 +925,8 @@ function showScheduleModal(item) {
       start_date: b.start_date || null, end_date: b.end_date || null
     }));
     const err = validateScheduleBlocks(payload);
-    if (err) { showToast(err, 'error'); return; }
+    if (err) { showError(err); return; }
+    showError(null);
     try {
       const saved = await api.setItemSchedules(currentPlaylistId, item.id, payload);
       item.schedules = saved;
@@ -914,7 +937,9 @@ function showScheduleModal(item) {
       renderItems(playlist.items || []);
       refreshAfterMutation();
     } catch (e) {
-      showToast(e.message, 'error');
+      // The server's refusal names the block ("Block 2: ..."); show it in the form.
+      const m = /^Block (\d+):/.exec(e.message || '');
+      showError({ message: e.message, index: m ? +m[1] - 1 : -1 });
     }
   }
 

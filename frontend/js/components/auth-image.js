@@ -9,37 +9,86 @@
 //
 // Thumbnails are small and pickers re-render their lists on every click, so a
 // thumbnail's object URL is kept for the page's lifetime and reused instead of being
-// fetched again. Other images (full-size previews) are fetched each time and their
-// object URL is revoked once loaded, as before.
+// fetched again. When a content item's file is replaced or the item is deleted,
+// forgetContentImages(id) drops that entry (see below). Other images (full-size
+// previews) are fetched each time and their object URL is revoked once loaded.
 
 const thumbCache = new Map(); // url -> Promise<objectURL>
+// Forgotten thumbnail URLs: the next fetch revalidates with the server instead of
+// trusting the browser's HTTP cache (a proxied remote thumbnail is cacheable for a day).
+const refetch = new Set();
+const forgotten = new WeakSet(); // thumbnail promises dropped by forgetContentImages
 
-function fetchObjectUrl(url) {
-  return fetch(url, { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } })
+const thumbUrl = (contentId) => `/api/content/${contentId}/thumbnail`;
+
+function fetchObjectUrl(url, fresh) {
+  return fetch(url, {
+    headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+    cache: fresh ? 'no-cache' : 'default',
+  })
     .then((r) => (r.ok ? r.blob() : Promise.reject(r.status)))
     .then((blob) => URL.createObjectURL(blob));
+}
+
+function thumbPromise(url) {
+  let p = thumbCache.get(url);
+  if (p) return p;
+  p = fetchObjectUrl(url, refetch.delete(url));
+  thumbCache.set(url, p);
+  p.then(
+    // Forgotten while the request was running: its image may be the old one, so
+    // nothing keeps it.
+    (obj) => { if (forgotten.has(p)) URL.revokeObjectURL(obj); },
+    () => { if (thumbCache.get(url) === p) thumbCache.delete(url); }, // let a later render retry
+  );
+  return p;
 }
 
 export function loadAuthImage(img) {
   const url = img.dataset.authSrc;
   if (!url) return;
   delete img.dataset.authSrc;
-  const isThumb = /\/thumbnail(\?|$)/.test(url);
-  let p;
-  if (isThumb) {
-    p = thumbCache.get(url);
-    if (!p) {
-      p = fetchObjectUrl(url);
-      thumbCache.set(url, p);
-      p.catch(() => thumbCache.delete(url)); // let a later render retry
-    }
-  } else {
-    p = fetchObjectUrl(url).then((obj) => {
-      img.addEventListener('load', () => URL.revokeObjectURL(obj), { once: true });
-      return obj;
-    });
+  if (/\/thumbnail(\?|$)/.test(url)) {
+    const p = thumbPromise(url);
+    const settle = (obj) => {
+      if (forgotten.has(p)) {
+        // Forgotten while this image waited: load the current one.
+        img.dataset.authSrc = url;
+        loadAuthImage(img);
+      } else if (obj) img.src = obj;
+      else img.style.opacity = '0.25';
+    };
+    p.then(settle, () => settle(undefined));
+    return;
   }
-  p.then((obj) => { img.src = obj; }).catch(() => { img.style.opacity = '0.25'; });
+  fetchObjectUrl(url)
+    .then((obj) => {
+      img.addEventListener('load', () => URL.revokeObjectURL(obj), { once: true });
+      img.src = obj;
+    })
+    .catch(() => { img.style.opacity = '0.25'; });
+}
+
+// Call after a content item's file is replaced or the item is deleted. Drops the
+// cached thumbnail and releases its object URL, also when its request is still
+// running. Images on the page that show the old thumbnail load the current one (or
+// fade out, if the item is gone); lists rendered later fetch it again.
+export function forgetContentImages(contentId) {
+  const url = thumbUrl(contentId);
+  const p = thumbCache.get(url);
+  thumbCache.delete(url);
+  refetch.add(url);
+  if (!p) return;
+  forgotten.add(p);
+  p.then((obj) => {
+    document.querySelectorAll('img').forEach((img) => {
+      if (img.src !== obj) return;
+      img.removeAttribute('src');
+      img.dataset.authSrc = url;
+      loadAuthImage(img);
+    });
+    URL.revokeObjectURL(obj);
+  }, () => {});
 }
 
 let observer = null;

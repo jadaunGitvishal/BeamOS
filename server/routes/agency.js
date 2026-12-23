@@ -18,6 +18,7 @@ const { listLayoutGeometry } = require('../lib/agency-layouts');
 const { publishPlaylist } = require('./playlists'); // #73: shared publish path for auto-publish
 const { isConfigured } = require('../services/email'); // #73: gate digest enqueue on SMTP being set
 const { asyncHandler } = require('../lib/async-handler');
+const { itemBlockWindowError } = require('../lib/schedule-window');
 const { can } = require('../lib/workspace-permissions');
 
 // Ref 7: a token acts as its owner, so it stops writing when the owner's role no longer
@@ -109,6 +110,8 @@ router.post('/playlists/:playlistId/items', ownerMay('playlists.edit'), asyncHan
   const st = start ?? '00:00', en = end ?? '24:00';
   if (!TIME_RE.test(st)) return res.status(400).json({ error: 'start must be HH:MM' });
   if (!(TIME_RE.test(en) || en === '24:00')) return res.status(400).json({ error: 'end must be HH:MM or 24:00' });
+  const windowErr = itemBlockWindowError({ start: st, end: en, start_date: sd, end_date: ed });
+  if (windowErr) return res.status(400).json(windowErr);
 
   const order = (await db.prepare('SELECT COALESCE(MAX(sort_order),0)+1 AS n FROM playlist_items WHERE playlist_id = ?').get(req.params.playlistId)).n;
   const itemId = (await db.prepare('INSERT INTO playlist_items (playlist_id, content_id, sort_order, duration_sec) VALUES (?, ?, ?, ?)')
