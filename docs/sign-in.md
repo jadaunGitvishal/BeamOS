@@ -315,6 +315,13 @@ reconnects. The web app signs out and shows the message on the sign-in page. A
 sign-in waiting at the code step also stops working, because two-factor is off.
 API tokens are not sessions and are not affected.
 
+A session keeps its original issue time for its whole life. Switching
+workspace issues a new token with the same `iat_ms`, so a switch cannot
+outlast a reset. A signed screenshot link carries the issue time of the
+session that requested it (`iat`, covered by the signature), so links from a
+session started after the reset load normally and links from an ended session
+are refused. A link without `iat`, or with a changed one, is refused.
+
 ### Change Password
 
 `PUT /api/auth/me` with a missing or wrong `current_password` now returns

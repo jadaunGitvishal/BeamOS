@@ -20,16 +20,19 @@ const clientIp = (req) => require('../services/activity').getClientIp(req);
 //   now, or the shorter config.ssoSessionHours for a verified Microsoft sign-in);
 //   /switch-workspace passes the current token's exp, so switching never extends a
 //   session.
-function generateToken(user, currentWorkspaceId, { authMethod = null, sid = null, exp = null } = {}) {
+// - issuedAtMs: when the session began (claim iat_ms). Sign-in leaves it out (now);
+//   /switch-workspace passes the current session's, so a switched token is as old as
+//   the session it continues and a two-factor reset (sessions_valid_after) still ends it.
+function generateToken(user, currentWorkspaceId, { authMethod = null, sid = null, exp = null, issuedAtMs = null } = {}) {
   const claims = {
     id: user.id,
     email: user.email,
     role: user.role,
     current_workspace_id: currentWorkspaceId || null,
     sid: sid || crypto.randomBytes(16).toString('hex'),
-    // Issue time in milliseconds (iat is whole seconds), so a session issued just
+    // Session start in milliseconds (iat is whole seconds), so a session issued just
     // before users.sessions_valid_after is told apart from one issued just after.
-    iat_ms: Date.now(),
+    iat_ms: Number.isFinite(issuedAtMs) ? issuedAtMs : Date.now(),
   };
   if (authMethod) claims.auth_method = authMethod;
   if (exp) return jwt.sign({ ...claims, exp }, config.jwtSecret, { algorithm: 'HS256' });
@@ -112,6 +115,9 @@ const requireAuth = asyncHandler(async function requireAuth(req, res, next) {
   req.authMethod = decoded.auth_method || null;
   req.sessionId = sessionPolicy().sessionIdOf(decoded);
   req.sessionExp = decoded.exp || null;
+  // When the session began (iat_ms, or iat for an older token): carried by
+  // /switch-workspace and signed into screenshot links, so neither outlives a reset.
+  req.sessionIssuedAt = sessionPolicy().issuedAtMs(decoded);
   // Tenancy middleware reads this on the resolver step.
   req.jwtWorkspaceId = decoded.current_workspace_id || null;
   // #7: enforce the forced first-login password change SERVER-SIDE (was a

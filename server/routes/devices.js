@@ -28,6 +28,7 @@ function screenshotUrlFor(req, deviceId) {
     sessionId: req.sessionId,
     authMethod: req.authMethod,
     sessionExp: req.sessionExp,
+    sessionIssuedAt: req.sessionIssuedAt,
   });
 }
 

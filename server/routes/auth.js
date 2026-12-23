@@ -1289,12 +1289,15 @@ router.post("/switch-workspace", requireAuth, asyncHandler(async (req, res) => {
   if (!canAct)
     return res.status(403).json({ error: "Access denied to that workspace" });
 
-  // Same session: same sign-in method, same id, same fixed end. Switching never
-  // extends a session; a token from before these claims keeps its own exp.
+  // Same session: same sign-in method, same id, same fixed end, same start. Switching
+  // never extends a session; a token from before these claims keeps its own exp. The
+  // start (iat_ms) is carried over, so a switched token is still ended by a two-factor
+  // reset that ends the session it came from.
   const token = generateToken(req.user, ws.id, {
     authMethod: req.authMethod,
     sid: req.sessionId,
     exp: req.sessionExp,
+    issuedAtMs: req.sessionIssuedAt,
   });
   res.json({ token, current_workspace_id: ws.id });
 }));
