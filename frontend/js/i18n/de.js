@@ -891,6 +891,7 @@ export default {
   'schedule.title_placeholder': 'z. B. Morgenplaylist',
   'schedule.start_time': 'Startzeit',
   'schedule.end_time': 'Endzeit',
+  'schedule.error.end_not_after_start': 'Die Endzeit muss nach der Startzeit liegen.',
   'schedule.repeat': 'Wiederholen',
   'schedule.repeat_none': 'Keine Wiederholung',
   'schedule.repeat_daily': 'Täglich',

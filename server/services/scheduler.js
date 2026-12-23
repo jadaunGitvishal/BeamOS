@@ -127,4 +127,5 @@ async function pushPlaylistToDevice(deviceId, deviceNs) {
   await commandQueue.queueOrEmitPlaylistUpdate(deviceNs, deviceId, buildPlaylistPayload);
 }
 
-module.exports = { startScheduler, pushPlaylistToDevice };
+// _isScheduleActiveNow: exported for test/schedule-window.test.js only.
+module.exports = { startScheduler, pushPlaylistToDevice, _isScheduleActiveNow: isScheduleActiveNow };

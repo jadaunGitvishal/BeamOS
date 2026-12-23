@@ -891,6 +891,7 @@ export default {
   'schedule.title_placeholder': 'ex. Playlist matinal',
   'schedule.start_time': 'Início',
   'schedule.end_time': 'Fim',
+  'schedule.error.end_not_after_start': 'O horário de término deve ser depois do horário de início.',
   'schedule.repeat': 'Repetir',
   'schedule.repeat_none': 'Sem repetição',
   'schedule.repeat_daily': 'Diário',

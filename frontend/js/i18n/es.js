@@ -890,6 +890,7 @@ export default {
   'schedule.title_placeholder': 'p. ej., Lista mañana',
   'schedule.start_time': 'Hora de inicio',
   'schedule.end_time': 'Hora de fin',
+  'schedule.error.end_not_after_start': 'La hora de fin debe ser posterior a la hora de inicio.',
   'schedule.repeat': 'Repetir',
   'schedule.repeat_none': 'No repetir',
   'schedule.repeat_daily': 'Diario',

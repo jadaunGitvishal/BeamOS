@@ -3,6 +3,14 @@ import { showToast } from '../components/toast.js';
 import { t } from '../i18n.js';
 
 const API = (url, opts = {}) => fetch('/api' + url, { headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}`, ...opts.headers }, ...opts }).then(r => r.json());
+// Like API() but a refusal (non-2xx) is thrown with the server's message, so a
+// refused save is not reported as saved.
+const APIChecked = (url, opts = {}) => fetch('/api' + url, { headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}`, ...opts.headers }, ...opts })
+  .then(async (r) => {
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) { const e = new Error(body.error || `HTTP ${r.status}`); e.code = body.code; throw e; }
+    return body;
+  });
 
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
 
@@ -108,6 +116,7 @@ export async function render(container) {
             <div class="form-group" style="flex:1"><label>${t('schedule.start_time')}</label><input type="time" id="schedStart" class="input" value="09:00"></div>
             <div class="form-group" style="flex:1"><label>${t('schedule.end_time')}</label><input type="time" id="schedEnd" class="input" value="17:00"></div>
           </div>
+          <p id="schedTimeError" role="alert" style="display:none;color:var(--danger);font-size:12px;margin:-6px 0 12px"></p>
           <div class="form-group"><label>${t('schedule.repeat')}</label>
             <select id="schedRepeat" class="input" style="background:var(--bg-input)">
               <option value="">${t('schedule.repeat_none')}</option>
@@ -240,6 +249,7 @@ export async function render(container) {
     updateTargetVisibility();
 
     document.getElementById('deleteScheduleBtn').style.display = '';
+    showTimeError('');
     document.getElementById('scheduleModal').style.display = 'flex';
   }
 
@@ -254,8 +264,18 @@ export async function render(container) {
     deviceSelect.value = document.getElementById('schedDevice').value;
     updateTargetVisibility();
     document.getElementById('deleteScheduleBtn').style.display = 'none';
+    showTimeError('');
     document.getElementById('scheduleModal').style.display = 'flex';
   };
+
+  function showTimeError(msg) {
+    const el = document.getElementById('schedTimeError');
+    el.textContent = msg;
+    el.style.display = msg ? '' : 'none';
+  }
+  ['schedStart', 'schedEnd', 'schedRepeat'].forEach((id) => {
+    document.getElementById(id).addEventListener('input', () => showTimeError(''));
+  });
 
   document.getElementById('deleteScheduleBtn').onclick = async () => {
     if (!editingId) return;
@@ -280,6 +300,14 @@ export async function render(container) {
       showToast(t('schedule.toast.no_groups'), 'error');
       return;
     }
+    // Both times are on the same day here, so the end must be later than the start
+    // (the server checks the same rule).
+    if (!startTime || !endTime || endTime <= startTime) {
+      showTimeError(t('schedule.error.end_not_after_start'));
+      document.getElementById('schedEnd').focus();
+      return;
+    }
+    showTimeError('');
 
     const playlistId = document.getElementById('schedPlaylist').value;
     const layoutId = document.getElementById('schedLayout').value;
@@ -305,15 +333,16 @@ export async function render(container) {
 
     try {
       if (editingId) {
-        await API(`/schedules/${editingId}`, { method: 'PUT', body: JSON.stringify(data) });
+        await APIChecked(`/schedules/${editingId}`, { method: 'PUT', body: JSON.stringify(data) });
       } else {
-        await API('/schedules', { method: 'POST', body: JSON.stringify(data) });
+        await APIChecked('/schedules', { method: 'POST', body: JSON.stringify(data) });
       }
       document.getElementById('scheduleModal').style.display = 'none';
       showToast(t('schedule.toast.saved'), 'success');
       loadCalendar();
     } catch (err) {
-      showToast(err.message, 'error');
+      if (err.code && err.code.startsWith('SCHEDULE_')) showTimeError(err.message);
+      else showToast(err.message, 'error');
     }
   };
 

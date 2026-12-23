@@ -891,6 +891,7 @@ export default {
   'schedule.title_placeholder': 'ex. Liste matin',
   'schedule.start_time': 'Début',
   'schedule.end_time': 'Fin',
+  'schedule.error.end_not_after_start': 'L\'heure de fin doit être après l\'heure de début.',
   'schedule.repeat': 'Répéter',
   'schedule.repeat_none': 'Ne pas répéter',
   'schedule.repeat_daily': 'Quotidien',

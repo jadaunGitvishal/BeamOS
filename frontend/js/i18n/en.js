@@ -1384,6 +1384,7 @@ export default {
   "schedule.title_placeholder": "e.g., Morning Playlist",
   "schedule.start_time": "Start Time",
   "schedule.end_time": "End Time",
+  "schedule.error.end_not_after_start": "The end time must be after the start time.",
   "schedule.repeat": "Repeat",
   "schedule.repeat_none": "No repeat",
   "schedule.repeat_daily": "Daily",
