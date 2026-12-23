@@ -414,6 +414,17 @@ test('Entra removing a workspace\'s last admin applies and is audited; org owner
     return entry.needs_admin === true;
   };
   assert.equal(await needsAdmin(orgAdmin), false, 'no warning while the workspace has an admin');
+  const lostAt = async (id) => (await app.db.prepare('SELECT admin_lost_at FROM workspaces WHERE id = ?').get(id)).admin_lost_at;
+
+  // A workspace that never had an admin is NOT flagged (only an Entra removal flags one).
+  const fresh = crypto.randomUUID();
+  await app.db.prepare('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)').run(fresh, O, `ref7si-fresh-${TAG}`);
+  await app.db.prepare("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_viewer')").run(fresh, viewer.id);
+  const freshFlag = async (who) => (await j('GET', '/api/auth/me', { token: who.token })).body.accessible_workspaces
+    .find((w) => w.id === fresh);
+  assert.ok(await freshFlag(orgAdmin), 'new workspace listed for the org admin');
+  assert.equal((await freshFlag(orgAdmin)).needs_admin, undefined, 'new workspace without an admin: no warning');
+  assert.equal(await lostAt(fresh), null);
 
   // The removal is applied and audited.
   await msSignIn(email, []);
@@ -422,6 +433,7 @@ test('Entra removing a workspace\'s last admin applies and is audited; org owner
   assert.equal(audit[0].left_without_admin, undefined);
   assert.deepEqual(audit[1].removed, [`ws:${ws}:workspace_admin`]);
   assert.deepEqual(audit[1].left_without_admin, [ws]);
+  assert.ok(Number(await lostAt(ws)) > 0, 'admin_lost_at set by the sync');
 
   // The warning: org owners and org admins see it; a workspace member does not.
   assert.equal(await needsAdmin(orgAdmin), true, 'org admin is warned');
@@ -435,10 +447,12 @@ test('Entra removing a workspace\'s last admin applies and is audited; org owner
   const appoint = await j('PUT', `/api/workspaces/${ws}/members/${viewer.id}`, { token: orgAdmin.token, body: { role: 'workspace_admin' } });
   assert.equal(appoint.status, 200, JSON.stringify(appoint.body));
   assert.equal((await customOf(viewer.id, ws)).role, 'workspace_admin');
+  assert.equal(await lostAt(ws), null, 'admin_lost_at cleared by the appointment');
 
   // ...and the warning clears.
   assert.equal(await needsAdmin(orgAdmin), false, 'warning gone once an admin is appointed');
   assert.equal(await needsAdmin(owner), false);
+  assert.equal((await freshFlag(owner)).needs_admin, undefined, 'still no warning on the new workspace');
 });
 
 test('a Microsoft session ends SSO_SESSION_HOURS after sign-in; switching workspace does not extend it', async () => {

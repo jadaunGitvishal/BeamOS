@@ -68,7 +68,10 @@ async function ref7Shape(c, database) {
      WHERE k.TABLE_SCHEMA = ? AND k.COLUMN_NAME = 'custom_role_id' AND k.REFERENCED_TABLE_NAME = 'custom_roles'
      ORDER BY t`,
     [database]));
-  return { tables, columns, fks };
+  const adminLostAt = (await q(c,
+    "SELECT COLUMN_TYPE AS type, IS_NULLABLE AS nullable FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'workspaces' AND COLUMN_NAME = 'admin_lost_at'",
+    [database])).map((r) => `${r.type} ${r.nullable}`);
+  return { tables, columns, fks, adminLostAt };
 }
 const EXPECTED = {
   tables: ['custom_role_permissions', 'custom_roles'],
@@ -79,6 +82,7 @@ function assertRef7Shape(shape, label) {
   assert.deepEqual(shape.tables, EXPECTED.tables, `${label}: tables`);
   assert.deepEqual(shape.columns, EXPECTED.columns, `${label}: custom_role_id columns`);
   assert.deepEqual(Object.fromEntries(shape.fks.map((f) => [f.t, f.rule])), EXPECTED.rules, `${label}: foreign keys`);
+  assert.deepEqual(shape.adminLostAt, ['bigint YES'], `${label}: workspaces.admin_lost_at`);
 }
 
 test.before(async () => {
@@ -123,7 +127,8 @@ test('upgrade from the version2 schema: Ref 7 is added, existing members keep ex
   for (const t of REF7_COLUMNS) await q(c, `ALTER TABLE \`${t}\` DROP COLUMN custom_role_id`);
   await q(c, 'DROP TABLE custom_role_permissions');
   await q(c, 'DROP TABLE custom_roles');
-  assert.deepEqual(await ref7Shape(c, UPGRADE), { tables: [], columns: [], fks: [] }, 'version2 shape');
+  await q(c, 'ALTER TABLE workspaces DROP COLUMN admin_lost_at');
+  assert.deepEqual(await ref7Shape(c, UPGRADE), { tables: [], columns: [], fks: [], adminLostAt: [] }, 'version2 shape');
 
   // Existing data, as version2 wrote it.
   const id = () => crypto.randomUUID();
@@ -140,6 +145,7 @@ test('upgrade from the version2 schema: Ref 7 is added, existing members keep ex
   await q(c, "INSERT INTO workspace_invites (id, workspace_id, email, role, invited_by, expires_at) VALUES (?, ?, 'new@upgrade.local', 'workspace_editor', ?, UNIX_TIMESTAMP() + 3600)", [id(), ws, admin]);
   await q(c, "INSERT INTO entra_role_mappings (organization_id, claim_value, workspace_id, role) VALUES (?, 'Upgrade.Editors', ?, 'workspace_editor')", [org, ws]);
   const snapshot = async () => ({
+    workspaces: await q(c, 'SELECT * FROM workspaces WHERE id = ?', [ws]),
     members: await q(c, 'SELECT * FROM workspace_members WHERE workspace_id = ? ORDER BY user_id', [ws]),
     invites: await q(c, 'SELECT * FROM workspace_invites WHERE workspace_id = ? ORDER BY id', [ws]),
     mappings: await q(c, 'SELECT * FROM entra_role_mappings WHERE organization_id = ? ORDER BY id', [org]),
@@ -151,10 +157,11 @@ test('upgrade from the version2 schema: Ref 7 is added, existing members keep ex
 
   // Every existing row is unchanged apart from the new, empty column.
   const after = await snapshot();
-  const strip = (rows) => rows.map(({ custom_role_id, ...rest }) => rest);
+  const strip = (rows) => rows.map(({ custom_role_id, admin_lost_at, ...rest }) => rest);
   for (const k of Object.keys(before)) {
     assert.deepEqual(strip(after[k]), before[k], `${k} unchanged`);
-    assert.ok(after[k].length && after[k].every((r) => r.custom_role_id === null), `${k}: custom_role_id NULL`);
+    const added = k === 'workspaces' ? 'admin_lost_at' : 'custom_role_id';
+    assert.ok(after[k].length && after[k].every((r) => r[added] === null), `${k}: ${added} NULL`);
   }
   // ...so each member resolves to exactly their built-in role's permissions.
   const h = handle(c);

@@ -1,10 +1,11 @@
-// Ref 7: warns org owners and org admins about workspaces that have no workspace_admin.
+// Ref 7: warns org owners and org admins about workspaces the Entra role sync left
+// without a workspace_admin.
 //
-// The Entra role sync always applies a removal or demotion, even of a workspace's last
-// admin, so a workspace can be left without one. /api/auth/me marks those workspaces
-// `needs_admin: true`, and only for callers who are org owner or org admin of the
-// workspace's organization (they can still manage it). Re-rendered on every /me refresh,
-// so the banner clears as soon as an admin is appointed.
+// The sync always applies a removal or demotion, even of a workspace's last admin, and
+// then flags the workspace. /api/auth/me marks flagged workspaces `needs_admin: true`,
+// and only for callers who are org owner or org admin of the workspace's organization
+// (they can still manage it). A workspace that never had an admin is not flagged.
+// Re-rendered on every /me refresh, so the banner clears once an admin is appointed.
 import { t, tn } from '../i18n.js';
 import { esc } from '../utils.js';
 

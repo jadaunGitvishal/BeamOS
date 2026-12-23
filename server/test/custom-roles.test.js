@@ -170,6 +170,9 @@ test('matrix: each permission alone opens its routes; everything but it does not
     [['sim_inventory.manage'], 'POST', '/api/sim-inventory', {}],
     [['reports.view'], 'GET', '/api/reports/custom/fields'],
     [['reports.view', 'data.export'], 'GET', '/api/reports/export'],
+    [['reports.view'], 'GET', '/api/dashboard/runtime?period=7'],
+    [['reports.view', 'data.export'], 'GET', '/api/dashboard/overview/export?format=csv'],
+    [['reports.view'], 'GET', `/api/organizations/${ORG}/regions/sla-overview`],
     [['data.export'], 'GET', '/api/playlists/export'],
     [['data.export'], 'GET', '/api/dashboard/devices/export'],
     [['data.export'], 'GET', '/api/status/export'],
@@ -499,4 +502,68 @@ test('a session still owing its forced password change opens no screenshot, cont
   assert.equal(await shot(), 401);
   assert.equal(await file(), 403);
   assert.equal(await socket(), 'refused');
+});
+
+// ------------------------------------------------------------------ 6. report data across workspaces
+
+test('regional SLA rollup counts only the workspaces where the caller holds reports.view', async () => {
+  const u = await register('ref7regsla', false);
+  const withReports = await makeRole('Reports', ['reports.view']);
+  const without = await makeRole('NoReports', ['tickets.manage']);
+  const setRows = async (wRole, w2Role) => {
+    await db.prepare('DELETE FROM workspace_members WHERE user_id = ?').run(u.id);
+    for (const [ws, r] of [[W, wRole], [W2, w2Role]]) {
+      const custom = r.startsWith('custom:') ? r.slice(7) : null;
+      await db.prepare('INSERT INTO workspace_members (workspace_id, user_id, role, custom_role_id) VALUES (?, ?, ?, ?)')
+        .run(ws, u.id, custom ? 'workspace_viewer' : r, custom);
+    }
+  };
+  const rollup = async (who = u) => {
+    const r = await j('GET', `/api/organizations/${ORG}/regions/sla-overview`, { token: who.token });
+    return { status: r.status, workspaces: r.status === 200 ? r.body.regions.reduce((n, g) => n + g.workspace_count, 0) : null };
+  };
+  await setRows(withReports.value, without.value);
+  assert.deepEqual(await rollup(), { status: 200, workspaces: 1 }, 'reports.view in W only: W counted, W2 not');
+  await setRows(without.value, withReports.value);
+  assert.deepEqual(await rollup(), { status: 200, workspaces: 1 }, 'and the other way round');
+  await setRows(without.value, without.value);
+  assert.equal((await rollup()).status, 403, 'no workspace with reports.view left');
+  await setRows('workspace_viewer', 'workspace_viewer');
+  assert.deepEqual(await rollup(), { status: 200, workspaces: 2 }, 'built-in viewer: both, as before');
+  const { n } = await db.prepare('SELECT COUNT(*) AS n FROM workspaces WHERE organization_id = ?').get(ORG);
+  assert.deepEqual(await rollup(owner), { status: 200, workspaces: Number(n) }, 'org owner: every workspace of the org');
+});
+
+test('permissionsByWorkspace answers exactly like accessContext, in one batch', async () => {
+  const { accessContext, accessibleWorkspaceIds, permissionsByWorkspace } = require('../lib/tenancy');
+  const u = await register('ref7batch', false);
+  const foreign = await makeRole('ForeignBatch', ['tickets.manage'], OTHER_ORG, other);
+  const mine = await makeRole('MineBatch', ['reports.view', 'playlists.edit']);
+  const rows = (await db.prepare('SELECT id, organization_id FROM workspaces WHERE id IN (?, ?, ?)').all(W, W2, OTHER_W));
+  const compare = async (label, platformRole) => {
+    const reachable = new Set(await accessibleWorkspaceIds(u.id, platformRole));
+    const ws = rows.filter((w) => reachable.has(w.id));
+    const batch = await permissionsByWorkspace(u.id, platformRole, ws);
+    for (const w of rows) {
+      const ctx = reachable.has(w.id) ? await accessContext(u.id, platformRole, w) : null;
+      const one = ctx ? [...ctx.permissions].sort() : null;
+      const many = batch.has(w.id) ? [...batch.get(w.id)].sort() : null;
+      assert.deepEqual(many, one, `${label}: workspace ${w.id === W ? 'W' : w.id === W2 ? 'W2' : 'OTHER_W'}`);
+    }
+  };
+  // Direct built-in role, a direct custom role of ANOTHER org (view only), org-wide field technician.
+  await db.prepare("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_editor')").run(W, u.id);
+  await db.prepare("INSERT INTO workspace_members (workspace_id, user_id, role, custom_role_id) VALUES (?, ?, 'workspace_viewer', ?)").run(W2, u.id, foreign.id);
+  await db.prepare("INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, 'field_technician')").run(OTHER_ORG, u.id);
+  await compare('member + foreign custom + field technician', 'user');
+  await compare('same, as platform operator', 'platform_operator');
+  await compare('same, as platform admin', 'platform_admin');
+  // Org admin of ORG with a direct custom row in W2: the direct row wins in both.
+  await db.prepare("INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, 'org_admin')").run(ORG, u.id);
+  await db.prepare('UPDATE workspace_members SET custom_role_id = ? WHERE workspace_id = ? AND user_id = ?').run(mine.id, W2, u.id);
+  await db.prepare('DELETE FROM workspace_members WHERE workspace_id = ? AND user_id = ?').run(W, u.id);
+  await compare('org admin, direct custom row in W2', 'user');
+  // An unknown built-in role string is view-only in both.
+  await db.prepare("UPDATE workspace_members SET role = 'made_up', custom_role_id = NULL WHERE workspace_id = ? AND user_id = ?").run(W2, u.id);
+  await compare('unknown role string', 'user');
 });

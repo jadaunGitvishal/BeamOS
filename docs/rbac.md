@@ -246,6 +246,17 @@ Rules:
 - **Reading is not split up.** Every member can open the workspace and see its
   screens, content, playlists and tickets. Only reports, exports and the member
   list can be withheld from a custom role.
+- **Reports need `reports.view`**, in the dashboard as in the app: the runtime
+  KPIs (`GET /api/dashboard/runtime`), and the SLA and regional figures on
+  Overview. The Overview export needs `reports.view` **and** `data.export`, and
+  its button is shown only with both. Without `reports.view` the Overview still
+  loads, without those sections.
+- **The organization's regional SLA rollup**
+  (`GET /api/organizations/{orgId}/regions/sla-overview`) counts only the
+  workspaces where the caller holds `reports.view`; `403` if there are none.
+  Built-in roles, org owners/admins and regional viewers all hold it, so for
+  them nothing changes. Permissions for all the org's workspaces are resolved
+  in one batch (`tenancy.permissionsByWorkspace`), not one query per workspace.
 - **No escalation.** Someone with `members.manage` can't give, change, remove
   or invite a role that has a permission they don't have themselves.
 - **Edits are live.** Changing a role applies to everyone who holds it on their
@@ -463,15 +474,23 @@ The identity provider's revocation always applies. Then:
 - **Org owners and org admins** of that organization still manage the workspace
   (they reach every workspace of their org) and can appoint a new admin from its
   members page.
-- Until they do, the app shows them a **warning banner** naming each such
-  workspace, with a link to its members page. `GET /api/auth/me` marks those
-  workspaces `needs_admin: true` in `accessible_workspaces`, and only for org
-  owners and org admins of that organization. The banner clears as soon as the
-  workspace has a `workspace_admin` again.
+- The sync stamps the workspace (`workspaces.admin_lost_at`). The flag is kept
+  on the workspace itself, not read back from the audit log, which is pruned.
+- Until an admin is appointed, the app shows org owners and org admins a
+  **warning banner** naming each such workspace, with a link to its members
+  page. `GET /api/auth/me` marks those workspaces `needs_admin: true` in
+  `accessible_workspaces`, and only for org owners and org admins of that
+  organization.
+- Appointing a `workspace_admin` there (members page, invite, platform Users
+  page or a later Entra sync) clears the flag and the banner.
+- Only the sync sets the flag. A workspace that simply never had a
+  `workspace_admin` (for example a new one) shows no warning.
 
 Tests: [`server/test/entra-role-signin.test.js`](../server/test/entra-role-signin.test.js)
 (removal applied and audited, warning shown and cleared, org admin appoints a
-new admin).
+new admin, no warning for a new workspace without an admin).
+[`server/test/custom-roles-schema-upgrade.test.js`](../server/test/custom-roles-schema-upgrade.test.js)
+covers the new column on fresh and upgraded databases.
 
 Note: [`docs/entra-auth.md`](entra-auth.md) (Ref 9) is a separate feature:
 Entra ID service principal (machine-to-machine) API authentication. SCIM

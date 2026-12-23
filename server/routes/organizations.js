@@ -3,7 +3,8 @@ const crypto = require("crypto");
 const router = express.Router();
 const { db } = require("../db/database");
 const { canAdminOrg, canAccessOrg, canManageOrgRegions } = require("../lib/permissions");
-const { accessibleWorkspaceIds } = require("../lib/tenancy");
+const { accessibleWorkspaceIds, permissionsByWorkspace } = require("../lib/tenancy");
+const { can } = require("../lib/workspace-permissions"); // Ref 7
 const { isoDate, slaUptimeTarget, deviceAvailabilityRows, meanAvailability, slaStatus } = require("../lib/sla");
 const { isPlatformRole } = require("../middleware/auth");
 const { logActivity, auditOrWarn, auditInTx, getClientIp, auditRead } = require("../services/activity");
@@ -434,7 +435,8 @@ router.get(
 // Uses the shared lib/sla.js uptime calc so the numbers agree with the
 // per-device SLA overview. "Unassigned" is a bucket for region-less workspaces
 // (only shown if the caller can see one). A region with no visible workspace is
-// omitted entirely.
+// omitted entirely. Ref 7: "can reach" also means holding reports.view there
+// (lib/tenancy.permissionsByWorkspace); with no such workspace the answer is 403.
 router.get(
   "/:orgId/regions/sla-overview",
   asyncHandler(async (req, res) => {
@@ -451,9 +453,15 @@ router.get(
          WHERE w.organization_id = ?`,
       )
       .all(org.id);
-    const visible = orgWorkspaces.filter((w) => accessible.has(w.id));
+    // Ref 7: SLA figures are a report - only the workspaces where the caller holds
+    // reports.view count (every built-in path holds it; a custom role may not).
+    const reachable = orgWorkspaces.filter((w) => accessible.has(w.id));
+    const perms = await permissionsByWorkspace(
+      req.user.id, req.user.role, reachable.map((w) => ({ id: w.id, organization_id: org.id })),
+    );
+    const visible = reachable.filter((w) => can({ permissions: perms.get(w.id) }, "reports.view"));
     if (!visible.length) {
-      return res.status(403).json({ error: "No accessible workspaces in this organization" });
+      return res.status(403).json({ error: "No workspaces in this organization where you can view reports" });
     }
 
     const startDate = req.query.start || isoDate(new Date(Date.now() - 30 * 86400000));

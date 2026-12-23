@@ -441,10 +441,12 @@ line with their `roles` claim in one database transaction
   member routes refuse to remove or demote a workspace's last
   `workspace_admin`; the sync applies the change anyway, because the identity
   provider's revocation must win. The audit entry lists that workspace under
-  `left_without_admin`. Org owners and org admins of the organization still
-  manage the workspace, and until it has an admin again the app shows them a
-  warning banner with a link to its members page (`needs_admin: true` on that
-  workspace in `GET /api/auth/me`). Appointing an admin there clears it. See
+  `left_without_admin`, and the sync marks the workspace
+  (`workspaces.admin_lost_at`). Org owners and org admins of the organization
+  still manage the workspace, and until it has an admin again the app shows
+  them a warning banner with a link to its members page (`needs_admin: true` on
+  that workspace in `GET /api/auth/me`). Appointing an admin there clears it.
+  A workspace that never had an admin is not flagged. See
   [docs/rbac.md](rbac.md#entra-id-role-mapping-ref-7).
 - One audit entry, `entra_role_sync`, lists what was added, updated, removed
   or skipped, as org/workspace ids and roles only. It never contains the

@@ -129,6 +129,8 @@ const REQUIRED_COLUMNS = [
   // unchanged. accessContext SELECTs the workspace_members one on every request.
   ['workspace_members', 'custom_role_id', "ALTER TABLE workspace_members ADD COLUMN custom_role_id VARCHAR(64) NULL, ADD CONSTRAINT fk_workspace_members_custom_role FOREIGN KEY (custom_role_id) REFERENCES custom_roles(id) ON DELETE SET NULL"],
   ['workspace_invites', 'custom_role_id', "ALTER TABLE workspace_invites ADD COLUMN custom_role_id VARCHAR(64) NULL, ADD CONSTRAINT fk_workspace_invites_custom_role FOREIGN KEY (custom_role_id) REFERENCES custom_roles(id) ON DELETE SET NULL"],
+  // Ref 7: Entra sync left the workspace without a workspace_admin (NULL = no warning).
+  ['workspaces', 'admin_lost_at', "ALTER TABLE workspaces ADD COLUMN admin_lost_at BIGINT NULL"],
   ['entra_role_mappings', 'custom_role_id', "ALTER TABLE entra_role_mappings ADD COLUMN custom_role_id VARCHAR(64) NULL, ADD CONSTRAINT fk_entra_role_mappings_custom_role FOREIGN KEY (custom_role_id) REFERENCES custom_roles(id) ON DELETE CASCADE"],
   // Refs 49/67: region tree. Added (with the rest of the tree shape) by
   // repairRegionTree() below; listed here so their absence is still caught.

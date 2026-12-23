@@ -9,6 +9,7 @@ const { logActivity, auditOrWarn, auditInTx, getClientIp, auditRead } = require(
 const { BUILTIN_ROLES } = require("../lib/workspace-permissions"); // Ref 7
 const { PREFIX, ROLE_ERROR } = require("../lib/custom-roles");
 const { loadRoleToGrant, compareRole } = require("../lib/member-roles");
+const { clearAdminLostIfAdmin } = require("../lib/workspace-admin-flag"); // Ref 7: needs_admin flag
 const {
   deleteWorkspaceCascade,
   deleteOrgCascade,
@@ -128,6 +129,7 @@ router.post("/users", asyncHandler(async (req, res) => {
       VALUES (?, ?, ?, ?, ?)
     `,
     ).run(ws.id, id, role.role, role.custom_role_id, req.user.id);
+    await clearAdminLostIfAdmin(tx, ws.id, role.role);
     await auditInTx(tx, {
       userId: req.user.id,
       action: "admin_create_user",
@@ -494,6 +496,7 @@ router.post("/users/:id/workspaces", requirePlatformAdmin, asyncHandler(async (r
         "INSERT INTO workspace_members (workspace_id, user_id, role, custom_role_id, invited_by) VALUES (?, ?, ?, ?, ?)",
       ).run(ws.id, target.id, role.role, role.custom_role_id, req.user.id);
     }
+    await clearAdminLostIfAdmin(tx, ws.id, role.role);
     const change = existing && await compareRole(tx, existing, role, ws.organization_id);
     const grant = !change || !change.changed || change.grant;
     if (grant) await auditInTx(tx, addAudit);
@@ -549,6 +552,7 @@ router.put(
       await tx.prepare(
         "UPDATE workspace_members SET role = ?, custom_role_id = ?, source = NULL WHERE workspace_id = ? AND user_id = ?",
       ).run(role.role, role.custom_role_id, req.params.workspaceId, req.params.id);
+      await clearAdminLostIfAdmin(tx, req.params.workspaceId, role.role);
       const change = await compareRole(tx, member, role, ws.organization_id);
       const grant = !change.changed || change.grant;
       if (grant) await auditInTx(tx, roleAudit);

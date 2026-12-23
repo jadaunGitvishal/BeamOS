@@ -36,6 +36,7 @@ const {
 const config = require("../config");
 const { asyncHandler } = require("../lib/async-handler");
 const { resolveRow } = require("../lib/custom-roles"); // Ref 7
+const { clearAdminLostIfAdmin } = require("../lib/workspace-admin-flag"); // Ref 7: needs_admin flag
 const { disconnectUserSockets } = require("../lib/user-deactivation");
 // Ref 43: canonicalize a technician's phone to the SAME E.164 form the
 // field-tech OTP login looks up (lib/field-phone.js is the single source).
@@ -1045,9 +1046,10 @@ router.get("/me", requireAuth, resolveTenancy, asyncHandler(async (req, res) => 
   // workspace_members row; always wins), 'regional' (a regional_viewer scope),
   // 'org' (org_owner / org_admin / field_technician, org-wide) or 'platform'.
   //
-  // Ref 7: needs_admin - the workspace has no workspace_admin (e.g. the Entra role sync
-  // removed the last one, which it always applies). Told only to the org owners and
-  // admins of its organization, who can still manage it and appoint one.
+  // Ref 7: needs_admin - the Entra role sync removed or demoted this workspace's last
+  // workspace_admin (workspaces.admin_lost_at, lib/workspace-admin-flag.js) and nobody
+  // has been appointed since. A workspace that never had an admin is not flagged. Told
+  // only to the org owners and admins of its organization, who can appoint one.
   const orgManaged = accessible
     .filter((w) => w.org_role === "org_owner" || w.org_role === "org_admin")
     .map((w) => w.id);
@@ -1057,6 +1059,7 @@ router.get("/me", requireAuth, resolveTenancy, asyncHandler(async (req, res) => 
           .prepare(
             `SELECT w.id FROM workspaces w
              WHERE w.id IN (${orgManaged.map(() => "?").join(",")})
+               AND w.admin_lost_at IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id = w.id AND m.role = 'workspace_admin')`,
           )
           .all(...orgManaged)).map((r) => r.id)
@@ -1533,6 +1536,7 @@ router.post("/accept-invite/:inviteId", requireAuth, asyncHandler(async (req, re
         VALUES (?, ?, ?, ?, ?)
       `,
       ).run(ws.id, req.user.id, live.role, live.custom_role_id, invite.invited_by);
+      await clearAdminLostIfAdmin(tx, ws.id, live.role);
     }
     await tx.prepare("DELETE FROM workspace_invites WHERE id = ?").run(invite.id);
     await auditInTx(tx, {

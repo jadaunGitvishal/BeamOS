@@ -111,6 +111,8 @@ function fmtPct(v) {
 
 router.get(
   "/export",
+  // Ref 7: the file holds report figures (SLA, runtime) - reports.view AND data.export.
+  requirePermission("reports.view"),
   requirePermission("data.export"),
   asyncHandler(async (req, res) => {
     const overview = await buildOverview(req);

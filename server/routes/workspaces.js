@@ -33,6 +33,7 @@ const { logActivity, auditOrWarn, auditInTx, getClientIp, auditRead } = require(
 const { BUILTIN_ROLES, CATALOGUE, BUILTIN_PERMISSIONS, isSubset } = require("../lib/workspace-permissions");
 const { resolveRow, PREFIX, ESCALATION_ERROR } = require("../lib/custom-roles");
 const { loadRoleToGrant, compareRole } = require("../lib/member-roles");
+const { clearAdminLostIfAdmin } = require("../lib/workspace-admin-flag"); // Ref 7: needs_admin flag
 const { sendEmail } = require("../services/email");
 const { asyncHandler } = require("../lib/async-handler");
 const { toCsvRow } = require("../lib/csv");
@@ -622,6 +623,7 @@ router.put(
       await tx
         .prepare("UPDATE workspace_members SET role = ?, custom_role_id = ?, source = NULL WHERE workspace_id = ? AND user_id = ?")
         .run(newRole.role, newRole.custom_role_id, ws.id, req.params.userId);
+      await clearAdminLostIfAdmin(tx, ws.id, newRole.role);
       if (change.grant) await auditInTx(tx, memberAudit(change.before.label));
       return { before: change.before.label, changed: change.changed, grant: change.grant };
     })());

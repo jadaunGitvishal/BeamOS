@@ -14,6 +14,7 @@ import ComplianceGauge from "../components/ComplianceGauge";
 import KpiCard from "../components/KpiCard";
 import ProgressBar from "../components/ProgressBar";
 import ScreenRuntime from "../components/ScreenRuntime";
+import { can } from "../lib/permissions"; // Ref 7
 
 export default function OverviewView() {
   const { me, setDeviceCount, setIssueCount } = useSession();
@@ -22,6 +23,9 @@ export default function OverviewView() {
   const isAdmin = !!me?.is_platform_admin;
   const wsId = me?.current_workspace_id || null;
   const orgId = me?.current_organization?.id || null;
+  // Ref 7: SLA, trend, runtime and the regional rollup are report data. Without
+  // reports.view they are not fetched (no 403s) and their sections are hidden.
+  const canReports = can(me, "reports.view");
 
   const fetcher = useCallback(
     async ({ signal }) => {
@@ -39,8 +43,12 @@ export default function OverviewView() {
       const [overview, devices, sla, slaTrend, tickets, regions] = await Promise.all([
         apiFetch(`/api/dashboard/overview?start=${encodeURIComponent(start.toISOString())}`, { signal }),
         apiFetch("/api/dashboard/devices", { signal }),
-        apiFetch(`/api/dashboard/reports/sla-overview?start=${encodeURIComponent(isoDateOnly(start))}`, { signal }).catch(softFail),
-        apiFetch(`/api/dashboard/reports/sla-trend?days=${trendDays}`, { signal }).catch(softFail),
+        canReports
+          ? apiFetch(`/api/dashboard/reports/sla-overview?start=${encodeURIComponent(isoDateOnly(start))}`, { signal }).catch(softFail)
+          : Promise.resolve(null),
+        canReports
+          ? apiFetch(`/api/dashboard/reports/sla-trend?days=${trendDays}`, { signal }).catch(softFail)
+          : Promise.resolve(null),
         // Priority-actions teaser — same endpoint Operations uses. Soft-fails to
         // null so a 403/500 hides the teaser rather than blanking the page.
         wsId
@@ -48,7 +56,7 @@ export default function OverviewView() {
           : Promise.resolve(null),
         // Regions teaser — same rollup the Regions page uses. Soft-fails to null
         // (also null when there's no org context) so the section just hides.
-        orgId
+        orgId && canReports
           ? apiFetch(
               `/api/organizations/${encodeURIComponent(orgId)}/regions/sla-overview?start=${encodeURIComponent(isoDateOnly(start))}`,
               { signal },
@@ -68,10 +76,10 @@ export default function OverviewView() {
       }
       return { overview, devices, issues, sla, slaTrend, tickets, regions };
     },
-    [period, isAdmin, wsId, orgId],
+    [period, isAdmin, wsId, orgId, canReports],
   );
 
-  const { data, error } = useApi(fetcher, { pollMs: 60000, deps: [period, isAdmin, wsId, orgId] });
+  const { data, error } = useApi(fetcher, { pollMs: 60000, deps: [period, isAdmin, wsId, orgId, canReports] });
 
   useEffect(() => {
     if (!data) return;
@@ -249,6 +257,7 @@ export default function OverviewView() {
           color="var(--on)"
           linkTo="/devices"
         />
+        {canReports ? (
         <KpiCard
           label="Screens below target"
           value={belowTarget !== null ? n0(belowTarget) : "—"}
@@ -261,6 +270,7 @@ export default function OverviewView() {
           color="var(--bad)"
           linkTo="/regions"
         />
+        ) : null}
         <KpiCard
           label="Open issues"
           value={issues !== null ? n0(issues.length) : "—"}
@@ -333,11 +343,12 @@ export default function OverviewView() {
       </div>
 
       {/* PMI Ref 71: screen runtime over complete UTC days (own fetch). */}
-      <ScreenRuntime />
+      {canReports ? <ScreenRuntime /> : null}
 
       {/* SLA (left) + outages and Priority actions (right). Columns stretch to
           equal height; stacks on narrow screens. */}
-      <div className={`sec${sla || openQueue != null ? " grid g2 ovsplit" : ""}`}>
+      <div className={`sec${canReports && (sla || openQueue != null) ? " grid g2 ovsplit" : ""}`}>
+        {canReports ? (
         <div className="card panel">
           <div className="panel-head">
             <div>
@@ -423,6 +434,7 @@ export default function OverviewView() {
             </p>
           )}
         </div>
+        ) : null}
 
         <div className="ovright">
           {sla ? (

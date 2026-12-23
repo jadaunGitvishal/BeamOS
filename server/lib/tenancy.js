@@ -37,7 +37,7 @@ const { db } = require('../db/database');
 const { isPlatformRole, isPlatformStaff } = require('../middleware/auth');
 const { asyncHandler } = require('./async-handler');
 // Ref 7: what the resolved role may do (req.permissions / ctx.permissions).
-const { ALL_PERMISSIONS, OPERATOR_PERMISSIONS, builtinPermissions } = require('./workspace-permissions');
+const { ALL_PERMISSIONS, OPERATOR_PERMISSIONS, builtinPermissions, customPermissions } = require('./workspace-permissions');
 const { resolveRow } = require('./custom-roles');
 // Refs 49/67: regional_viewer scope resolution (region tree + region_viewer_scopes).
 const { isWorkspaceInRegionalScope, regionalWorkspaceIds, firstRegionalWorkspace } = require('./region-scope');
@@ -294,10 +294,59 @@ async function accessibleWorkspaceIds(userId, role) {
   return regional.length ? [...new Set([...ids, ...regional])] : ids;
 }
 
+// Ref 7: accessContext(...).permissions for MANY workspaces at once, in a fixed number
+// of queries (not one set per workspace). `workspaces`: rows { id, organization_id }
+// the caller can already reach (from accessibleWorkspaceIds - so a regional_viewer's
+// scope has been applied). Same precedence as accessContext: a direct membership
+// (built-in or custom role of the workspace's own org) wins, then org owner/admin,
+// platform staff, field technician, regional viewer. Returns Map<workspaceId, Set>.
+async function permissionsByWorkspace(userId, role, workspaces) {
+  const out = new Map();
+  if (!userId || !workspaces.length) return out;
+  const ids = workspaces.map((w) => w.id);
+  const orgIds = [...new Set(workspaces.map((w) => w.organization_id))];
+  const ph = (a) => a.map(() => '?').join(',');
+  const direct = new Map((await db.prepare(
+    `SELECT workspace_id, role, custom_role_id FROM workspace_members WHERE user_id = ? AND workspace_id IN (${ph(ids)})`,
+  ).all(userId, ...ids)).map((r) => [r.workspace_id, r]));
+  const customIds = [...new Set([...direct.values()].map((r) => r.custom_role_id).filter(Boolean))];
+  const custom = new Map(); // role id -> { organization_id, keys[] }
+  if (customIds.length) {
+    for (const r of await db.prepare(
+      `SELECT r.id, r.organization_id, p.permission FROM custom_roles r
+       LEFT JOIN custom_role_permissions p ON p.role_id = r.id WHERE r.id IN (${ph(customIds)})`,
+    ).all(...customIds)) {
+      if (!custom.has(r.id)) custom.set(r.id, { organization_id: r.organization_id, keys: [] });
+      if (r.permission) custom.get(r.id).keys.push(r.permission);
+    }
+  }
+  const orgRole = new Map((await db.prepare(
+    `SELECT organization_id, role FROM organization_members WHERE user_id = ? AND organization_id IN (${ph(orgIds)})`,
+  ).all(userId, ...orgIds)).map((r) => [r.organization_id, r.role]));
+  for (const w of workspaces) {
+    const row = direct.get(w.id);
+    const om = orgRole.get(w.organization_id);
+    let perms = null;
+    if (row) {
+      if (!row.custom_role_id) perms = builtinPermissions(row.role);
+      else {
+        const c = custom.get(row.custom_role_id);
+        // Same as resolveRow: a role of another org (or a vanished one) grants view only.
+        perms = customPermissions(c && c.organization_id === w.organization_id ? c.keys : []);
+      }
+    } else if (om === 'org_owner' || om === 'org_admin') perms = ALL_PERMISSIONS;
+    else if (isPlatformStaff(role)) perms = staffContext(role).permissions;
+    else if (om === 'field_technician' || om === 'regional_viewer') perms = viewerContext().permissions;
+    if (perms) out.set(w.id, perms);
+  }
+  return out;
+}
+
 module.exports = {
   resolveTenancy,
   // Exported for testing / direct use by routes that need ad-hoc checks.
   accessContext,
+  permissionsByWorkspace,
   membershipOf,
   orgMembershipOf,
   firstAccessibleWorkspace,

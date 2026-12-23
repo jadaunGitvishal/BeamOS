@@ -20,6 +20,7 @@
 
 const { auditInTx } = require('../services/activity');
 const { builtinPermissions } = require('./workspace-permissions');
+const { markAdminLost, clearAdminLostIfAdmin } = require('./workspace-admin-flag');
 
 const SOURCE_ENTRA = 'entra';
 
@@ -170,6 +171,7 @@ async function syncEntraRoles(db, userId, roleClaims, opts = {}) {
           await tx
             .prepare('INSERT INTO workspace_members (workspace_id, user_id, role, custom_role_id, source) VALUES (?, ?, ?, ?, ?)')
             .run(t.workspace_id, userId, t.role, t.custom_role_id || null, SOURCE_ENTRA);
+          await clearAdminLostIfAdmin(tx, t.workspace_id, t.role);
           summary.added.push(key);
         } else if (row.source !== SOURCE_ENTRA) {
           summary.skipped_manual.push(key);
@@ -177,6 +179,7 @@ async function syncEntraRoles(db, userId, roleClaims, opts = {}) {
           await tx
             .prepare("UPDATE workspace_members SET role = ?, custom_role_id = ? WHERE workspace_id = ? AND user_id = ? AND source = 'entra'")
             .run(t.role, t.custom_role_id || null, t.workspace_id, userId);
+          await clearAdminLostIfAdmin(tx, t.workspace_id, t.role);
           summary.updated.push(key);
         }
       }
@@ -215,6 +218,8 @@ async function syncEntraRoles(db, userId, roleClaims, opts = {}) {
           .get(r.workspace_id);
         if (!left) withoutAdmin.push(r.workspace_id);
       }
+      // Ref 7: flag them (workspaces.admin_lost_at) for the org owners' and admins' warning.
+      await markAdminLost(tx, withoutAdmin);
       if (withoutAdmin.length) {
         console.warn(`[entra-role-sync] workspace(s) left without a workspace_admin: ${withoutAdmin.join(', ')}`);
       }

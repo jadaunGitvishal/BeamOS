@@ -246,6 +246,9 @@ CREATE TABLE IF NOT EXISTS workspaces (
     billing_notes         TEXT,
     billing_contact_email VARCHAR(255),
     billing_contract_ref  VARCHAR(255),
+    -- Ref 7: set when the Entra role sync removed or demoted this workspace's last
+    -- workspace_admin; cleared when an admin is appointed. Drives /me needs_admin.
+    admin_lost_at         BIGINT NULL,
     created_at            BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     updated_at            BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     UNIQUE(organization_id, slug),
