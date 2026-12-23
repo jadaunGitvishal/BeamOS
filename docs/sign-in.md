@@ -211,13 +211,38 @@ and the field-tech app then ask for a code and send:
 | `429` | 5 wrong codes: this account is locked for 15 minutes (or more than 10 requests a minute from one address) | say so |
 | `403` | deactivated, or `SSO_REQUIRED` | back to the password form with the message |
 
-Each authenticator code works once: a code from a step that was already used
-is refused, also on a new sign-in. Each recovery code works once.
+### Each code works once
 
-The wrong-code lockout counts per account (not per `mfa_token`), so signing in
-again with the password doesn't reset it, and it also blocks recovery codes. A
-successful code clears the count. Like the failed sign-in limit, the count is
-kept in the server process's memory: it is per process and resets on restart.
+An authenticator code works once: a code from a time step that was already used
+is refused, also on a new sign-in. A recovery code works once. This holds for
+two requests sent at the same moment with the same code: exactly one succeeds.
+
+Every route that accepts a code (`verify`, `enable`, `disable`,
+`recovery-codes/regenerate`) records it with a conditional `UPDATE` and checks
+the number of rows changed:
+
+- authenticator code: `UPDATE users SET totp_last_step = <step> WHERE id = ?
+  AND totp_last_step < <step>` (enable also requires two-factor still off and
+  the same secret);
+- recovery code: `UPDATE totp_recovery_codes SET used_at = ... WHERE user_id = ?
+  AND code_hash = ? AND used_at IS NULL`.
+
+Only the request whose `UPDATE` changed a row is accepted; the other gets the
+same answer as a wrong code.
+
+### Wrong-code lockout and request limits
+
+5 wrong codes lock the account's codes for 15 minutes. The count is per
+account (not per `mfa_token` or session) and shared by `POST /totp/verify`,
+`POST /totp/disable` and `POST /totp/recovery-codes/regenerate`: wrong codes on
+any of them add up, and while locked all three answer
+`429 { "error": "Too many invalid codes. Try again later." }`, for recovery codes
+too. Signing in again with the password doesn't reset it; a successful code
+does. Like the failed sign-in limit, the count is kept in the server process's
+memory: it is per process and resets on restart.
+
+On top of that, each of these three routes allows 10 requests a minute from one
+IP address (`429 { "error": "Too many requests, try again later" }`).
 
 ### Turning it on and off (Settings)
 
@@ -229,14 +254,66 @@ only. It uses these routes, all with the user's own session:
 | `GET /api/auth/totp/status` | `{ enabled, eligible, recovery_codes_remaining }` |
 | `POST /api/auth/totp/setup` | a new secret and its `otpauth://` URI; not active yet. `400` for a Google/Microsoft account, `409` when already on |
 | `POST /api/auth/totp/enable { code }` | confirms with a code from the app, turns it on and returns 10 recovery codes, **shown once**. `400 Invalid code` leaves it off |
-| `POST /api/auth/totp/disable { code }` | turns it off with an authenticator code or a recovery code; removes the secret and the recovery codes |
-| `POST /api/auth/totp/recovery-codes/regenerate { code }` | new recovery codes (authenticator code required); the old ones stop working |
+| `POST /api/auth/totp/disable { code }` | turns it off with an authenticator code or a recovery code; removes the secret and the recovery codes. `400 Invalid code`; `429` when locked |
+| `POST /api/auth/totp/recovery-codes/regenerate { code }` | new recovery codes (authenticator code required); the old ones stop working. `400 Invalid code`; `429` when locked |
 
 The QR code is drawn in the browser from the `otpauth://` URI
 (`frontend/vendor/qrcode.js`); the secret is not sent to any other service. The
 key is also shown as text for apps that can't scan. Recovery codes are stored
 as hashes and can't be shown again; the page offers Copy and Download while
 they are on screen.
+
+### Resetting another user's two-factor
+
+For a user who lost both the authenticator app and the recovery codes.
+
+**Users page** (Admin → All Users): a platform admin sees a **2FA** badge on
+accounts with two-factor on, and a **Reset 2FA** button. It calls:
+
+`DELETE /api/admin/users/:id/two-factor` → `200 { "id": "...", "changed": true }`
+
+- Platform admins only: `platform_operator`, organization admins and workspace
+  admins get `403`.
+- Not for the admin's own account: `400`. They turn it off in Settings with a
+  code.
+- `404` for an unknown user; `changed: false` when two-factor was already off
+  (nothing is written and the user's sessions are kept).
+
+**Server script**, for when no platform admin can sign in:
+
+```sh
+node scripts/reset-two-factor.js <email>
+```
+
+It prints what it did and nothing secret. Exit code `0` = reset or already off,
+`1` = no such account or an error.
+
+Both do the same thing ([`server/lib/two-factor-reset.js`](../server/lib/two-factor-reset.js)),
+in one transaction with the user's row locked:
+
+1. two-factor is turned off and the secret is removed;
+2. every recovery code is deleted;
+3. every session of the user is ended: `users.sessions_valid_after` is set to
+   now;
+4. the audit row is written: `admin_totp_reset`, details
+   `target: <email>, was_enabled: true, sessions ended, via: admin|script`. The
+   actor is the platform admin, or none for the script. If the audit row can't
+   be written, nothing changes (`503`).
+
+The user's wrong-code lockout is also cleared. The user can then sign in with
+the password alone and turn two-factor on again in Settings.
+
+**Ended sessions.** Every session token carries its issue time in milliseconds
+(`iat_ms`; older tokens count from the start of their `iat` second). A session
+issued at or before `sessions_valid_after` is refused on its next request with
+`401 { "code": "SESSION_ENDED", "error": "Your session has ended. Sign in again." }`.
+This applies to every sign-in method, wherever a session is accepted: API
+routes, screenshot and content links, and the dashboard socket. The admin
+route also closes the user's open dashboard sockets at once. The script runs
+outside the server process, so an open socket there closes when it next
+reconnects. The web app signs out and shows the message on the sign-in page. A
+sign-in waiting at the code step also stops working, because two-factor is off.
+API tokens are not sessions and are not affected.
 
 ### Change Password
 

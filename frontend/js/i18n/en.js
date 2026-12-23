@@ -139,6 +139,12 @@ export default {
   "twofa.toast_off": "Two-factor authentication is off",
   "twofa.toast_regen": "New recovery codes created",
   "twofa.load_failed": "Could not load two-factor settings",
+  "twofa.admin_badge": "2FA",
+  "twofa.admin_badge_title": "Two-factor authentication is on",
+  "twofa.admin_reset": "Reset 2FA",
+  "twofa.admin_reset_confirm": "Turn off two-factor authentication for {email}?\n\nUse this when they lost their phone and their recovery codes. Their recovery codes are deleted and they are signed out everywhere. They can then sign in with their password alone and turn two-factor on again in Settings.",
+  "twofa.admin_reset_done": "Two-factor authentication turned off for {email}. They have been signed out.",
+  "twofa.admin_reset_already_off": "Two-factor authentication was already off for {email}.",
 
   // Mobile number field (components/phone-input.js)
   "phone.label": "Mobile number",

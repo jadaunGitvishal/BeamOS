@@ -22,6 +22,11 @@
 // API tokens, SCIM tokens and Entra service principals never reach this: they are
 // not session JWTs.
 //
+// Ended sessions. users.sessions_valid_after (epoch ms) ends every session issued at
+// or before it, whatever the sign-in method: set when a platform admin resets the
+// user's two-factor authentication (lib/two-factor-reset.js). Refused with
+// SESSION_ENDED; the reset itself is the audit row.
+//
 // A refusal is audited ('auth:session_refused') at most once per session: the session
 // id goes into session_refusals with INSERT IGNORE, and only the insert that adds the
 // row writes the audit entry.
@@ -37,6 +42,27 @@ const SSO_REQUIRED_SESSION = {
   code: 'SSO_REQUIRED',
   error: 'Your organization requires Microsoft sign-in. Sign in with Microsoft to continue.',
 };
+
+const SESSION_ENDED = {
+  code: 'SESSION_ENDED',
+  error: 'Your session has ended. Sign in again.',
+};
+
+// When the session was issued, in ms: the iat_ms claim, or for a token issued before
+// that claim existed, the start of its iat second (so a same-second token counts as
+// issued before a reset in that second, never after).
+function issuedAtMs(decoded) {
+  if (Number.isFinite(decoded.iat_ms)) return decoded.iat_ms;
+  return (Number(decoded.iat) || 0) * 1000;
+}
+
+// The user's sessions_valid_after: from the row the caller already read when it
+// carries the column, else one query (e.g. the socket recheck).
+async function sessionsValidAfter(db, user) {
+  if (user && user.sessions_valid_after !== undefined) return user.sessions_valid_after;
+  const row = await db.prepare('SELECT sessions_valid_after FROM users WHERE id = ?').get(user.id);
+  return row ? row.sessions_valid_after : null;
+}
 
 // The session's id: the sid claim, or for a token issued before sid existed, one
 // derived from the user and the token's issue time. /switch-workspace copies it into
@@ -74,10 +100,13 @@ async function recordRefusalOnce(db, user, decoded, ip) {
   }
 }
 
-// null when the session may be used, else the 401 body (SSO_REQUIRED_SESSION).
+// null when the session may be used, else the 401 body (SESSION_ENDED or
+// SSO_REQUIRED_SESSION).
 // user: { id, role } read from the DB for this request. decoded: the verified JWT.
 async function sessionRefusal(db, user, decoded, { ip = null } = {}) {
   if (decoded.recovery) return null;
+  const endedAt = await sessionsValidAfter(db, user);
+  if (endedAt != null && issuedAtMs(decoded) <= Number(endedAt)) return SESSION_ENDED;
   const method = decoded.auth_method || null;
   if (method === 'microsoft' || method === 'recovery') return null; // allowed everywhere, no query
   if (!(await isSsoOnlyUser(db, user))) return null;
@@ -118,6 +147,8 @@ module.exports = {
   AUTH_METHODS,
   SSO_ONLY_METHODS,
   SSO_REQUIRED_SESSION,
+  SESSION_ENDED,
+  issuedAtMs,
   sessionIdOf,
   sessionRefusal,
   closeRefusedSockets,

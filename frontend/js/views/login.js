@@ -284,7 +284,7 @@ function setupHandlers(config, isSetup) {
   try {
     const stored = JSON.parse(sessionStorage.getItem("signout_reason") || "null");
     if (stored && stored.message && Date.now() - stored.at < 60000) {
-      showAuthError({ code: "SSO_REQUIRED", error: stored.message });
+      showAuthError({ code: stored.code || "SSO_REQUIRED", error: stored.message });
     } else if (stored) {
       sessionStorage.removeItem("signout_reason");
     }

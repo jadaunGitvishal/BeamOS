@@ -495,6 +495,10 @@ app.use("/api/auth/register", rateLimit(60000, 5)); // 5 registrations per minut
 // 6-digit code. Cap attempts/min here; the per-user lockout (lib/totp-lockout) sits
 // on top in the handler.
 app.use("/api/auth/totp/verify", rateLimit(60000, 10));
+// The other routes that accept a two-factor code: same per-address cap. They share
+// the per-account wrong-code lockout with /totp/verify (routes/auth.js).
+app.use("/api/auth/totp/disable", rateLimit(60000, 10));
+app.use("/api/auth/totp/recovery-codes/regenerate", rateLimit(60000, 10));
 // Admin password-reset endpoint: even if an admin's session is compromised,
 // cap the blast radius to 20 resets/min/IP. Express matches the longest
 // path prefix first, so this fires before /api/auth catches the request.

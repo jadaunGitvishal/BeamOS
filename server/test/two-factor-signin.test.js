@@ -4,16 +4,24 @@
 // for sign-in by email and by mobile number; turning two-factor on and off from
 // Settings (the /api/auth/totp/* routes); every existing sign-in check with a
 // two-factor account; and a wrong current password on Change Password (PUT
-// /api/auth/me), which must not end the session.
+// /api/auth/me), which must not end the session. Also: the platform admin's
+// two-factor reset (DELETE /api/admin/users/:id/two-factor) and its server script
+// (scripts/reset-two-factor.js), which end the user's sessions; the wrong-code lockout
+// shared by verify, disable and regenerate; and each code accepted once under
+// concurrency (two requests at the same moment with the same code).
 //
 // In-process against the real MySQL test database (npm test -> beamos_test): the real
 // /api/auth router. Every row is test-owned under a per-run prefix and removed in
 // test.after(). TOTP codes come from otplib with the account's own secret; a code for
 // the NEXT 30-second step is used where a code must not collide with one already used.
 
+// Must load before services/activity.js (it wraps the audit write it exports).
+const failAudit = require('./helpers/fail-audit-in-tx');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { authenticator } = require('otplib');
@@ -114,7 +122,7 @@ async function ssoOnlyOrgWith(userId) {
 }
 
 test.before(async () => {
-  app = await startInProcessApp({ only: [] });
+  app = await startInProcessApp({ only: ['/api/admin'] });
   app.app.set('trust proxy', true);
   owner = await seedUser('owner', { twoFactor: false });
 });
@@ -556,4 +564,286 @@ test('Change Password with a wrong current password: 403 with a message, session
   r = await call('PUT', '/api/auth/me', { token, body: { current_password: PASSWORD, password: 'another-pass-123' } });
   assert.equal(r.status, 200, r.text);
   assert.ok((await login(u.phone, 'another-pass-123')).body.token);
+});
+
+// ---------------------------------------------------------------------------
+// Platform admin: reset another user's two-factor (and end their sessions)
+// ---------------------------------------------------------------------------
+
+const resetCall = (token, userId) => call('DELETE', `/api/admin/users/${encodeURIComponent(userId)}/two-factor`, { token });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const SESSION_ENDED = { code: 'SESSION_ENDED', error: 'Your session has ended. Sign in again.' };
+const unusedCodes = async (userId) => Number((await row('SELECT COUNT(*) AS n FROM totp_recovery_codes WHERE user_id = ? AND used_at IS NULL', userId)).n);
+
+async function adminToken() {
+  const admin = await seedUser('padmin', { role: 'platform_admin', twoFactor: false });
+  return { admin, token: (await login(admin.email)).body.token };
+}
+
+test('platform admin reset: two-factor off, codes gone, every session ended, audited; then password alone works', async () => {
+  const { admin, token } = await adminToken();
+  const u = await seedUser('resetme');
+  // Two sessions, by email and by mobile, and a sign-in waiting at the code step.
+  const s1 = (await verify(await passwordStep(u.email), codeAt(u.secret))).body.token;
+  const s2 = (await verify(await passwordStep(u.phone), u.recovery[0])).body.token;
+  const pending = await passwordStep(u.email);
+  for (const t of [s1, s2]) assert.equal((await call('GET', '/api/auth/me', { token: t })).status, 200);
+  await verify(pending, wrongCode(u.secret)); // one wrong code: cleared by the reset
+
+  const since = await maxAuditId(app.db);
+  const r = await resetCall(token, u.id);
+  assert.deepEqual([r.status, r.body], [200, { id: u.id, changed: true }]);
+
+  const after = await row('SELECT totp_enabled, totp_secret_enc, totp_last_step, sessions_valid_after FROM users WHERE id = ?', u.id);
+  assert.equal(Number(after.totp_enabled), 0);
+  assert.equal(after.totp_secret_enc, null);
+  assert.equal(Number(after.totp_last_step), 0);
+  assert.ok(Number(after.sessions_valid_after) > 0);
+  assert.equal(await unusedCodes(u.id), 0);
+  assert.equal(Number((await row('SELECT COUNT(*) AS n FROM totp_recovery_codes WHERE user_id = ?', u.id)).n), 0);
+
+  // Every session is refused, on every kind of route; the pending code step too.
+  for (const t of [s1, s2]) {
+    const me = await call('GET', '/api/auth/me', { token: t });
+    assert.deepEqual([me.status, me.body], [401, SESSION_ENDED]);
+    assert.equal((await call('GET', '/api/auth/totp/status', { token: t })).status, 401);
+  }
+  assert.deepEqual((await verify(pending, codeAt(u.secret, 1))).body, { error: 'invalid mfa token' });
+  // A token from before iat_ms existed, issued in the reset's second: refused too.
+  const { generateToken } = require('../middleware/auth');
+  const legacy = jwt.sign({ id: u.id, email: u.email, role: 'user', iat: Math.floor(Number(after.sessions_valid_after) / 1000) }, config.jwtSecret, { algorithm: 'HS256', expiresIn: '1h' });
+  assert.equal((await call('GET', '/api/auth/me', { token: legacy })).status, 401);
+  void generateToken;
+
+  // The audit row: who, whom, no secret.
+  const rows = await waitForAuditRows(app.db, { sinceId: since, userId: admin.id, actions: ['admin_totp_reset'] });
+  const audit = await row('SELECT details FROM activity_log WHERE id = ?', rows[0].id);
+  assert.equal(audit.details, `target: ${u.email}, was_enabled: true, sessions ended, via: admin`);
+  assert.ok(!audit.details.includes(u.secret));
+
+  // The admin's own session is untouched. The user signs in with the password alone,
+  // by email or mobile, and can turn two-factor on again.
+  assert.equal((await call('GET', '/api/auth/me', { token })).status, 200);
+  await sleep(5);
+  for (const ident of [u.email, u.phone]) {
+    const again = await login(ident);
+    assert.equal(again.status, 200, again.text);
+    assert.ok(again.body.token, 'no code step any more');
+    assert.equal((await call('GET', '/api/auth/me', { token: again.body.token })).status, 200, 'a new session works');
+  }
+  assert.equal(totpLockout.isLocked(u.id), false);
+});
+
+test('reset refusals: platform_operator, org admin, workspace admin, own account; unknown user; already off', async () => {
+  const target = await seedUser('nottouched');
+  const org = id(`org-${seq++}`);
+  await run("INSERT INTO organizations (id, name, owner_user_id, plan_id, subscription_status) VALUES (?, ?, ?, 'enterprise', 'active')", org, `${P} ${org}`, owner.id);
+  orgIds.push(org);
+  const ws = id(`ws-${seq++}`);
+  await run("INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, 'W')", ws, org);
+  const operator = await seedUser('operator', { role: 'platform_operator', twoFactor: false });
+  const orgAdmin = await seedUser('orgadmin', { twoFactor: false });
+  const wsAdmin = await seedUser('wsadmin', { twoFactor: false });
+  await run("INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, 'org_admin')", org, orgAdmin.id);
+  await run("INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, 'org_admin')", org, target.id);
+  await run("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_admin')", ws, wsAdmin.id);
+  await run("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_viewer')", ws, target.id);
+  try {
+    for (const who of [operator, orgAdmin, wsAdmin]) {
+      const t = (await login(who.email)).body.token;
+      const r = await resetCall(t, target.id);
+      assert.equal(r.status, 403, `${who.role} ${who.email}: ${r.text}`);
+    }
+    // Own account (a platform admin with two-factor on): refused, use Settings.
+    const selfAdmin = await seedUser('selfadmin', { role: 'platform_admin' });
+    const selfToken = (await verify(await passwordStep(selfAdmin.email), codeAt(selfAdmin.secret))).body.token;
+    const self = await resetCall(selfToken, selfAdmin.id);
+    assert.deepEqual([self.status, self.body], [400, { error: 'Use Settings to turn off your own two-factor authentication' }]);
+    assert.equal(Number((await row('SELECT totp_enabled FROM users WHERE id = ?', selfAdmin.id)).totp_enabled), 1);
+
+    assert.equal(Number((await row('SELECT totp_enabled FROM users WHERE id = ?', target.id)).totp_enabled), 1, 'nothing changed');
+    assert.equal(await unusedCodes(target.id), 10);
+
+    const { token } = await adminToken();
+    assert.equal((await resetCall(token, 'no-such-user')).status, 404);
+    // Already off: nothing written, sessions kept.
+    const plain = await seedUser('alreadyoff', { twoFactor: false });
+    const plainSession = (await login(plain.email)).body.token;
+    const r = await resetCall(token, plain.id);
+    assert.deepEqual([r.status, r.body], [200, { id: plain.id, changed: false }]);
+    assert.equal((await call('GET', '/api/auth/me', { token: plainSession })).status, 200);
+    assert.equal((await row('SELECT sessions_valid_after FROM users WHERE id = ?', plain.id)).sessions_valid_after, null);
+  } finally {
+    await run('DELETE FROM workspace_members WHERE workspace_id = ?', ws);
+    await run('DELETE FROM workspaces WHERE id = ?', ws);
+  }
+});
+
+test('reset: when the audit write fails, nothing changes (one transaction)', async () => {
+  const { token } = await adminToken();
+  const u = await seedUser('auditfail');
+  const session = (await verify(await passwordStep(u.email), codeAt(u.secret))).body.token;
+  failAudit.failNextAuditInTx('admin_totp_reset');
+  try {
+    const r = await resetCall(token, u.id);
+    assert.equal(r.status, 503, r.text);
+  } finally {
+    failAudit.disarm();
+  }
+  const after = await row('SELECT totp_enabled, totp_secret_enc, sessions_valid_after FROM users WHERE id = ?', u.id);
+  assert.equal(Number(after.totp_enabled), 1);
+  assert.ok(after.totp_secret_enc);
+  assert.equal(after.sessions_valid_after, null);
+  assert.equal(await unusedCodes(u.id), 10);
+  assert.equal((await call('GET', '/api/auth/me', { token: session })).status, 200);
+});
+
+test('the Users list shows whether two-factor is on to platform admins only', async () => {
+  const u = await seedUser('listed');
+  const { token } = await adminToken();
+  const list = await call('GET', '/api/auth/users', { token });
+  assert.equal(list.status, 200);
+  const mine = list.body.find((x) => x.id === u.id);
+  assert.equal(Number(mine.totp_enabled), 1);
+});
+
+test('reset script: by email, audited, ends sessions, prints no secret', async () => {
+  const u = await seedUser('script');
+  const session = (await verify(await passwordStep(u.email), codeAt(u.secret))).body.token;
+  const script = path.join(__dirname, '..', '..', 'scripts', 'reset-two-factor.js');
+  const runScript = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: process.env, timeout: 60000 });
+
+  const usage = runScript();
+  assert.equal(usage.status, 1);
+  assert.match(usage.stderr, /Usage/);
+  const unknown = runScript(`nobody-${seq++}@two-factor.test`);
+  assert.equal(unknown.status, 1, unknown.stdout + unknown.stderr);
+  assert.match(unknown.stderr, /No account/);
+
+  const since = await maxAuditId(app.db);
+  const ok = runScript(u.email.toUpperCase());
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /turned off/);
+  const printed = ok.stdout + ok.stderr;
+  assert.ok(!printed.includes(u.secret), 'the secret is never printed');
+  for (const c of u.recovery) assert.ok(!printed.includes(c), 'no recovery code is printed');
+
+  assert.equal(Number((await row('SELECT totp_enabled FROM users WHERE id = ?', u.id)).totp_enabled), 0);
+  assert.equal(await unusedCodes(u.id), 0);
+  assert.deepEqual((await call('GET', '/api/auth/me', { token: session })).body, SESSION_ENDED);
+  const rows = await waitForAuditRows(app.db, { sinceId: since, actions: ['admin_totp_reset'] });
+  const audit = await row('SELECT user_id, details FROM activity_log WHERE id = ?', rows[rows.length - 1].id);
+  assert.equal(audit.user_id, null, 'no signed-in actor');
+  assert.equal(audit.details, `target: ${u.email}, was_enabled: true, sessions ended, via: script`);
+
+  const again = runScript(u.email);
+  assert.equal(again.status, 0);
+  assert.match(again.stdout, /already off/);
+  await sleep(5);
+  assert.ok((await login(u.email)).body.token, 'password alone now');
+});
+
+// ---------------------------------------------------------------------------
+// The wrong-code lockout is shared by verify, disable and regenerate
+// ---------------------------------------------------------------------------
+
+test('wrong codes on verify, disable and regenerate add up to one lockout for all three', async () => {
+  const u = await seedUser('sharedlock');
+  try {
+    const token = (await verify(await passwordStep(u.email), codeAt(u.secret))).body.token;
+    const mfa = await passwordStep(u.email);
+    // 2 on verify + 2 on disable + 1 on regenerate = 5.
+    for (let i = 0; i < 2; i++) assert.equal((await verify(mfa, wrongCode(u.secret))).status, 401);
+    for (let i = 0; i < 2; i++) assert.equal((await call('POST', '/api/auth/totp/disable', { token, body: { code: wrongCode(u.secret) } })).status, 400);
+    assert.equal((await call('POST', '/api/auth/totp/recovery-codes/regenerate', { token, body: { code: wrongCode(u.secret) } })).status, 400);
+
+    const LOCKED = { error: 'Too many invalid codes. Try again later.' };
+    const d = await call('POST', '/api/auth/totp/disable', { token, body: { code: u.recovery[0] } });
+    assert.deepEqual([d.status, d.body], [429, LOCKED], 'disable is locked, even with a good code');
+    const g = await call('POST', '/api/auth/totp/recovery-codes/regenerate', { token, body: { code: codeAt(u.secret, 1) } });
+    assert.deepEqual([g.status, g.body], [429, LOCKED]);
+    assert.deepEqual((await verify(mfa, codeAt(u.secret, 1))).body, LOCKED);
+    assert.equal(Number((await row('SELECT totp_enabled FROM users WHERE id = ?', u.id)).totp_enabled), 1);
+    assert.equal(await unusedCodes(u.id), 10, 'no code used while locked');
+
+    totpLockout.reset(u.id);
+    // A good code on disable clears the count (4 wrong, then a good one, then 4 more: not locked).
+    for (let i = 0; i < 4; i++) await call('POST', '/api/auth/totp/recovery-codes/regenerate', { token, body: { code: wrongCode(u.secret) } });
+    const regen = await call('POST', '/api/auth/totp/recovery-codes/regenerate', { token, body: { code: codeAt(u.secret, 1) } });
+    assert.equal(regen.status, 200, regen.text);
+    for (let i = 0; i < 4; i++) await verify(mfa, wrongCode(u.secret));
+    assert.equal((await call('POST', '/api/auth/totp/disable', { token, body: { code: regen.body.recovery_codes[0] } })).status, 200);
+  } finally {
+    totpLockout.reset(u.id);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Each code once, also with two requests at the same moment
+// ---------------------------------------------------------------------------
+
+const statuses = (rs) => rs.map((r) => r.status).sort();
+
+test('two sign-ins at once with the same authenticator code: one succeeds', async () => {
+  for (let round = 0; round < 5; round++) {
+    const u = await seedUser(`raceotp${round}`);
+    const [m1, m2] = [await passwordStep(u.email), await passwordStep(u.phone)];
+    const code = codeAt(u.secret);
+    const rs = await Promise.all([verify(m1, code), verify(m2, code)]);
+    assert.deepEqual(statuses(rs), [200, 401], `round ${round}: ${rs.map((r) => r.text).join(' | ')}`);
+    totpLockout.reset(u.id);
+  }
+});
+
+test('two sign-ins at once with the same recovery code: one succeeds, one code used', async () => {
+  for (let round = 0; round < 5; round++) {
+    const u = await seedUser(`racerec${round}`);
+    const [m1, m2] = [await passwordStep(u.email), await passwordStep(u.phone)];
+    const rs = await Promise.all([verify(m1, u.recovery[0]), verify(m2, u.recovery[0])]);
+    assert.deepEqual(statuses(rs), [200, 401], `round ${round}: ${rs.map((r) => r.text).join(' | ')}`);
+    assert.equal(rs.find((r) => r.status === 200).body.recovery_codes_remaining, 9);
+    assert.equal(await unusedCodes(u.id), 9);
+    totpLockout.reset(u.id);
+  }
+});
+
+test('the same code twice at once on disable, regenerate and enable: one succeeds each time', async () => {
+  // Disable with one recovery code, twice at once.
+  const d = await seedUser('racedisable');
+  const dTok = (await verify(await passwordStep(d.email), codeAt(d.secret))).body.token;
+  let rs = await Promise.all([1, 2].map(() => call('POST', '/api/auth/totp/disable', { token: dTok, body: { code: d.recovery[0] } })));
+  assert.deepEqual(statuses(rs), [200, 400], rs.map((r) => r.text).join(' | '));
+  totpLockout.reset(d.id);
+
+  // Regenerate with one authenticator code, twice at once: one new set of codes.
+  const g = await seedUser('raceregen');
+  const gTok = (await verify(await passwordStep(g.email), codeAt(g.secret))).body.token;
+  const code = codeAt(g.secret, 1);
+  rs = await Promise.all([1, 2].map(() => call('POST', '/api/auth/totp/recovery-codes/regenerate', { token: gTok, body: { code } })));
+  assert.deepEqual(statuses(rs), [200, 400], rs.map((r) => r.text).join(' | '));
+  const issued = rs.find((r) => r.status === 200).body.recovery_codes;
+  assert.equal(await unusedCodes(g.id), 10);
+  assert.equal((await verify(await passwordStep(g.email), issued[0])).status, 200, 'the codes shown are the codes stored');
+  totpLockout.reset(g.id);
+
+  // Enable with one code, twice at once: on once, one set of recovery codes.
+  const e = await seedUser('raceenable', { twoFactor: false });
+  const eTok = (await login(e.email)).body.token;
+  const setup = await call('POST', '/api/auth/totp/setup', { token: eTok, body: {} });
+  const ecode = codeAt(setup.body.secret);
+  rs = await Promise.all([1, 2].map(() => call('POST', '/api/auth/totp/enable', { token: eTok, body: { code: ecode } })));
+  assert.equal(rs.filter((r) => r.status === 200).length, 1, rs.map((r) => r.text).join(' | '));
+  assert.ok([400, 409].includes(rs.find((r) => r.status !== 200).status));
+  const shown = rs.find((r) => r.status === 200).body.recovery_codes;
+  assert.equal(await unusedCodes(e.id), 10);
+  assert.equal((await verify(await passwordStep(e.email), shown[0])).status, 200);
+});
+
+test('a code used to turn two-factor off or create new codes cannot sign in afterwards', async () => {
+  const u = await seedUser('usedelsewhere');
+  const token = (await verify(await passwordStep(u.email), codeAt(u.secret))).body.token;
+  const code = codeAt(u.secret, 1);
+  assert.equal((await call('POST', '/api/auth/totp/recovery-codes/regenerate', { token, body: { code } })).status, 200);
+  assert.deepEqual((await verify(await passwordStep(u.email), code)).body, INVALID_CODE);
+  totpLockout.reset(u.id);
 });

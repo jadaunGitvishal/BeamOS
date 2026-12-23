@@ -116,6 +116,9 @@ const REQUIRED_COLUMNS = [
   // un-migrated DB would 500 every authed request. Nullable, no default - NULL =
   // active, so every pre-existing account stays active after the repair.
   ['users', 'deactivated_at', "ALTER TABLE users ADD COLUMN deactivated_at BIGINT NULL"],
+  // Two-factor reset ends the user's sessions: requireAuth SELECTs this on every
+  // request. Nullable, no default - NULL = no session ended, today's behaviour.
+  ['users', 'sessions_valid_after', "ALTER TABLE users ADD COLUMN sessions_valid_after BIGINT NULL"],
   // Ref 8: SCIM round-trip identifiers. routes/scim.js SELECTs/writes both on
   // every SCIM call. Nullable - NULL for any account SCIM never touched.
   ['users', 'scim_external_id', "ALTER TABLE users ADD COLUMN scim_external_id VARCHAR(255) NULL"],

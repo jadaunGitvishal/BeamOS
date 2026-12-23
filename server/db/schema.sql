@@ -103,6 +103,10 @@ CREATE TABLE IF NOT EXISTS users (
     -- identity), so setting it revokes existing sessions instantly, not at next
     -- login. Written by SCIM (routes/scim.js) via lib/user-deactivation.js.
     deactivated_at  BIGINT,
+    -- Sessions issued at or before this time (epoch MILLISECONDS) are refused on their
+    -- next request (lib/session-policy.js). Set when a platform admin resets the user's
+    -- two-factor authentication. NULL = no session ended this way.
+    sessions_valid_after BIGINT NULL,
     -- Ref 8 (SCIM): the IdP's own identifiers, stored VERBATIM so they round-trip
     -- exactly as sent (Microsoft's SCIM guidance: "Values sent should be stored in
     -- the same format they were sent"). email stays the lowercased login key;

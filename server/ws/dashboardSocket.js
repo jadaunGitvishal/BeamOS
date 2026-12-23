@@ -44,7 +44,7 @@ module.exports = function setupDashboardSocket(io) {
     // disconnectUserSockets), since this middleware only runs once per connection.
     // Ref 7: the platform role comes from the DB, not the token (sessionUser).
     // The session rule (lib/session-policy.js) applies here as on HTTP; a refused
-    // session gets the error 'SSO_REQUIRED' so the client signs out. The claims are
+    // session gets the error 'SSO_REQUIRED' or 'SESSION_ENDED' so the client signs out. The claims are
     // kept so the rule can be re-checked on an open socket (closeRefusedSockets).
     let session;
     try {
@@ -52,7 +52,7 @@ module.exports = function setupDashboardSocket(io) {
     } catch {
       return next(new Error('Authentication unavailable'));
     }
-    if (!session.user) return next(new Error(session.code === 'SSO_REQUIRED' ? 'SSO_REQUIRED' : 'Invalid token'));
+    if (!session.user) return next(new Error(['SSO_REQUIRED', 'SESSION_ENDED'].includes(session.code) ? session.code : 'Invalid token'));
     socket.userId = session.user.id;
     socket.userRole = session.user.role;
     socket.sessionClaims = session.claims;

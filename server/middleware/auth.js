@@ -27,6 +27,9 @@ function generateToken(user, currentWorkspaceId, { authMethod = null, sid = null
     role: user.role,
     current_workspace_id: currentWorkspaceId || null,
     sid: sid || crypto.randomBytes(16).toString('hex'),
+    // Issue time in milliseconds (iat is whole seconds), so a session issued just
+    // before users.sessions_valid_after is told apart from one issued just after.
+    iat_ms: Date.now(),
   };
   if (authMethod) claims.auth_method = authMethod;
   if (exp) return jwt.sign({ ...claims, exp }, config.jwtSecret, { algorithm: 'HS256' });
@@ -90,7 +93,7 @@ const requireAuth = asyncHandler(async function requireAuth(req, res, next) {
   // accepts it. If this check is removed, password-alone yields a working session and
   // TOTP is bypassed. (Covered by the mfa_pending bite-test.)
   if (decoded.mfa_pending) return res.status(401).json({ error: 'mfa_required' });
-  const { deactivated_at, ...user } = await db.prepare('SELECT id, email, name, role, auth_provider, avatar_url, plan_id, email_alerts, must_change_password, deactivated_at FROM users WHERE id = ?').get(decoded.id) || {};
+  const { deactivated_at, sessions_valid_after, ...user } = await db.prepare('SELECT id, email, name, role, auth_provider, avatar_url, plan_id, email_alerts, must_change_password, deactivated_at, sessions_valid_after FROM users WHERE id = ?').get(decoded.id) || {};
   if (!user.id) return res.status(401).json({ error: 'User not found' });
   // Ref 5/8: deactivation is checked HERE, on every request, against the row just
   // read - not baked into the JWT - so a deactivated user's still-unexpired session
@@ -102,7 +105,7 @@ const requireAuth = asyncHandler(async function requireAuth(req, res, next) {
   // The session rule (lib/session-policy.js): e.g. an SSO-only organization's member
   // holding a password session. Checked on every request, so it applies as soon as
   // the organization turns SSO-only on or the user joins one.
-  const refusal = await sessionPolicy().sessionRefusal(db, user, decoded, { ip: clientIp(req) });
+  const refusal = await sessionPolicy().sessionRefusal(db, { ...user, sessions_valid_after }, decoded, { ip: clientIp(req) });
   if (refusal) return res.status(401).json(refusal);
   req.user = user;
   // This session's sign-in method, id and fixed end, for /switch-workspace.
@@ -145,7 +148,7 @@ async function sessionUser(token, { ip = null } = {}) {
 async function sessionUserFromClaims(decoded, { ip = null } = {}) {
   if (decoded.recovery) return { user: recoveryUser(decoded), claims: decoded };
   if (decoded.mfa_pending || !decoded.id) return { user: null, error: 'mfa_required' };
-  const row = await db.prepare('SELECT id, email, role, must_change_password, deactivated_at FROM users WHERE id = ?').get(decoded.id);
+  const row = await db.prepare('SELECT id, email, role, must_change_password, deactivated_at, sessions_valid_after FROM users WHERE id = ?').get(decoded.id);
   if (!row) return { user: null, error: 'User not found' };
   if (row.deactivated_at) return { user: null, error: 'account_deactivated' };
   // As in requireAuth (#7): until the forced password change is done, the session opens
@@ -177,10 +180,10 @@ const optionalAuth = asyncHandler(async function optionalAuth(req, res, next) {
     let user;
     if (decoded.recovery) user = recoveryUser(decoded);
     else {
-      const { deactivated_at, ...row } = await db.prepare('SELECT id, email, name, role, auth_provider, avatar_url, plan_id, deactivated_at FROM users WHERE id = ?').get(decoded.id) || {};
+      const { deactivated_at, sessions_valid_after, ...row } = await db.prepare('SELECT id, email, name, role, auth_provider, avatar_url, plan_id, deactivated_at, sessions_valid_after FROM users WHERE id = ?').get(decoded.id) || {};
       // Ref 5/8: a deactivated user's token is treated as no token at all.
       if (!row.id || deactivated_at) return next();
-      const refusal = await sessionPolicy().sessionRefusal(db, row, decoded, { ip: clientIp(req) });
+      const refusal = await sessionPolicy().sessionRefusal(db, { ...row, sessions_valid_after }, decoded, { ip: clientIp(req) });
       if (refusal) return res.status(401).json(refusal);
       user = row;
     }
