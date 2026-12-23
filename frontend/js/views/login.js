@@ -239,6 +239,14 @@ function setupHandlers(config, isSetup) {
     msBtn.focus();
   };
 
+  // The previous session was ended by the server because the organization requires
+  // Microsoft sign-in (js/api.js signOut). Say why, once.
+  const signoutReason = sessionStorage.getItem("signout_reason");
+  if (signoutReason) {
+    sessionStorage.removeItem("signout_reason");
+    showAuthError({ code: "SSO_REQUIRED", error: signoutReason });
+  }
+
   // Support token login
   document
     .getElementById("supportLoginBtn")

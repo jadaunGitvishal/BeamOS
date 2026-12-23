@@ -151,8 +151,9 @@ true`). The response never includes the tenant id.
 | Rule | Result |
 |---|---|
 | `SSO_TENANT_ID` not set on the server | Enabling returns `400`. Without it, the Microsoft login is not tenant-restricted, so there's nothing safe to require. The settings toggle is disabled with an explanation |
-| Caller's own account does not sign in with Microsoft (`auth_provider` is not `microsoft`) | Enabling returns `403` "Sign in with Microsoft before enabling SSO-only, so you don't lock yourself out." Platform admins are exempt |
-| Disabling | Always allowed for anyone who passes the org-admin check |
+| Caller's current session is not a verified Microsoft sign-in (`auth_method` is not `microsoft`, see *Sessions* below) | Enabling returns `403` "Sign in with Microsoft before enabling SSO-only, so you don't lock yourself out." Platform admins are exempt |
+| Disabling | Allowed for anyone who passes the org-admin check, from a session the rule below still accepts |
+| Turning it on | Open dashboard sockets whose session is now refused are closed straight away (event `session:ended`); HTTP requests are refused from their next call |
 
 **What members see.** A member is SSO-only if they belong to **any**
 organization with `sso_only = 1`, either directly (`organization_members`) or
@@ -170,6 +171,12 @@ wins. The check is [`lib/sso-policy.js`](../server/lib/sso-policy.js)
 - **Google login** (`POST /api/auth/google`): an existing SSO-only member gets
   the same `403 SSO_REQUIRED` before any session is issued. Signing up a new
   user with Google is unchanged.
+- **Microsoft login without `SSO_TENANT_ID`** (`POST /api/auth/microsoft`, the
+  unverified Graph path): an existing SSO-only member gets
+  `403 {"code":"SSO_UNVERIFIED","error":"… Contact your administrator."}`, with no
+  session and no account link. Audited as `auth:login_failed` with reason
+  `SSO required, Microsoft sign-in unverified`. See *If `SSO_TENANT_ID` is removed*
+  below.
 - **TOTP second step** (`POST /api/auth/totp/verify`) applies the same check.
   A TOTP user who got an `mfa_token` just before the org was switched to
   SSO-only gets `403 SSO_REQUIRED` with no session. The check runs before the
@@ -195,7 +202,8 @@ works, because password login only accepts `auth_provider = 'local'` accounts.
   They are the recovery path if the tenant is misconfigured or Entra is
   unavailable.
 - **Field technicians' phone OTP login** ([`routes/field-auth.js`](../server/routes/field-auth.js))
-  is not subject to the SSO-only check, but it is no longer a way around it.
+  is not subject to the SSO-only check, and its sessions (`auth_method`
+  `field_otp`) are kept, but it is no longer a way around it.
   The route is a dev/test placeholder that is **off by default**
   (`FIELD_OTP_ENABLED`, not mounted unless set) and **impossible in
   production** (the server refuses to start with it set under
@@ -208,11 +216,84 @@ works, because password login only accepts `auth_provider = 'local'` accounts.
   because password login refuses them (`SSO_REQUIRED`) and the OTP route is
   off in production. (Earlier versions of this note said the OTP login was
   "unchanged"; that was the bypass fixed here.)
-- **Existing sessions** are not logged out. They expire naturally (session
-  JWT lifetime, currently 7 days). To cut someone off immediately, deactivate
-  the account (Part 2).
+- **Existing sessions** are covered: see *Sessions* below.
 - **API tokens, SCIM tokens, Entra Service Principals and device auth** are
-  unaffected.
+  unaffected: they are not session JWTs.
+
+### Sessions
+
+**Sign-in method.** Every session JWT records how it was signed in, in the
+claim `auth_method`:
+
+| `auth_method` | Signed in with |
+|---|---|
+| `microsoft` | Microsoft, id_token verified against `SSO_TENANT_ID` |
+| `microsoft_unverified` | Microsoft without `SSO_TENANT_ID` (Graph profile only) |
+| `password` | email and password, with or without the TOTP step |
+| `google` | Google |
+| `field_otp` | field-technician phone OTP |
+| `recovery` | `scripts/reset-admin.js` recovery token |
+
+**The rule** ([`lib/session-policy.js`](../server/lib/session-policy.js)). A
+member of an SSO-only organization may only use `microsoft`, `field_otp` and
+`recovery` sessions. Platform admins are exempt. It is checked on **every
+request**, in one place used by `requireAuth`, `optionalAuth` and `sessionUser`
+(screenshot URLs, content files, the dashboard socket), and so by
+`/switch-workspace` as well. It therefore applies as soon as an organization turns
+SSO-only on, or a user joins an SSO-only organization, with no new sign-in.
+
+- A refused session gets `401 {"code":"SSO_REQUIRED","error":"Your organization requires Microsoft sign-in. Sign in with Microsoft to continue."}`.
+  The app and the dashboard sign the user out and show that message on the
+  sign-in page, with the Microsoft button highlighted. A refused socket
+  handshake fails with `SSO_REQUIRED`, with the same result.
+- Each refused session is audited **once** as `auth:session_refused`
+  (`SSO required (sign-in method: …)`), however often it is presented. The
+  session ids are kept in `session_refusals` until the session would have
+  expired.
+- **Tokens issued before `auth_method` existed** have no claim. For a
+  technician-only account (`users.role = 'user'`, only `field_technician` org
+  memberships, no workspace membership, no TOTP) such a token counts as
+  `field_otp`, so technicians stay signed in across the upgrade. For any other
+  member of an SSO-only organization it is refused, and they sign in again with
+  Microsoft.
+
+**Fixed session end.** A session ends at the time set at sign-in: 7 days, or
+`SSO_SESSION_HOURS` for a verified Microsoft sign-in. `POST
+/api/auth/switch-workspace` issues a token with the same `exp`, `auth_method` and
+session id (`sid`), so switching never extends a session. A token from before
+these claims keeps its own `exp` when switched.
+
+### If `SSO_TENANT_ID` is removed while SSO-only is on
+
+The server fails closed. It does not turn SSO-only off by itself (that would
+re-open password and Google sign-in) and it does not refuse to start (that would
+take every organization down).
+
+- Microsoft sign-in falls back to the unverified Graph path. SSO-only members are
+  refused there (`403 SSO_UNVERIFIED`, above), and any `microsoft_unverified`
+  session they might hold is refused by the session rule.
+- Sessions already verified before the change keep working until their fixed
+  end, then the member can't sign in again.
+- Password, Google and existing non-Microsoft sessions stay refused, as before.
+- Field technicians (`field_otp`) and platform admins are unaffected, and so are
+  organizations without SSO-only.
+- At startup the server logs a warning with the ids of the SSO-only
+  organizations (`[sso] SSO_TENANT_ID is not set …`).
+- Platform admins, and the owners and admins of each such organization, see a
+  warning in the app (`GET /api/auth/me` → `sso_unverified_organizations`).
+
+**Recovery**, either of:
+
+1. Restore `SSO_TENANT_ID` and restart the server. Members sign in with Microsoft
+   again.
+2. A platform admin signs in (password is fine; they are exempt) and turns
+   SSO-only off for the organization (*Settings → Authentication*, or
+   `PATCH /api/organizations/<org id>/auth-policy {"sso_only": false}`).
+
+An org owner or admin can turn it off too, but only from a session that is still
+valid, that is a verified Microsoft session signed in before `SSO_TENANT_ID` was
+removed and not yet past its end. Once that has ended, only a platform admin
+can.
 
 **Not verified without a real tenant.** The tests use self-signed id_tokens
 and a faked JWKS (see *What this does and doesn't prove*). An end-to-end run
@@ -476,7 +557,7 @@ their next attempt signs in normally.
 - Changes apply at the user's **next Microsoft sign-in**, not immediately.
 - A Microsoft session lasts at most **`SSO_SESSION_HOURS`** (default **12**,
   `0` = the normal 7 days), counted from sign-in; switching workspace doesn't
-  extend it. Until it ends, the user keeps the memberships they had. Membership checks read the
+  extend it (no session is extended by switching, see *Sessions*). Until it ends, the user keeps the memberships they had. Membership checks read the
   database on each request, so a removal or role change takes effect as soon
   as the user signs in again.
 - For leavers, don't wait for the next sign-in: deactivate them through SCIM

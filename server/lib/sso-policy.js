@@ -10,13 +10,14 @@
 // Platform admins (isPlatformRole) are always exempt - they are the recovery
 // path if the org's Entra tenant is misconfigured or unavailable.
 //
-// Enforced in routes/auth.js on the password (/login) and Google (/google)
-// paths, and used by /microsoft to link an existing password account on a
-// verified tenant id_token. Field-technician SMS OTP (routes/field-auth.js),
-// existing sessions, API / SCIM tokens and Entra service principals are
-// deliberately NOT covered.
+// Enforced at sign-in in routes/auth.js (password, TOTP, Google, unverified
+// Microsoft), used by /microsoft to link an existing password account on a
+// verified tenant id_token, and on every session request by lib/session-policy.js.
+// Field-technician OTP, API / SCIM tokens and Entra service principals are not
+// covered.
 
-const { isPlatformRole } = require('../middleware/auth');
+// Required lazily: middleware/auth loads lib/session-policy, which loads this file.
+const isPlatformRole = (role) => require('../middleware/auth').isPlatformRole(role);
 
 async function isSsoOnlyUser(db, user) {
   if (!user || !user.id) return false;

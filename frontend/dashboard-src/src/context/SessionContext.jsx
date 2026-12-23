@@ -1,5 +1,5 @@
 import { createContext, useCallback, useEffect, useRef, useState } from "react";
-import { apiFetch, UnauthenticatedError } from "../lib/api";
+import { apiFetch, UnauthenticatedError, unauthenticated } from "../lib/api";
 
 export const SessionContext = createContext(null);
 
@@ -74,7 +74,7 @@ export function SessionProvider({ children }) {
         },
         body: JSON.stringify({ workspace_id: newWs }),
       });
-      if (resp.status === 401) throw new UnauthenticatedError();
+      if (resp.status === 401) throw await unauthenticated(resp);
       if (!resp.ok) throw new Error(`switch-workspace -> ${resp.status}`);
       const sw = await resp.json();
       if (requestId !== switchRequestId.current) return null; // superseded by a later switch

@@ -914,6 +914,17 @@ CREATE TABLE IF NOT EXISTS app_locks (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 INSERT IGNORE INTO app_locks (name) VALUES ('platform_admins');
 
+-- Sessions the session rule refused (lib/session-policy.js), one row per session id,
+-- so each refused session is audited once however often it is presented. A row is
+-- deleted once the session has expired.
+CREATE TABLE IF NOT EXISTS session_refusals (
+    session_id VARCHAR(64) PRIMARY KEY,
+    user_id    VARCHAR(64) NOT NULL,
+    expires_at BIGINT NOT NULL,
+    created_at BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+    INDEX idx_session_refusals_expires (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- ===================== WHITE LABEL =====================
 
 CREATE TABLE IF NOT EXISTS white_labels (

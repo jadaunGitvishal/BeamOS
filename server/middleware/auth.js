@@ -1,7 +1,11 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const config = require('../config');
 const { db } = require('../db/database');
 const { asyncHandler } = require('../lib/async-handler');
+// Required lazily (lib/session-policy -> lib/sso-policy -> this file).
+const sessionPolicy = () => require('../lib/session-policy');
+const clientIp = (req) => require('../services/activity').getClientIp(req);
 
 // Phase 2.1: JWT now optionally carries the user's current workspace_id so
 // the tenancy middleware can resolve scope without an extra DB lookup on
@@ -9,12 +13,23 @@ const { asyncHandler } = require('../lib/async-handler');
 // recovery tokens) pass null and the tenancy resolver falls back to the
 // user's first accessible workspace.
 //
-// Ref 7: ssoUntil (epoch seconds) caps the session at a fixed end - see
-// config.ssoSessionHours. It is carried as sso_until so a token minted FROM this session
-// (switch-workspace) keeps the same end instead of starting a new one.
-function generateToken(user, currentWorkspaceId, { ssoUntil = null } = {}) {
-  const claims = { id: user.id, email: user.email, role: user.role, current_workspace_id: currentWorkspaceId || null };
-  if (ssoUntil) return jwt.sign({ ...claims, sso_until: ssoUntil, exp: ssoUntil }, config.jwtSecret, { algorithm: 'HS256' });
+// Session lifetime and sign-in method (lib/session-policy.js):
+// - authMethod: how the session was signed in, as claim auth_method.
+// - sid: the session's id. New at sign-in; /switch-workspace passes the old one on.
+// - exp: a fixed end (epoch seconds). Sign-in leaves it out (config.jwtExpiry from
+//   now, or the shorter config.ssoSessionHours for a verified Microsoft sign-in);
+//   /switch-workspace passes the current token's exp, so switching never extends a
+//   session.
+function generateToken(user, currentWorkspaceId, { authMethod = null, sid = null, exp = null } = {}) {
+  const claims = {
+    id: user.id,
+    email: user.email,
+    role: user.role,
+    current_workspace_id: currentWorkspaceId || null,
+    sid: sid || crypto.randomBytes(16).toString('hex'),
+  };
+  if (authMethod) claims.auth_method = authMethod;
+  if (exp) return jwt.sign({ ...claims, exp }, config.jwtSecret, { algorithm: 'HS256' });
   return jwt.sign(claims, config.jwtSecret, { algorithm: 'HS256', expiresIn: config.jwtExpiry });
 }
 
@@ -82,8 +97,16 @@ const requireAuth = asyncHandler(async function requireAuth(req, res, next) {
   // the must_change_password gate below. deactivated_at is stripped from req.user
   // so its shape is unchanged for every downstream handler.
   if (deactivated_at) return res.status(401).json({ error: 'account_deactivated' });
+  // The session rule (lib/session-policy.js): e.g. an SSO-only organization's member
+  // holding a password session. Checked on every request, so it applies as soon as
+  // the organization turns SSO-only on or the user joins one.
+  const refusal = await sessionPolicy().sessionRefusal(db, user, decoded, { ip: clientIp(req) });
+  if (refusal) return res.status(401).json(refusal);
   req.user = user;
-  req.ssoUntil = decoded.sso_until || null;
+  // This session's sign-in method, id and fixed end, for /switch-workspace.
+  req.authMethod = decoded.auth_method || null;
+  req.sessionId = sessionPolicy().sessionIdOf(decoded);
+  req.sessionExp = decoded.exp || null;
   // Tenancy middleware reads this on the resolver step.
   req.jwtWorkspaceId = decoded.current_workspace_id || null;
   // #7: enforce the forced first-login password change SERVER-SIDE (was a
@@ -103,15 +126,16 @@ const requireAuth = asyncHandler(async function requireAuth(req, res, next) {
 // (an <img> URL, public content, the dashboard socket). One place for the rules they
 // each used to copy: the role comes from the DB on every call, never from the token (a
 // demoted admin's token still says platform_admin until it expires), and a deactivated
-// user or a pre-TOTP token is no session. Returns { user } or { user: null, error }.
-async function sessionUser(token) {
+// user or a pre-TOTP token is no session. The session rule applies as in requireAuth.
+// Returns { user, claims } or { user: null, error[, code] }.
+async function sessionUser(token, { ip = null } = {}) {
   let decoded;
   try {
     decoded = verifyToken(token);
   } catch {
     return { user: null, error: 'Invalid or expired token' };
   }
-  if (decoded.recovery) return { user: recoveryUser(decoded) };
+  if (decoded.recovery) return { user: recoveryUser(decoded), claims: decoded };
   if (decoded.mfa_pending || !decoded.id) return { user: null, error: 'mfa_required' };
   const row = await db.prepare('SELECT id, email, role, must_change_password, deactivated_at FROM users WHERE id = ?').get(decoded.id);
   if (!row) return { user: null, error: 'User not found' };
@@ -119,7 +143,9 @@ async function sessionUser(token) {
   // As in requireAuth (#7): until the forced password change is done, the session opens
   // nothing but the profile routes - none of which come through here.
   if (row.must_change_password) return { user: null, error: 'password_change_required' };
-  return { user: { id: row.id, email: row.email, role: row.role } };
+  const refusal = await sessionPolicy().sessionRefusal(db, row, decoded, { ip });
+  if (refusal) return { user: null, error: refusal.error, code: refusal.code };
+  return { user: { id: row.id, email: row.email, role: row.role }, claims: decoded };
 }
 
 // Ref 5/8: shared message for LOGIN routes refusing a deactivated account (password,
@@ -128,27 +154,30 @@ async function sessionUser(token) {
 // enumeration oracle. Session requests get the terse 'account_deactivated' above.
 const ACCOUNT_DEACTIVATED_MESSAGE = 'This account has been deactivated. Contact your administrator.';
 
-// Optional auth - sets req.user if token present, continues either way
+// Optional auth - sets req.user if token present, continues either way. A session the
+// session rule refuses gets the same 401 as in requireAuth, so the client signs out.
 const optionalAuth = asyncHandler(async function optionalAuth(req, res, next) {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
+    let decoded;
     try {
-      const token = authHeader.split(' ')[1];
-      const decoded = verifyToken(token);
-      if (decoded.mfa_pending) return next(); // #100: pre-TOTP token is not a session
-      let user;
-      if (decoded.recovery) user = recoveryUser(decoded);
-      else {
-        const { deactivated_at, ...row } = await db.prepare('SELECT id, email, name, role, auth_provider, avatar_url, plan_id, deactivated_at FROM users WHERE id = ?').get(decoded.id) || {};
-        // Ref 5/8: a deactivated user's token is treated as no token at all.
-        if (!row.id || deactivated_at) return next();
-        user = row;
-      }
-      req.user = user;
-      req.jwtWorkspaceId = decoded.current_workspace_id || null;
+      decoded = verifyToken(authHeader.split(' ')[1]);
     } catch (err) {
-      // Token invalid, continue without user
+      return next(); // Token invalid, continue without user
     }
+    if (decoded.mfa_pending) return next(); // #100: pre-TOTP token is not a session
+    let user;
+    if (decoded.recovery) user = recoveryUser(decoded);
+    else {
+      const { deactivated_at, ...row } = await db.prepare('SELECT id, email, name, role, auth_provider, avatar_url, plan_id, deactivated_at FROM users WHERE id = ?').get(decoded.id) || {};
+      // Ref 5/8: a deactivated user's token is treated as no token at all.
+      if (!row.id || deactivated_at) return next();
+      const refusal = await sessionPolicy().sessionRefusal(db, row, decoded, { ip: clientIp(req) });
+      if (refusal) return res.status(401).json(refusal);
+      user = row;
+    }
+    req.user = user;
+    req.jwtWorkspaceId = decoded.current_workspace_id || null;
   }
   next();
 });

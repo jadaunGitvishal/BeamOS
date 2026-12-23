@@ -4,7 +4,7 @@ import { useApi } from "../hooks/useApi";
 import { usePeriod } from "../hooks/usePeriod";
 import { useBreadcrumb } from "../hooks/useBreadcrumb";
 import { useToast } from "../hooks/useToast";
-import { apiFetch, UnauthenticatedError } from "../lib/api";
+import { apiFetch, UnauthenticatedError, unauthenticated } from "../lib/api";
 import { n0, periodWindow, periodLabel, isoDateOnly, fmtCoords, fmtDate, osmUrl, timeAgo } from "../lib/format";
 import { isWeakSignal } from "../lib/risk";
 import { buildStatusStrip } from "../lib/transmissionStrip";
@@ -32,7 +32,7 @@ async function sendDeviceCommand(deviceId, type) {
     },
     body: JSON.stringify({ type }),
   });
-  if (resp.status === 401) throw new UnauthenticatedError();
+  if (resp.status === 401) throw await unauthenticated(resp);
   const json = await resp.json().catch(() => ({}));
   if (!resp.ok) throw new Error(json.error || `POST -> ${resp.status}`);
   return json;

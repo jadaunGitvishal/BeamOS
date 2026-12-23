@@ -476,6 +476,9 @@ The identity provider's revocation always applies. Then:
   members page.
 - The sync stamps the workspace (`workspaces.admin_lost_at`). The flag is kept
   on the workspace itself, not read back from the audit log, which is pruned.
+  Sign-ins that remove admins of the same workspace run one after another (the
+  sync locks the workspace row first), so two sign-ins removing its last two
+  admins at the same moment still flag it.
 - Until an admin is appointed, the app shows org owners and org admins a
   **warning banner** naming each such workspace, with a link to its members
   page. `GET /api/auth/me` marks those workspaces `needs_admin: true` in

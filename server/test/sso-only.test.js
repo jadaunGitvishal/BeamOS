@@ -323,16 +323,21 @@ test('microsoft: verified tenant id_token for an existing PASSWORD user in an SS
   assert.equal((await login(u.email)).status, 401);
 });
 
-test('microsoft: WITHOUT SSO_TENANT_ID (Graph path) -> password user in an SSO-only org still gets the 409', async () => {
+test('microsoft: WITHOUT SSO_TENANT_ID (Graph path) -> member of an SSO-only org refused: no session, no link, audited', async () => {
   const u = await registerUser('ssograph');
   await addWsMember(owner.workspaceId, u.id, 'workspace_viewer');
   await setSsoOnly(owner.orgId, true);
   configure({ tenant: '' });
   graphProfile = { id: 'graph-id-ssoonly', mail: u.email, displayName: 'G' };
   const r = await j('POST', '/api/auth/microsoft', { body: { access_token: 'graph-token' } });
-  assert.equal(r.status, 409);
-  assert.match(r.body.error, /log in with your password/);
-  assert.equal((await userRow(u.id)).auth_provider, 'local');
+  assert.equal(r.status, 403);
+  assert.equal(r.body.code, 'SSO_UNVERIFIED');
+  assert.match(r.body.error, /Contact your administrator/);
+  assert.equal(r.body.token, undefined);
+  const row = await userRow(u.id);
+  assert.equal(row.auth_provider, 'local', 'not linked');
+  assert.equal(row.provider_id, null);
+  assert.deepEqual((await failedLogins(u.email)).map((x) => x.details), [`${u.email} - SSO required, Microsoft sign-in unverified`]);
 });
 
 test('microsoft: tenant set, password user NOT in any SSO-only org -> still 409', async () => {
@@ -394,7 +399,7 @@ test('auth-policy: enabling by a PASSWORD-authenticated org owner -> 403 (lock-o
   assert.equal((await app.db.prepare('SELECT sso_only FROM organizations WHERE id = ?').get(owner.orgId)).sso_only, 0);
 });
 
-test('auth-policy: Microsoft-authenticated org admin enables (200 + audit); password owner disables (200 + audit)', async () => {
+test('auth-policy: Microsoft-authenticated org admin enables (200 + audit); the owner\'s password session ends; the admin disables (200 + audit)', async () => {
   const ms = await microsoftUser('ssopolms');
   await addOrgMember(owner.orgId, ms.id, 'org_admin');
   configure({ tenant: TENANT_ID });
@@ -412,20 +417,27 @@ test('auth-policy: Microsoft-authenticated org admin enables (200 + audit); pass
   // A no-op PATCH writes no audit row.
   assert.equal((await j('PATCH', policyPath(owner.orgId), { token: ms.token, body: { sso_only: true } })).status, 200);
 
-  // Disabling is always allowed - even for the password-authenticated owner, and
-  // even with SSO_TENANT_ID unset.
+  // The owner's password session is now refused (lib/session-policy.js), so it can't
+  // disable SSO-only either.
+  const refused = await j('PATCH', policyPath(owner.orgId), { token: owner.token, body: { sso_only: false } });
+  assert.equal(refused.status, 401);
+  assert.equal(refused.body.code, 'SSO_REQUIRED');
+
+  // Disabling is allowed from any session the policy accepts - here the admin's verified
+  // Microsoft session, even with SSO_TENANT_ID unset.
   configure({ tenant: '' });
-  const off = await j('PATCH', policyPath(owner.orgId), { token: owner.token, body: { sso_only: false } });
+  const off = await j('PATCH', policyPath(owner.orgId), { token: ms.token, body: { sso_only: false } });
   assert.equal(off.status, 200, JSON.stringify(off.body));
   assert.equal(off.body.sso_only, false);
   assert.equal((await login(member.email)).status, 200);
+  assert.equal((await j('GET', policyPath(owner.orgId), { token: owner.token })).status, 200, 'owner session usable again');
 
   const audit = await app.db
     .prepare("SELECT user_id, details FROM activity_log WHERE action = 'org_sso_only_changed' AND details LIKE ? ORDER BY id")
     .all(`%(${owner.orgId})%`);
   assert.deepEqual(audit.map((r) => [r.user_id, r.details.split(', sso_only: ')[1]]), [
     [ms.id, 'false -> true'],
-    [owner.id, 'true -> false'],
+    [ms.id, 'true -> false'],
   ]);
 });
 

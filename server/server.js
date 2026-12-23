@@ -594,8 +594,8 @@ app.get(
     if (!token)
       return res.status(401).json({ error: "Authentication required" });
     // Same session rules as requireAuth (deactivated, pre-TOTP), role read from the DB.
-    const { user, error } = await sessionUser(String(token));
-    if (!user) return res.status(401).json({ error });
+    const { user, error, code } = await sessionUser(String(token), { ip: getClientIp(req) });
+    if (!user) return res.status(401).json(code ? { code, error } : { error });
     const { db: sdb } = require("./db/database");
     const device = await sdb
       .prepare("SELECT user_id, workspace_id FROM devices WHERE id = ?")
@@ -936,6 +936,20 @@ async function boot() {
   }
   const { db, initDb } = require("./db/database");
   await initDb();
+
+  // SSO-only organizations accept only Microsoft sign-ins verified against SSO_TENANT_ID
+  // (lib/session-policy.js). Without it their members can't sign in: say so loudly. Not a
+  // startup failure - that would take every organization down for one setting.
+  if (!config.ssoTenantId) {
+    const ssoOnly = await db.prepare("SELECT id FROM organizations WHERE sso_only = 1 ORDER BY id").all();
+    if (ssoOnly.length) {
+      console.warn(
+        `[sso] SSO_TENANT_ID is not set, so Microsoft sign-ins can't be verified: members of ` +
+          `${ssoOnly.length} SSO-only organization(s) can't sign in until it is restored or a ` +
+          `platform admin turns SSO-only off: ${ssoOnly.map((o) => o.id).join(", ")}`,
+      );
+    }
+  }
 
   // Setup WebSockets
   const setupWebSockets = require("./ws");

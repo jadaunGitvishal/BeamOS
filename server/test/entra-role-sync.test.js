@@ -324,3 +324,59 @@ test('audit: entra_role_sync entries carry ids and roles only (no claim values, 
   assert.equal(report.ok, true, JSON.stringify(report.failures));
   assert.ok(report.checked >= rows.length);
 });
+
+test('sync: two sign-ins at the same moment remove a workspace\'s last two admins -> the workspace is still flagged', async () => {
+  // W has exactly two admins, both Entra-managed. Both sign in at once with a claim that
+  // no longer makes them admin. The second removal must see the first: W ends with no
+  // admin and admin_lost_at set, listed once under left_without_admin.
+  const w = await addWorkspace(orgA, 'ref7-race');
+  const x = await registerUser('ref7racex');
+  const y = await registerUser('ref7racey');
+  for (const u of [x, y]) {
+    await app.db
+      .prepare("INSERT INTO workspace_members (workspace_id, user_id, role, source) VALUES (?, ?, 'workspace_admin', 'entra')")
+      .run(w, u.id);
+  }
+  await addMapping(orgA, C('RaceAdmins'), 'workspace_admin', w);
+
+  // Hold each sync at its DELETE until the other has reached its own (or 1.5 s passed,
+  // when the other is waiting for a lock), so the two removals overlap as far as the
+  // sync lets them.
+  let arrived = 0;
+  let release;
+  const bothThere = new Promise((r) => { release = r; });
+  const barrier = async () => {
+    arrived++;
+    if (arrived === 2) release();
+    await Promise.race([bothThere, new Promise((r) => setTimeout(r, 1500))]);
+  };
+  const racing = {
+    ...app.db,
+    retryOnDeadlock: app.db.retryOnDeadlock,
+    transaction(fn) {
+      return app.db.transaction(async (tx) =>
+        fn({
+          exec: tx.exec,
+          prepare(sql) {
+            const st = tx.prepare(sql);
+            if (/^DELETE FROM workspace_members/.test(sql)) return { ...st, run: async (...a) => { await barrier(); return st.run(...a); } };
+            return st;
+          },
+        }),
+      );
+    },
+  };
+  await Promise.all([syncEntraRoles(racing, x.id, []), syncEntraRoles(racing, y.id, [])]);
+
+  const admins = await app.db
+    .prepare("SELECT COUNT(*) AS n FROM workspace_members WHERE workspace_id = ? AND role = 'workspace_admin'")
+    .get(w);
+  assert.equal(Number(admins.n), 0, 'both removals applied');
+  const flag = await app.db.prepare('SELECT admin_lost_at FROM workspaces WHERE id = ?').get(w);
+  assert.ok(Number(flag.admin_lost_at) > 0, 'admin_lost_at set');
+  const lists = [];
+  for (const u of [x, y]) {
+    for (const r of await auditRows(u.id)) lists.push(JSON.parse(r.details).left_without_admin || []);
+  }
+  assert.deepEqual(lists.flat(), [w], 'reported once, by the second removal');
+});

@@ -31,6 +31,7 @@ const REQUIRED_TABLES = [
   'custom_roles', 'custom_role_permissions', // Ref 7: custom workspace roles (repairable, below)
   'region_viewer_scopes', // Refs 49/67: regional_viewer scopes (repairable, below)
   'app_locks', // named row locks, e.g. 'platform_admins' (repairable + re-seeded, below)
+  'session_refusals', // refused sessions, audited once each (lib/session-policy.js; repairable, below)
 ];
 
 // Ref 7: tables the repair below may CREATE when missing (same DDL as schema.sql,
@@ -86,6 +87,13 @@ const REPAIRABLE_TABLES = [
   // below (APP_LOCK_NAMES) on every boot.
   ['app_locks', `CREATE TABLE IF NOT EXISTS app_locks (
     name VARCHAR(64) PRIMARY KEY
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`],
+  ['session_refusals', `CREATE TABLE IF NOT EXISTS session_refusals (
+      session_id VARCHAR(64) PRIMARY KEY,
+      user_id    VARCHAR(64) NOT NULL,
+      expires_at BIGINT NOT NULL,
+      created_at BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+      INDEX idx_session_refusals_expires (expires_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`],
 ];
 
