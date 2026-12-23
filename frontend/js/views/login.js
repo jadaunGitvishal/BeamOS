@@ -169,6 +169,27 @@ export async function render(container) {
             </button>
           </div>
 
+          <!-- Two-factor code step (shown after a correct password when the account uses it) -->
+          <div id="mfaForm" style="display:none">
+            <h2 style="font-size:16px;margin-bottom:6px">${t("mfa.title")}</h2>
+            <p style="color:var(--text-secondary);font-size:12px;margin-bottom:12px">${t("mfa.desc")}</p>
+            <div class="form-group">
+              <label for="mfaCode">${t("mfa.code_label")}</label>
+              <input type="text" id="mfaCode" class="input" placeholder="${t("mfa.code_placeholder")}" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="32" style="font-family:monospace;letter-spacing:1px">
+            </div>
+            <button class="btn btn-primary" id="mfaVerifyBtn" style="width:100%;justify-content:center;padding:10px">${t("mfa.verify")}</button>
+            <button class="btn btn-secondary" id="mfaBackBtn" style="width:100%;justify-content:center;padding:10px;margin-top:8px">${t("mfa.back")}</button>
+          </div>
+
+          <!-- After a recovery-code sign-in: how many codes are left -->
+          <div id="mfaRecoveryNotice" style="display:none">
+            <h2 style="font-size:16px;margin-bottom:6px">${t("mfa.recovery_used_title")}</h2>
+            <p id="mfaRecoveryText" style="font-size:13px;margin-bottom:8px"></p>
+            <p id="mfaRecoveryAdvice" style="color:var(--warning);font-size:12px;margin-bottom:12px"></p>
+            <button class="btn btn-primary" id="mfaContinueBtn" style="width:100%;justify-content:center;padding:10px">${t("mfa.continue")}</button>
+          </div>
+
+          <div id="altSignIn">
           ${
             config.googleEnabled || config.microsoftEnabled
               ? `
@@ -214,10 +235,11 @@ export async function render(container) {
           `
               : ""
           }
+          </div>
         </div>
 
         <!-- Support Access (collapsible) -->
-        <details style="margin-top:16px">
+        <details id="supportAccess" style="margin-top:16px">
           <summary style="font-size:11px;color:var(--text-muted);cursor:pointer;text-align:center">${t("auth.support_access")}</summary>
           <div style="margin-top:8px">
             <input type="text" id="supportToken" class="input" placeholder="${t("auth.support_token_placeholder")}" style="font-family:monospace">
@@ -481,20 +503,140 @@ function setupHandlers(config, isSetup) {
   }
 }
 
+// A session from any sign-in route. A password sign-in to an account with two-factor
+// authentication returns { mfa_required, mfa_token } instead: ask for the code first.
 function onAuthSuccess(data) {
-  // This page has no two-factor step: say so instead of storing an empty session.
-  if (data.mfa_required || !data.token) {
-    const el = document.getElementById("loginError");
-    if (el) {
-      el.textContent = t("auth.error_totp_unsupported");
-      el.style.display = "block";
-    }
+  if (data.mfa_required && data.mfa_token) {
+    showCodeStep(data.mfa_token);
     return;
   }
+  if (!data.token) {
+    showLoginError(t("auth.error_login_failed"));
+    return;
+  }
+  storeSession(data);
+}
+
+function storeSession(data) {
   localStorage.setItem("token", data.token);
   localStorage.setItem("user", JSON.stringify(data.user));
   window.location.hash = "#/";
   window.location.reload();
+}
+
+function showLoginError(msg) {
+  const el = document.getElementById("loginError");
+  if (!el) return;
+  el.textContent = msg;
+  el.style.display = msg ? "block" : "none";
+}
+
+// The panels of the sign-in card: the password form, the code step, the
+// recovery-code notice. The other sign-in options show only with the password form.
+function showPanel(name) {
+  const show = (id, on) => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = on ? "" : "none";
+  };
+  show("localAuthForm", name === "password");
+  show("registerForm", false);
+  show("altSignIn", name === "password");
+  show("supportAccess", name === "password");
+  show("mfaForm", name === "code");
+  show("mfaRecoveryNotice", name === "recovery");
+}
+
+// The code step. Works the same after signing in by email or by mobile number:
+// the server has already checked the password, and the mfa_token (valid 5 minutes)
+// names the account. POST /api/auth/totp/verify checks deactivation, SSO-only and
+// the code, and returns the full session.
+function showCodeStep(mfaToken) {
+  showLoginError("");
+  showPanel("code");
+  const input = document.getElementById("mfaCode");
+  const btn = document.getElementById("mfaVerifyBtn");
+  input.value = "";
+  input.focus();
+
+  // Back to the password form, e.g. when the 5 minutes ran out. `sso`: the
+  // organization now requires Microsoft sign-in, so point at that button (Ref 5).
+  const backToPassword = (msg, { sso = false } = {}) => {
+    mfaToken = null;
+    showPanel("password");
+    const pw = document.getElementById("loginPassword");
+    if (pw) pw.value = "";
+    showLoginError(msg || "");
+    const msBtn = document.getElementById("microsoftSignInBtn");
+    if (sso && msBtn) {
+      msBtn.classList.replace("btn-secondary", "btn-primary");
+      msBtn.focus();
+    } else {
+      pw?.focus();
+    }
+  };
+
+  const verify = async () => {
+    if (!mfaToken) return;
+    // Spaces are allowed for readability (e.g. "123 456"); recovery codes keep their dash.
+    const code = input.value.replace(/\s+/g, "");
+    if (!code) {
+      showLoginError(t("mfa.error_code_required"));
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const res = await fetch("/api/auth/totp/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mfa_token: mfaToken, code }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.token) {
+        if (data.via_recovery) showRecoveryNotice(data);
+        else storeSession(data);
+        return;
+      }
+      if (res.status === 401 && data.error === "Invalid code") {
+        input.value = "";
+        input.focus();
+        showLoginError(t("mfa.error_invalid"));
+      } else if (res.status === 401) {
+        backToPassword(t("mfa.error_expired"));
+      } else if (res.status === 429) {
+        // The per-account lockout (15 minutes) or the per-address request limit.
+        showLoginError(data.error === "Too many requests, try again later" ? t("mfa.error_rate") : t("mfa.error_locked"));
+      } else if (res.status === 403) {
+        // Deactivated, or the organization became SSO-only, since the password step.
+        backToPassword(data.error || t("mfa.error_failed"), { sso: data.code === "SSO_REQUIRED" });
+      } else {
+        showLoginError(data.error || t("mfa.error_failed"));
+      }
+    } catch {
+      showLoginError(t("mfa.error_failed"));
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  btn.onclick = verify;
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") verify();
+  };
+  document.getElementById("mfaBackBtn").onclick = () => backToPassword("");
+}
+
+// Signed in with a recovery code: say it is used up and how many are left before
+// going on, since the page reloads into the app.
+function showRecoveryNotice(data) {
+  showLoginError("");
+  showPanel("recovery");
+  const left = Number(data.recovery_codes_remaining) || 0;
+  document.getElementById("mfaRecoveryText").textContent = t("mfa.recovery_used", { count: left });
+  document.getElementById("mfaRecoveryAdvice").textContent =
+    left === 0 ? t("mfa.recovery_none_left") : left <= 3 ? t("mfa.recovery_low") : "";
+  const btn = document.getElementById("mfaContinueBtn");
+  btn.onclick = () => storeSession(data);
+  btn.focus();
 }
 
 export function cleanup() {}

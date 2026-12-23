@@ -433,7 +433,7 @@ router.post("/login", asyncHandler(async (req, res) => {
   if (user.totp_enabled) {
     return res.json({
       mfa_required: true,
-      mfa_token: generateMfaPendingToken(user),
+      mfa_token: generateMfaPendingToken(user, { viaMobile: identifier.kind === "phone" }),
     });
   }
   await issueSession(req, res, user, {}, { viaMobile: identifier.kind === "phone" });
@@ -705,7 +705,7 @@ router.post("/totp/verify", asyncHandler(async (req, res) => {
   await issueSession(req, res, user, {
     via_recovery: viaRecovery,
     recovery_codes_remaining: await recoveryCodesRemaining(user.id),
-  });
+  }, { viaMobile: decoded.via_mobile === true });
 }));
 
 // ==================== Google OAuth ====================
@@ -1365,7 +1365,9 @@ router.put("/me", requireAuth, asyncHandler(async (req, res) => {
         !current_password ||
         !bcrypt.compareSync(current_password, row.password_hash)
       ) {
-        return res.status(401).json({ error: "Current password is incorrect" });
+        // 403, not 401: the signed-in session is still valid, and the web app signs
+        // out on any 401. The user stays signed in and sees this message.
+        return res.status(403).json({ error: "Current password is incorrect", code: "CURRENT_PASSWORD_INCORRECT" });
       }
     }
     const hash = bcrypt.hashSync(password, 10);

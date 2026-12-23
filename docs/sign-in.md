@@ -1,4 +1,4 @@
-# Sign-in with email or mobile number
+# Sign-in: email or mobile number, and two-factor authentication
 
 A password account can sign in with its email address or its mobile number,
 using the same password. Both lead to the same account and follow the same
@@ -27,7 +27,7 @@ After the account is found, the checks are the same for both ways in:
 2. a deactivated account: `403` with the deactivation message;
 3. an organization that requires Microsoft sign-in: `403 SSO_REQUIRED`;
 4. two-factor authentication: `200 { mfa_required, mfa_token }`, finished with
-   `POST /api/auth/totp/verify`;
+   `POST /api/auth/totp/verify` (see [Two-factor authentication](#two-factor-authentication));
 5. the session, including the forced password change after an admin set a
    temporary password.
 
@@ -174,6 +174,77 @@ available).
 Two new fields: `phone`, and `field_app_mode` (`technician` or `management`,
 see below).
 
+## Two-factor authentication
+
+Password accounts can turn on two-factor authentication with an authenticator
+app (TOTP). Accounts linked to Google or Microsoft use their provider's own
+two-factor settings instead.
+
+### Signing in
+
+After a correct password, `POST /api/auth/login` returns
+`200 { "mfa_required": true, "mfa_token": "..." }` and no session. The web app
+and the field-tech app then ask for a code and send:
+
+`POST /api/auth/totp/verify`
+
+```json
+{ "mfa_token": "...", "code": "123456" }
+```
+
+- `code` is the 6-digit code from the authenticator app, or one of the
+  account's recovery codes (spaces, dashes and case don't matter).
+- It works the same whether the password step used the email or the mobile
+  number. A sign-in by mobile number is audited as
+  `<email> (signed in with mobile number)` after the code step too.
+- The `mfa_token` is valid for 5 minutes and opens no other route.
+- Before the code is checked, the account is checked again: deactivated since
+  the password step → `403` with the deactivation message; its organization now
+  requires Microsoft sign-in → `403 SSO_REQUIRED`. A refused attempt uses up no
+  code.
+
+| Response | Meaning | What the apps do |
+| --- | --- | --- |
+| `200 { token, user, via_recovery, recovery_codes_remaining }` | signed in | open the app; after a recovery code, first say how many are left |
+| `401 { "error": "Invalid code" }` | wrong code, or a code already used | stay on the code step |
+| `401 { "error": "mfa session expired" }` / `"invalid mfa token"` | the 5 minutes ran out, or two-factor was turned off meanwhile | back to the password form |
+| `429` | 5 wrong codes: this account is locked for 15 minutes (or more than 10 requests a minute from one address) | say so |
+| `403` | deactivated, or `SSO_REQUIRED` | back to the password form with the message |
+
+Each authenticator code works once: a code from a step that was already used
+is refused, also on a new sign-in. Each recovery code works once.
+
+The wrong-code lockout counts per account (not per `mfa_token`), so signing in
+again with the password doesn't reset it, and it also blocks recovery codes. A
+successful code clears the count. Like the failed sign-in limit, the count is
+kept in the server process's memory: it is per process and resets on restart.
+
+### Turning it on and off (Settings)
+
+Settings → Account → **Two-factor authentication**, shown for password accounts
+only. It uses these routes, all with the user's own session:
+
+| Route | Use |
+| --- | --- |
+| `GET /api/auth/totp/status` | `{ enabled, eligible, recovery_codes_remaining }` |
+| `POST /api/auth/totp/setup` | a new secret and its `otpauth://` URI; not active yet. `400` for a Google/Microsoft account, `409` when already on |
+| `POST /api/auth/totp/enable { code }` | confirms with a code from the app, turns it on and returns 10 recovery codes, **shown once**. `400 Invalid code` leaves it off |
+| `POST /api/auth/totp/disable { code }` | turns it off with an authenticator code or a recovery code; removes the secret and the recovery codes |
+| `POST /api/auth/totp/recovery-codes/regenerate { code }` | new recovery codes (authenticator code required); the old ones stop working |
+
+The QR code is drawn in the browser from the `otpauth://` URI
+(`frontend/vendor/qrcode.js`); the secret is not sent to any other service. The
+key is also shown as text for apps that can't scan. Recovery codes are stored
+as hashes and can't be shown again; the page offers Copy and Download while
+they are on screen.
+
+### Change Password
+
+`PUT /api/auth/me` with a missing or wrong `current_password` now returns
+`403 { "error": "Current password is incorrect", "code": "CURRENT_PASSWORD_INCORRECT" }`
+instead of `401`. The web app treats any `401` as an ended session and signed the
+user out; now the user stays signed in and sees the message.
+
 ## Field-tech app
 
 - Technicians and management sign in with email or mobile number + password on
@@ -188,6 +259,9 @@ see below).
   organization that requires Microsoft sign-in can't use a password.
 - An account that must change its password is told to do so in the web app
   first.
+- Two-factor accounts get the same code step as the web app after the
+  password (authenticator or recovery code). Two-factor is turned on and off in
+  the web app's Settings.
 
 ## Logging
 
