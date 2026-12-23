@@ -10,6 +10,7 @@
 // Real HTTP against the REAL MySQL database (in-process app,
 // helpers/inprocess-app.js), after the real initDb() - which runs the FK repair.
 
+const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -40,7 +41,7 @@ async function req(method, path, { token, body } = {}) {
 async function registerUser(prefix) {
   const email = `${prefix}-${TAG}-${randTag()}@auditdel.local`;
   const name = `${prefix}-${TAG}`;
-  const r = await req('POST', '/api/auth/register', { body: { email, password: PASSWORD, name, createOrg: true } });
+  const r = await req('POST', '/api/auth/register', { body: { phone: testPhone(), email, password: PASSWORD, name, createOrg: true } });
   assert.equal(r.status, 201, r.text);
   cleanup.push(r.json.user.id);
   const ws = await app.db.prepare('SELECT organization_id FROM workspaces WHERE id = ?').get(r.json.current_workspace_id);

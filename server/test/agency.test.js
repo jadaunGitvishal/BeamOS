@@ -4,6 +4,7 @@
 // the happy path (upload -> date-bounded item on a DESIGNATED playlist) plus the four
 // confinement assertions at their three seams (gate / off-ladder / JWT-only / issuance).
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -28,7 +29,7 @@ const reg = (o) => ({ method: 'POST', headers: { 'Content-Type': 'application/js
 
 test('#73 agency token: full bite-suite (happy path + 4 confinement assertions)', async () => {
   const email = 'ag' + crypto.randomBytes(4).toString('hex') + '@x.local';
-  const jwt = (await jfetch('/api/auth/register', reg({ email, password: 'Passw0rd123' }))).body.token;
+  const jwt = (await jfetch('/api/auth/register', reg({ phone: testPhone(), email, password: 'Passw0rd123' }))).body.token;
   const pl1 = (await jfetch('/api/playlists', jpost(jwt, { name: 'Designated' }))).body;
   const pl2 = (await jfetch('/api/playlists', jpost(jwt, { name: 'Off-limits' }))).body;
 
@@ -88,7 +89,7 @@ test('#73 agency token: full bite-suite (happy path + 4 confinement assertions)'
 test('#73 auto-publish: the TOKEN flag decides draft vs live; the body can never override it', async () => {
   const jwtAuth = (tok) => ({ headers: { Authorization: 'Bearer ' + tok } });
   const email = 'ap' + crypto.randomBytes(4).toString('hex') + '@x.local';
-  const jwt = (await jfetch('/api/auth/register', reg({ email, password: 'Passw0rd123' }))).body.token;
+  const jwt = (await jfetch('/api/auth/register', reg({ phone: testPhone(), email, password: 'Passw0rd123' }))).body.token;
   const plD = (await jfetch('/api/playlists', jpost(jwt, { name: 'DraftTarget' }))).body;
   const plA = (await jfetch('/api/playlists', jpost(jwt, { name: 'AutoTarget' }))).body;
 
@@ -126,7 +127,7 @@ test('#73 auto-publish: the TOKEN flag decides draft vs live; the body can never
 test('#73 edit-designations: PUT /:id/targets re-designates (add + remove); confinement follows', async () => {
   const auth = (tok) => ({ headers: { Authorization: 'Bearer ' + tok } });
   const email = 're' + crypto.randomBytes(4).toString('hex') + '@x.local';
-  const jwt = (await jfetch('/api/auth/register', reg({ email, password: 'Passw0rd123' }))).body.token;
+  const jwt = (await jfetch('/api/auth/register', reg({ phone: testPhone(), email, password: 'Passw0rd123' }))).body.token;
   const plA = (await jfetch('/api/playlists', jpost(jwt, { name: 'A' }))).body;
   const plB = (await jfetch('/api/playlists', jpost(jwt, { name: 'B' }))).body;
   const plC = (await jfetch('/api/playlists', jpost(jwt, { name: 'C' }))).body;
@@ -155,7 +156,7 @@ test('#73 full-screen guardrail holds at UPLOAD time too (auto-publish has no dr
     return (await fetch(BASE + '/api/agency/content', { method: 'POST', headers: { Authorization: 'Bearer ' + tok }, body: fd })).json();
   };
   const email = 'fs' + crypto.randomBytes(4).toString('hex') + '@x.local';
-  const jwt = (await jfetch('/api/auth/register', reg({ email, password: 'Passw0rd123' }))).body.token;
+  const jwt = (await jfetch('/api/auth/register', reg({ phone: testPhone(), email, password: 'Passw0rd123' }))).body.token;
   const plFS = (await jfetch('/api/playlists', jpost(jwt, { name: 'FullScreen' }))).body;
 
   // (1) full-screen playlist -> AUTO-PUBLISH token designation SUCCEEDS (safe at designation)

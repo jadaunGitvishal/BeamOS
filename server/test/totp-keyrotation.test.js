@@ -7,6 +7,7 @@
 // out - recovery codes (hashed, key-independent) must still work, and a TOTP attempt must
 // fail CLEANLY (401), never 500. Boots under key A (enroll), reboots under key B (verify).
 
+const { testPhone } = require('./helpers/test-phone');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -39,7 +40,7 @@ test('#100 key rotation does NOT brick TOTP: recovery survives; TOTP fails clean
   try {
     srv = await bootServer('keyA-' + crypto.randomBytes(8).toString('hex'));
     const email = 'rot' + crypto.randomBytes(4).toString('hex') + '@x.local';
-    const tok = (await jfetch('/api/auth/register', post({ email, password: 'Passw0rd123' }))).body.token;
+    const tok = (await jfetch('/api/auth/register', post({ phone: testPhone(), email, password: 'Passw0rd123' }))).body.token;
     const secret = (await jfetch('/api/auth/totp/setup', postAuth(tok, {}))).body.secret;
     const recovery = (await jfetch('/api/auth/totp/enable', postAuth(tok, { code: authenticator.generate(secret) }))).body.recovery_codes;
     assert.equal(recovery.length, 10, 'enrolled under key A');

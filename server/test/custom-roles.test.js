@@ -10,6 +10,7 @@
 //   4. Changes apply on the next request; tenancy isolation; fail-safe on bad data.
 //   5. The security fixes: screenshots, content files, sockets, stale and pre-TOTP tokens.
 
+const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -43,7 +44,7 @@ async function j(method, path, { token, body } = {}) {
 }
 async function register(prefix, createOrg) {
   const email = `${prefix}-${randTag()}@ref7custom.local`;
-  const r = await j('POST', '/api/auth/register', { body: { email, password: PASSWORD, name: prefix, createOrg } });
+  const r = await j('POST', '/api/auth/register', { body: { phone: testPhone(), email, password: PASSWORD, name: prefix, createOrg } });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   users.push(r.body.user.id);
   return { id: r.body.user.id, email, token: r.body.token, ws: r.body.current_workspace_id };
@@ -315,7 +316,7 @@ test('no escalation through members.manage: cannot grant, change, remove or invi
     assert.equal((await j('PUT', m2, { ...T, body: { role } })).status, 403, role);
     assert.equal((await j('PUT', `/api/workspaces/${W}/members/${member.id}`, { ...T, body: { role } })).status, 403, `self ${role}`);
     assert.equal((await j('POST', `/api/workspaces/${W}/invites`, { ...T, body: { email: `x-${TAG}@ref7custom.local`, role } })).status, 403, role);
-    assert.equal((await j('POST', '/api/admin/users', { ...T, body: { email: `y-${TAG}@ref7custom.local`, password: PASSWORD, workspaceId: W, role } })).status, 403, role);
+    assert.equal((await j('POST', '/api/admin/users', { ...T, body: { phone: testPhone(), email: `y-${TAG}@ref7custom.local`, password: PASSWORD, workspaceId: W, role } })).status, 403, role);
   }
   // Someone stronger is out of reach...
   const adminUrl = `/api/workspaces/${W}/members/${wsAdmin.id}`;

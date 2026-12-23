@@ -10,6 +10,7 @@
 //   3. Device WS round-trip - real socket.io-client: valid token registers, wrong rejected.
 // Node built-ins + socket.io-client (devDep) only.
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -40,9 +41,9 @@ before(async () => {
   // shared MySQL database never collides with a prior run's leftovers or with itself.
   const tag = crypto.randomBytes(4).toString('hex');
   const u1Email = `apitest-u1-${tag}@x.local`;
-  let r = await jfetch('/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: u1Email, password: 'test12345', name: 'U1' }) });
+  let r = await jfetch('/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: testPhone(), email: u1Email, password: 'test12345', name: 'U1' }) });
   S.jwt = r.body.token; S.user1 = r.body.user.id;
-  r = await jfetch('/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: `apitest-u2-${tag}@x.local`, password: 'test12345', name: 'U2' }) });
+  r = await jfetch('/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: testPhone(), email: `apitest-u2-${tag}@x.local`, password: 'test12345', name: 'U2' }) });
   S.jwt2 = r.body.token; S.user2 = r.body.user.id;
   // The original design relied on user1 being the FIRST EVER row in `users` (empty
   // fresh DB per run -> auto platform_admin, routes/auth.js's userCount === 0 check).

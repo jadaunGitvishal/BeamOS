@@ -15,6 +15,7 @@
 // that session's very next request is 401 and SSO login is refused. Only Entra's
 // JWKS HTTPS fetch is faked (same technique as test/microsoft-sso.test.js).
 
+const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -67,7 +68,7 @@ const scim = (method, path, body, opts = {}) =>
 
 async function registerUser(prefix) {
   const email = `${prefix}-${randTag()}@scim.local`;
-  const r = await j('POST', '/api/auth/register', { body: { email, password: 'scim-test-pass-1', name: prefix, createOrg: true } });
+  const r = await j('POST', '/api/auth/register', { body: { phone: testPhone(), email, password: 'scim-test-pass-1', name: prefix, createOrg: true } });
   assert.equal(r.status, 201);
   cleanup.push(r.body.user.id);
   const ws = await app.db.prepare('SELECT organization_id FROM workspaces WHERE id = ?').get(r.body.current_workspace_id);

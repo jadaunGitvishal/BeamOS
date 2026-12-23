@@ -152,7 +152,10 @@ test('write path: a bad phone is rejected 400; a collision is rejected 409', asy
   assert.equal((await call('PUT', '/api/auth/me', techTok, { phone: OTHER_NSN })).status, 409); // the other user has +91<OTHER_NSN>
 });
 
-test('write path: "" clears the phone', async () => {
-  assert.equal((await call('PUT', '/api/auth/me', techTok, { phone: '' })).status, 200);
-  assert.equal(await techPhone(), null);
+test('write path: a password (local) account can change its number but not clear it', async () => {
+  const before = await techPhone();
+  const r = await call('PUT', '/api/auth/me', techTok, { phone: '' });
+  assert.equal(r.status, 400);
+  assert.equal((await r.json()).code, 'PHONE_REMOVAL_NOT_ALLOWED');
+  assert.equal(await techPhone(), before, 'unchanged');
 });

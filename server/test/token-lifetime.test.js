@@ -10,6 +10,7 @@
 // existed is refused the moment a cap it already exceeds is set - no backfill,
 // no per-token action. Token age is simulated by back-dating created_at.
 
+const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -36,7 +37,7 @@ async function j(method, path, { token, body, contentType = 'application/json' }
 
 async function registerUser(prefix) {
   const email = `${prefix}-${randTag()}@lifetime.local`;
-  const r = await j('POST', '/api/auth/register', { body: { email, password: 'lifetime-test-pass-1', name: prefix, createOrg: true } });
+  const r = await j('POST', '/api/auth/register', { body: { phone: testPhone(), email, password: 'lifetime-test-pass-1', name: prefix, createOrg: true } });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   cleanup.push(r.body.user.id);
   const ws = await app.db.prepare('SELECT organization_id FROM workspaces WHERE id = ?').get(r.body.current_workspace_id);

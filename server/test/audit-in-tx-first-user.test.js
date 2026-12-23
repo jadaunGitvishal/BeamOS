@@ -18,6 +18,7 @@
 // window at once. The fixed route counts on its transaction handle, which the preload never
 // touches, after taking the lock.
 
+const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -77,7 +78,7 @@ test('8 concurrent first registrations on an empty install -> exactly ONE platfo
     const results = await Promise.all(emails.map((email, i) => fetch(`${srv.base}/api/auth/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-forwarded-for': `203.0.113.${10 + i}` },
-      body: JSON.stringify({ email, password: PW, name: `Race ${i}` }),
+      body: JSON.stringify({ phone: testPhone(), email, password: PW, name: `Race ${i}` }),
     }).then(async (r) => ({ status: r.status, body: await r.json() }))));
     assert.deepEqual(results.map((r) => r.status), Array(8).fill(201), JSON.stringify(results.map((r) => r.body)));
 

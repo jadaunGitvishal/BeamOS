@@ -247,7 +247,9 @@ cleanups, so a whole-chain verification there reports `ok: false`.
 **Privacy note.** Some `details` strings contain email addresses. Examples are
 `auth:login_failed`, `auth:login_success`, `account_linked_microsoft`, SCIM
 provisioning events, and `delete_user` (which records the deleted user's
-email). `details` is part of the row hash, so these can't be scrubbed when a
+email). Mobile numbers are never recorded in full: sign-ins by mobile number,
+`phone_changed`, `admin_phone_changed` and `admin_create_user` show `***` plus
+the last three digits (see [sign-in.md](sign-in.md)). `details` is part of the row hash, so these can't be scrubbed when a
 user is deleted without breaking the chain. They are removed only when
 retention pruning deletes the row.
 

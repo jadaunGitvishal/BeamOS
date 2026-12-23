@@ -164,8 +164,9 @@ wins. The check is [`lib/sso-policy.js`](../server/lib/sso-policy.js)
 - **Password login** (`POST /api/auth/login`): a correct password returns
   `403 {"code":"SSO_REQUIRED","error":"Your organization requires Microsoft sign-in."}`.
   The check runs after the password and deactivation checks, so an unknown
-  email or wrong password still gets the generic `401` (no account
-  enumeration). It runs before the TOTP step, so a blocked user never gets an
+  email or mobile number, or a wrong password, still gets the generic `401` (no
+  account enumeration). It applies the same way whether the user typed their
+  email or their mobile number ([sign-in.md](sign-in.md)). It runs before the TOTP step, so a blocked user never gets an
   `mfa_token`. The login page shows the message and highlights the *Sign in
   with Microsoft* button.
 - **Google login** (`POST /api/auth/google`): an existing SSO-only member gets

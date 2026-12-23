@@ -11,6 +11,7 @@
 // Covers: enforcement on /login and /google, account linking on /microsoft,
 // the platform-admin exemption, audit rows, and GET/PATCH /auth-policy.
 
+const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const https = require('node:https');
@@ -101,7 +102,7 @@ async function j(method, path, { token, body } = {}) {
 
 async function registerUser(prefix) {
   const email = `${prefix}-${randTag()}@ssoonly.local`;
-  const r = await j('POST', '/api/auth/register', { body: { email, password: PASSWORD, name: prefix, createOrg: true } });
+  const r = await j('POST', '/api/auth/register', { body: { phone: testPhone(), email, password: PASSWORD, name: prefix, createOrg: true } });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   cleanup.push(r.body.user.id);
   const ws = await app.db.prepare('SELECT organization_id FROM workspaces WHERE id = ?').get(r.body.current_workspace_id);
@@ -189,10 +190,10 @@ test('login: SSO-only org + wrong password / unknown user -> the existing generi
   await setSsoOnly(owner.orgId, true);
   const wrong = await login(member.email, 'not-the-password');
   assert.equal(wrong.status, 401);
-  assert.deepEqual(wrong.body, { error: 'Invalid email or password' });
+  assert.deepEqual(wrong.body, { error: 'Invalid email, mobile number or password' });
   const unknown = await login(`nobody-${randTag()}@ssoonly.local`);
   assert.equal(unknown.status, 401);
-  assert.deepEqual(unknown.body, { error: 'Invalid email or password' });
+  assert.deepEqual(unknown.body, { error: 'Invalid email, mobile number or password' });
 });
 
 test('login: SSO-only org + deactivated account -> the existing deactivated 403 (not SSO_REQUIRED)', async () => {

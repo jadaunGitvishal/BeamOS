@@ -4,6 +4,7 @@
 // /totp/verify completions use RECOVERY codes (deterministic) - the TOTP-code path +
 // replay are covered in totp-unit.test.js (time-based codes are awkward over HTTP).
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -29,7 +30,7 @@ after(async () => { if (srv) await srv.stop(); });
 const PW = 'Passw0rd123';
 async function newUser() {
   const email = 'u' + crypto.randomBytes(5).toString('hex') + '@x.local';
-  const r = await jfetch('/api/auth/register', post(null, { email, password: PW }));
+  const r = await jfetch('/api/auth/register', post(null, { phone: testPhone(), email, password: PW }));
   return { email, token: r.body.token };
 }
 async function enroll(token) {

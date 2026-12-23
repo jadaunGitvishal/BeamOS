@@ -24,6 +24,7 @@
 
 const failHook = require('./helpers/fail-audit-in-tx'); // before services/activity loads
 
+const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const https = require('node:https');
@@ -226,7 +227,7 @@ async function assertFailureNotApplied(emails, action, request, { status = 503, 
 // ---- registration and SSO account creation ----
 test('register: audit failure -> 503, no user, no org; next attempt -> one row (user + org + row together)', async () => {
   const email = newEmail('reg');
-  const body = { email, password: PW, name: 'Reg', createOrg: true };
+  const body = { phone: testPhone(), email, password: PW, name: 'Reg', createOrg: true };
   await assertFailureNotApplied([email], 'user_registered', () => call('POST', '/api/auth/register', null, body));
   const since = await maxAuditId(app.db);
   const ok = await call('POST', '/api/auth/register', null, body);
@@ -241,7 +242,7 @@ test('register: audit failure -> 503, no user, no org; next attempt -> one row (
 test('race: 8 concurrent registrations of one email -> one 201, seven 409 (no 500), one user, one row', async () => {
   const email = newEmail('dup');
   const since = await maxAuditId(app.db);
-  const results = await Promise.all(Array.from({ length: 8 }, () => call('POST', '/api/auth/register', null, { email, password: PW, createOrg: false })));
+  const results = await Promise.all(Array.from({ length: 8 }, () => call('POST', '/api/auth/register', null, { phone: testPhone(), email, password: PW, createOrg: false })));
   assert.deepEqual(results.map((r) => r.status).sort(), [201, 409, 409, 409, 409, 409, 409, 409], results.map((r) => `${r.status} ${r.text}`).join(' | '));
   assert.equal((await app.db.prepare('SELECT COUNT(*) AS n FROM users WHERE email = ?').get(email)).n, 1);
   assert.equal((await rowsOf(since, 'user_registered')).filter((r) => r.details.startsWith(`email: ${email},`)).length, 1);
@@ -341,17 +342,18 @@ test('platform role: a grant is in-transaction; a demotion still applies when it
 
 test('admin user create: audit failure -> 503, no user, no membership; next attempt -> one row; a duplicate-email race -> 409s, not 500s', async () => {
   const email = newEmail('adm');
-  const body = { email, name: 'Adm', password: PW, workspaceId: F.wsId, role: 'workspace_editor' };
+  const body = { phone: testPhone(), email, name: 'Adm', password: PW, workspaceId: F.wsId, role: 'workspace_editor' };
   await assertFailureNotApplied([email], 'admin_create_user', () => call('POST', '/api/admin/users', F.platform.token, body));
   const since = await maxAuditId(app.db);
   const ok = await call('POST', '/api/admin/users', F.platform.token, body);
   assert.equal(ok.status, 201, ok.text);
   const row = await oneRow(since, 'admin_create_user');
-  assert.equal(row.details, `target: ${email}, role: workspace_editor`);
+  // The new account's mobile number, masked (never the full number).
+  assert.equal(row.details, `target: ${email}, phone: ***${body.phone.slice(-3)}, role: workspace_editor`);
   assert.equal(row.workspace_id, F.wsId);
 
   const dup = newEmail('admdup');
-  const results = await Promise.all(Array.from({ length: 6 }, () => call('POST', '/api/admin/users', F.platform.token, { ...body, email: dup })));
+  const results = await Promise.all(Array.from({ length: 6 }, () => call('POST', '/api/admin/users', F.platform.token, { ...body, phone: testPhone(), email: dup })));
   assert.deepEqual(results.map((r) => r.status).sort(), [201, 409, 409, 409, 409, 409], results.map((r) => `${r.status} ${r.text}`).join(' | '));
 });
 
@@ -426,10 +428,11 @@ test('mixed load: concurrent account creations / role changes / SCIM + batch 1-2
   const since = await maxAuditId(app.db);
   const regEmails = Array.from({ length: 6 }, (_, i) => newEmail(`mreg${i}`));
   const admEmails = Array.from({ length: 4 }, (_, i) => newEmail(`madm${i}`));
+  const admPhones = admEmails.map(() => testPhone());
   const scimEmails = Array.from({ length: 4 }, (_, i) => newEmail(`mscim${i}`));
   const reqs = [
-    ...regEmails.map((email, i) => call('POST', '/api/auth/register', null, { email, password: PW, createOrg: i % 2 === 0 })),
-    ...admEmails.map((email) => call('POST', '/api/admin/users', F.platform.token, { email, password: PW, workspaceId: F.wsId, role: 'workspace_viewer' })),
+    ...regEmails.map((email, i) => call('POST', '/api/auth/register', null, { phone: testPhone(), email, password: PW, createOrg: i % 2 === 0 })),
+    ...admEmails.map((email, i) => call('POST', '/api/admin/users', F.platform.token, { phone: admPhones[i], email, password: PW, workspaceId: F.wsId, role: 'workspace_viewer' })),
     ...scimEmails.map((email) => scim('POST', '/Users', { schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'], userName: email, active: true })),
     ...targets.flatMap((t) => ['platform_operator', 'user', 'platform_operator'].map((role) => call('PUT', `/api/auth/users/${t.id}/role`, F.platform.token, { role }))),
     ...['workspace_editor', 'workspace_admin', 'workspace_viewer'].map((role) => call('PUT', `/api/workspaces/${F.wsId}/members/${wsMember.id}`, F.ownerToken, { role })),
@@ -444,7 +447,7 @@ test('mixed load: concurrent account creations / role changes / SCIM + batch 1-2
   const rows = await rowsSince(since);
   const has = (action, pred) => rows.filter((r) => r.action === action && pred(r)).length;
   for (const e of regEmails) assert.equal(has('user_registered', (r) => r.details.startsWith(`email: ${e},`)), 1, e);
-  for (const e of admEmails) assert.equal(has('admin_create_user', (r) => r.details === `target: ${e}, role: workspace_viewer`), 1, e);
+  admEmails.forEach((e, i) => assert.equal(has('admin_create_user', (r) => r.details === `target: ${e}, phone: ***${admPhones[i].slice(-3)}, role: workspace_viewer`), 1, e));
   for (const e of scimEmails) assert.equal(has('scim:user_created', (r) => r.details.startsWith(`${e} (`)), 1, e);
   // Platform roles: the recorded changes per target chain user -> ... -> the final role.
   for (const t of targets) {

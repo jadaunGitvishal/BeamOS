@@ -9,6 +9,7 @@
 // server.js, no legacy flat-file SQLite. Every row this test creates is disposable
 // and removed in after() (test/helpers/disposable.js).
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -34,8 +35,8 @@ test('block/unblock authz: owner allowed; cross-workspace, viewer, and anon deni
   const tag = randTag();
   const emailA = `blockauthz-a-${tag}@x.local`;
   const emailB = `blockauthz-b-${tag}@x.local`;
-  const a = (await jf('/api/auth/register', reg({ email: emailA, password: 'Passw0rd123' }))).body;
-  const b = (await jf('/api/auth/register', reg({ email: emailB, password: 'Passw0rd123' }))).body;
+  const a = (await jf('/api/auth/register', reg({ phone: testPhone(), email: emailA, password: 'Passw0rd123' }))).body;
+  const b = (await jf('/api/auth/register', reg({ phone: testPhone(), email: emailB, password: 'Passw0rd123' }))).body;
   const jwtA = a.token, jwtB = b.token;
   // B first: the test adds B as a workspace_member of A's workspace below, and
   // deleteUserCascade refuses to delete an org owner (A) while their org still

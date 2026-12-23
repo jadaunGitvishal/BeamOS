@@ -7,6 +7,7 @@
 // re-emit 'device:paired' on reconnect when the device is paired (user_id set).
 // Uses the EXISTING client event — no client/protocol change. Server via test/helpers/spawn-server.js.
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -19,7 +20,7 @@ before(async () => {
   srv = await startServer({ name: 'device-pairing-notify' });
   BASE = srv.base;
   // first user -> admin (self-hosted), gives a workspace for the pair endpoint
-  const r = await fetch(BASE + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'op@test.local', password: 'test12345', name: 'Op' }) });
+  const r = await fetch(BASE + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: testPhone(), email: 'op@test.local', password: 'test12345', name: 'Op' }) });
   JWT = (await r.json()).token;
 });
 after(async () => { if (srv) await srv.stop(); });

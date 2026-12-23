@@ -8,6 +8,7 @@
 // In-process against the real MySQL database (see test/helpers/inprocess-app.js).
 // Every row this test creates is disposable and removed in after().
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { startInProcessApp } = require('./helpers/inprocess-app');
@@ -20,7 +21,7 @@ const reg = (o) => ({ method: 'POST', headers: { 'Content-Type': 'application/js
 const jwtHdr = (t) => ({ headers: { Authorization: 'Bearer ' + t } });
 const post = (t, o) => ({ method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify(o) });
 async function register(email) {
-  const r = await (await fetch(base + '/api/auth/register', reg({ email, password: 'Passw0rd123' }))).json();
+  const r = await (await fetch(base + '/api/auth/register', reg({ phone: testPhone(), email, password: 'Passw0rd123' }))).json();
   created.userIds.push(r.user.id);
   return r.token;
 }

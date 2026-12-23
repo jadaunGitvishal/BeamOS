@@ -16,6 +16,7 @@
 // workspaces they own) are test-owned and removed afterwards; audit rows stay (hash
 // chain), and the runner recreates beamos_test on every run.
 
+const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const https = require('node:https');
@@ -174,7 +175,7 @@ test('platform_role_changed: concurrent changes are recorded as the sequence tha
 test('user_registered: email, role, org_created (with the org when one was made)', async () => {
   let since = await maxAuditId(app.db);
   const email = `${P}-reg-org@x.local`;
-  const r = await call('POST', '/api/auth/register', null, { email, password: PW, name: 'Reg Org', createOrg: true });
+  const r = await call('POST', '/api/auth/register', null, { phone: testPhone(), email, password: PW, name: 'Reg Org', createOrg: true });
   assert.equal(r.status, 201, r.text);
   userIds.push(r.json.user.id);
   const org = await app.db.prepare('SELECT id, name FROM organizations WHERE owner_user_id = ?').get(r.json.user.id);
@@ -188,7 +189,7 @@ test('user_registered: email, role, org_created (with the org when one was made)
 
   since = await maxAuditId(app.db);
   const email2 = `${P}-reg-noorg@x.local`;
-  const r2 = await call('POST', '/api/auth/register', null, { email: email2, password: PW, createOrg: false });
+  const r2 = await call('POST', '/api/auth/register', null, { phone: testPhone(), email: email2, password: PW, createOrg: false });
   assert.equal(r2.status, 201, r2.text);
   userIds.push(r2.json.user.id);
   const row2 = await oneRow(since, 'user_registered');
@@ -357,13 +358,15 @@ test('password_changed: self, must_change_password cleared true/false; never the
 const randPhone = () => `+9198${String(crypto.randomInt(0, 1e8)).padStart(8, '0')}`;
 
 test('phone_changed: masked before -> after (set, change, clear); same phone writes no row; never the full number', async () => {
+  // A password account: changes need the current password, and the number can't be
+  // removed once set (refused, no row). Clearing is shown with an SSO account below.
   const u = await mkUser();
   const a = randPhone();
   const b = randPhone();
   const start = await maxAuditId(app.db);
 
   let since = await maxAuditId(app.db);
-  assert.equal((await call('PUT', '/api/auth/me', u.token, { phone: a })).status, 200);
+  assert.equal((await call('PUT', '/api/auth/me', u.token, { phone: a, current_password: PW })).status, 200);
   let row = await oneRow(since, 'phone_changed');
   assert.equal(row.user_id, u.id);
   assert.equal(row.details, `phone: none -> ${maskPhone(a)}`);
@@ -373,20 +376,29 @@ test('phone_changed: masked before -> after (set, change, clear); same phone wri
   assert.deepEqual((await rowsSince(since)).filter((x) => x.action === 'phone_changed'), [], 'same phone -> no row');
 
   since = await maxAuditId(app.db);
-  assert.equal((await call('PUT', '/api/auth/me', u.token, { phone: b })).status, 200);
+  assert.equal((await call('PUT', '/api/auth/me', u.token, { phone: b, current_password: PW })).status, 200);
   row = await oneRow(since, 'phone_changed');
   assert.equal(row.details, `phone: ${maskPhone(a)} -> ${maskPhone(b)}`);
 
   since = await maxAuditId(app.db);
-  assert.equal((await call('PUT', '/api/auth/me', u.token, { phone: '' })).status, 200);
-  row = await oneRow(since, 'phone_changed');
-  assert.equal(row.details, `phone: ${maskPhone(b)} -> none`);
+  const refused = await call('PUT', '/api/auth/me', u.token, { phone: '', current_password: PW });
+  assert.equal(refused.status, 400, refused.text);
+  assert.deepEqual((await rowsSince(since)).filter((x) => x.action === 'phone_changed'), [], 'refused removal -> no row');
+
+  const sso = await mkUser({ provider: 'microsoft', password: null });
+  since = await maxAuditId(app.db);
+  assert.equal((await call('PUT', '/api/auth/me', sso.token, { phone: a })).status, 200);
+  assert.equal((await call('PUT', '/api/auth/me', sso.token, { phone: '' })).status, 200);
+  const ssoRows = (await rowsSince(since)).filter((x) => x.action === 'phone_changed').map((x) => x.details);
+  assert.deepEqual(ssoRows, [`phone: none -> ${maskPhone(a)}`, `phone: ${maskPhone(a)} -> none`]);
 
   await assertNoSecrets(start, [a, b, a.replace(/\D/g, ''), b.replace(/\D/g, '')]);
 });
 
 test('phone_changed: concurrent changes chain from the locked "before" values (no lost change)', async () => {
-  const u = await mkUser();
+  // An SSO account: no password to send, and it may clear its number, so every request
+  // below (sets and clears, all at once) is allowed.
+  const u = await mkUser({ provider: 'microsoft', password: null });
   const phones = [randPhone(), randPhone(), randPhone(), randPhone()];
   const since = await maxAuditId(app.db);
   const wanted = [phones[0], phones[1], '', phones[2], phones[3], '', phones[0]];

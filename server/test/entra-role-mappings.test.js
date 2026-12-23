@@ -5,6 +5,7 @@
 // activityLogger, REAL MySQL). Disposable, randomly tagged fixtures, deleted in
 // after().
 
+const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -33,7 +34,7 @@ async function j(method, path, { token, body } = {}) {
 
 async function registerUser(prefix, createOrg = true) {
   const email = `${prefix}-${randTag()}@ref7map.local`;
-  const r = await j('POST', '/api/auth/register', { body: { email, password: PASSWORD, name: prefix, createOrg } });
+  const r = await j('POST', '/api/auth/register', { body: { phone: testPhone(), email, password: PASSWORD, name: prefix, createOrg } });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   cleanup.push(r.body.user.id);
   const ws = r.body.current_workspace_id

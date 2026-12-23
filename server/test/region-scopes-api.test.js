@@ -5,6 +5,7 @@
 // REAL MySQL database (helpers/inprocess-app.js, which mounts the activityLogger).
 // Disposable fixtures, deleted in after().
 
+const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -32,7 +33,7 @@ async function j(method, path, { token, body } = {}) {
 
 async function registerUser(prefix, createOrg = true) {
   const email = `${prefix}-${randTag()}@ref49scope.local`;
-  const r = await j('POST', '/api/auth/register', { body: { email, password: 'ref49-scope-pass-1', name: prefix, createOrg } });
+  const r = await j('POST', '/api/auth/register', { body: { phone: testPhone(), email, password: 'ref49-scope-pass-1', name: prefix, createOrg } });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   cleanup.push(r.body.user.id);
   const ws = r.body.current_workspace_id

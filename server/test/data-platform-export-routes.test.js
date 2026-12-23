@@ -23,6 +23,7 @@ process.env.DATA_PLATFORM_EXPORT_ENABLED = 'true';
 process.env.DATA_PLATFORM_S3_BUCKET = 'test-lake';
 process.env.DATA_PLATFORM_S3_PREFIX = 'beamos/';
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const zlib = require('node:zlib');
@@ -51,7 +52,7 @@ function fakeS3(failWhen = () => false) {
 before(async () => {
   ({ base, db, stop } = await startInProcessApp({ only: ['/api/auth', '/api/workspaces', '/api/tokens'] }));
 
-  const mk = async (k) => (await jf('/api/auth/register', reg({ email: `dpe-${k}-${tag}@x.local`, password: 'Passw0rd123' }))).body;
+  const mk = async (k) => (await jf('/api/auth/register', reg({ phone: testPhone(), email: `dpe-${k}-${tag}@x.local`, password: 'Passw0rd123' }))).body;
   const a = await mk('a'); // org_owner of wsA
   const b = await mk('b'); // workspace_admin of wsA
   const c = await mk('c'); // workspace_editor of wsA

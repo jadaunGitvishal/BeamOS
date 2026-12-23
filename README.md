@@ -55,6 +55,8 @@ Every resource carries a `workspace_id`. Every API route filters by it. Cross-wo
 
 Custom roles are created per organization under *Organization members → Roles*. See [docs/rbac.md](docs/rbac.md#custom-roles-and-granular-permissions-ref-7).
 
+Users with a password sign in with their email or their mobile number and the same password. New accounts need a mobile number; accounts created through Microsoft, Google or SCIM don't. See [docs/sign-in.md](docs/sign-in.md).
+
 ### Database
 
 BeamOS runs on **MySQL 8.0+**. Schema is applied automatically on server boot from `server/db/schema.sql` — no manual migration commands needed on first install.
@@ -272,7 +274,7 @@ node scripts/reset-admin.js
 
 To create the very first platform_admin account directly (bypassing the public registration form entirely — the recommended way to bootstrap a production instance):
 
-node scripts/create-platform-admin.js <email> <name> <password>
+node scripts/create-platform-admin.js <email> <name> <password> <mobile>
 
 
 ### Building the Android APK

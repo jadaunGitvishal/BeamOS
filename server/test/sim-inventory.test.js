@@ -25,6 +25,7 @@
 // Every fixture (3 real registered users, 2 real devices) is disposable and
 // removed in after() (test/helpers/disposable.js).
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { startInProcessApp } = require('./helpers/inprocess-app');
@@ -41,9 +42,9 @@ before(async () => {
   const emailA = `siminv-a-${tag}@x.local`;
   const emailB = `siminv-b-${tag}@x.local`;
   const emailC = `siminv-c-${tag}@x.local`;
-  const a = (await jf('/api/auth/register', reg({ email: emailA, password: 'Passw0rd123' }))).body;
-  const b = (await jf('/api/auth/register', reg({ email: emailB, password: 'Passw0rd123' }))).body;
-  const c = (await jf('/api/auth/register', reg({ email: emailC, password: 'Passw0rd123' }))).body;
+  const a = (await jf('/api/auth/register', reg({ phone: testPhone(), email: emailA, password: 'Passw0rd123' }))).body;
+  const b = (await jf('/api/auth/register', reg({ phone: testPhone(), email: emailB, password: 'Passw0rd123' }))).body;
+  const c = (await jf('/api/auth/register', reg({ phone: testPhone(), email: emailC, password: 'Passw0rd123' }))).body;
   S.jwtA = a.token; S.userA = a.user.id; S.wsA = a.current_workspace_id; // org_owner -> admin-tier
   S.jwtB = b.token; S.userB = b.user.id; S.wsB = b.current_workspace_id; // own workspace, for the cross-tenant device
   S.jwtC = c.token; S.userC = c.user.id;

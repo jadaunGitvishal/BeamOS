@@ -7,6 +7,7 @@
 // In-process against the real MySQL database (see test/helpers/inprocess-app.js).
 // Every row this test creates is disposable and removed in after().
 
+const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { startInProcessApp } = require('./helpers/inprocess-app');
@@ -28,7 +29,7 @@ const auth = (tok) => (tok ? { headers: { Authorization: 'Bearer ' + tok } } : {
 
 test('admin can GET /api/billing/usage; returns a current-month report', async () => {
   const email = `billing-ep-admin-${randTag()}@x.local`;
-  const r0 = await (await fetch(base + '/api/auth/register', reg({ email, password: 'Passw0rd123' }))).json();
+  const r0 = await (await fetch(base + '/api/auth/register', reg({ phone: testPhone(), email, password: 'Passw0rd123' }))).json();
   created.userIds.push(r0.user.id);
   const tok = r0.token;
   await db.prepare("UPDATE users SET role = 'platform_admin' WHERE email = ?").run(email);
@@ -50,7 +51,7 @@ test('admin can GET /api/billing/usage; returns a current-month report', async (
 
 test('non-admin gets 403, anonymous gets 401', async () => {
   const email = `billing-ep-user-${randTag()}@x.local`;
-  const r0 = await (await fetch(base + '/api/auth/register', reg({ email, password: 'Passw0rd123' }))).json();
+  const r0 = await (await fetch(base + '/api/auth/register', reg({ phone: testPhone(), email, password: 'Passw0rd123' }))).json();
   created.userIds.push(r0.user.id);
   assert.equal((await fetch(base + '/api/billing/usage', auth(r0.token))).status, 403, 'non-admin denied');
   assert.equal((await fetch(base + '/api/billing/usage')).status, 401, 'anon denied');
