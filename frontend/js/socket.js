@@ -1,4 +1,4 @@
-import { signOut } from './api.js';
+import { api, signOut } from './api.js';
 
 let dashboardSocket = null;
 // Set when the server ends this session (session:ended), so the disconnect that
@@ -39,7 +39,12 @@ export function connectSocket() {
     console.log('Dashboard disconnected:', reason);
     updateConnectionStatus(false);
     emit('disconnected');
-    if (reason === 'io server disconnect' && endedReason) signOut(endedReason);
+    // Closed by the server: if it said why, sign out with that; otherwise ask the server
+    // (a refused session gets 401, and the API client signs out with its reason).
+    if (reason === 'io server disconnect') {
+      if (endedReason) signOut(endedReason);
+      else api.getMe().catch(() => {});
+    }
   });
 
   // Device status updates

@@ -10,7 +10,9 @@ export default function AuthPlaceholder() {
   useEffect(() => {
     localStorage.removeItem("token");
     localStorage.removeItem("user");
-    window.location.href = "/#/login";
+    // The main app's sign-in page (/app). "/" is the public landing page, which shows
+    // neither the sign-in form nor why the session ended.
+    window.location.href = "/app#/login";
   }, []);
 
   return null;

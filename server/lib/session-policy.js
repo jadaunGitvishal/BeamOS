@@ -14,10 +14,10 @@
 // Tokens issued before the claim existed have none ("legacy").
 //
 // The rule. A user in an SSO-only organization (lib/sso-policy.js - platform admins
-// are never SSO-only) may only use microsoft, field_otp and recovery sessions. A legacy
-// token counts as field_otp when the user is technician-only (lib/field-technician.js),
-// so technician sessions from before the claim keep working; any other legacy token is
-// refused for an SSO-only user, who signs in again.
+// are never SSO-only) may only use microsoft, field_otp and recovery sessions, and
+// field_otp only while the user is still technician-only (lib/field-technician.js). A
+// legacy token counts as field_otp, so technician sessions from before the claim keep
+// working; any other legacy token is refused for an SSO-only user, who signs in again.
 //
 // API tokens, SCIM tokens and Entra service principals never reach this: they are
 // not session JWTs.
@@ -79,9 +79,12 @@ async function recordRefusalOnce(db, user, decoded, ip) {
 async function sessionRefusal(db, user, decoded, { ip = null } = {}) {
   if (decoded.recovery) return null;
   const method = decoded.auth_method || null;
-  if (method && SSO_ONLY_METHODS.has(method)) return null; // allowed everywhere, no query
+  if (method === 'microsoft' || method === 'recovery') return null; // allowed everywhere, no query
   if (!(await isSsoOnlyUser(db, user))) return null;
-  if (!method && !(await technicianOnlyRefusal(db, user))) return null; // legacy technician
+  // A field-OTP session (or a token from before the claim) is kept only while the user
+  // is still technician-only: one made org admin, or given a workspace role, since
+  // signing in is an SSO-only member like any other.
+  if ((method === 'field_otp' || !method) && !(await technicianOnlyRefusal(db, user))) return null;
   await recordRefusalOnce(db, user, decoded, ip);
   return SSO_REQUIRED_SESSION;
 }
@@ -98,8 +101,10 @@ async function closeRefusedSockets(io, db, userIds = null) {
     try {
       const refusal = await sessionRefusal(db, { id: socket.userId, role: socket.userRole }, socket.sessionClaims);
       if (refusal) {
+        // disconnect() (not disconnect(true)): the namespace disconnect is sent after
+        // the event, so the client receives session:ended before it is closed.
         socket.emit('session:ended', { code: refusal.code, error: refusal.error });
-        socket.disconnect(true);
+        socket.disconnect();
         closed++;
       }
     } catch (err) {

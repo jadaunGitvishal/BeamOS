@@ -502,3 +502,26 @@ test('SSO_TENANT_ID unset: the warning goes to platform admins and the org\'s ow
   configure({ tenant: TENANT_ID });
   assert.deepEqual(await ownerOrgs(platToken), []);
 });
+
+test('a field-OTP session is kept only while the user is technician-only', async () => {
+  await setSsoOnly(O, true);
+  const plain = await technician('sptechplain', O);
+  const promoted = await technician('sptechadmin', O);
+  const withWs = await technician('sptechws', O);
+  for (const t of [plain, promoted, withWs]) assert.equal((await me(t.token)).status, 200, 'technician-only: allowed');
+
+  await app.db.prepare("UPDATE organization_members SET role = 'org_admin' WHERE organization_id = ? AND user_id = ?").run(O, promoted.id);
+  await addWsMember(W, withWs.id, 'workspace_viewer');
+  for (const [label, t] of [['made org_admin', promoted], ['given a workspace role', withWs]]) {
+    const r = await me(t.token);
+    assert.equal(r.status, 401, label);
+    assert.equal(r.body.code, 'SSO_REQUIRED', label);
+  }
+  assert.equal((await me(plain.token)).status, 200, 'an ordinary technician is not refused');
+  // The same applies to a technician token from before auth_method existed.
+  assert.equal((await me(legacyToken({ id: promoted.id, email: null }))).status, 401);
+  assert.equal((await me(legacyToken({ id: plain.id, email: null }))).status, 200);
+  // Outside an SSO-only organization nothing changes.
+  await setSsoOnly(O, false);
+  assert.equal((await me(promoted.token)).status, 200);
+});

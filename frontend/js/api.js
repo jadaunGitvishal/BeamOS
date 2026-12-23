@@ -10,7 +10,9 @@ function getAuthHeaders() {
 export function signOut(message = null) {
   localStorage.removeItem('token');
   localStorage.removeItem('user');
-  if (message) sessionStorage.setItem('signout_reason', message);
+  // With a time: the sign-in page may render more than once (the hash change, then the
+  // reload), so it shows the reason for a minute instead of removing it on first read.
+  if (message) sessionStorage.setItem('signout_reason', JSON.stringify({ message, at: Date.now() }));
   window.location.hash = '#/login';
   window.location.reload();
 }

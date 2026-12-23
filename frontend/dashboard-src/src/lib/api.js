@@ -30,7 +30,8 @@ export async function unauthenticated(resp) {
   localStorage.removeItem("token");
   localStorage.removeItem("user");
   if (body && body.code === "SSO_REQUIRED" && body.error) {
-    sessionStorage.setItem("signout_reason", body.error);
+    // Same format as frontend/js/api.js signOut: { message, at }.
+    sessionStorage.setItem("signout_reason", JSON.stringify({ message: body.error, at: Date.now() }));
   }
   return new UnauthenticatedError();
 }

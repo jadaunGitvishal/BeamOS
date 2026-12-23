@@ -236,7 +236,9 @@ claim `auth_method`:
 
 **The rule** ([`lib/session-policy.js`](../server/lib/session-policy.js)). A
 member of an SSO-only organization may only use `microsoft`, `field_otp` and
-`recovery` sessions. Platform admins are exempt. It is checked on **every
+`recovery` sessions, and `field_otp` only while the user is still
+technician-only: a technician who is made org admin, or given a workspace role,
+loses that session. Platform admins are exempt. It is checked on **every
 request**, in one place used by `requireAuth`, `optionalAuth` and `sessionUser`
 (screenshot URLs, content files, the dashboard socket), and so by
 `/switch-workspace` as well. It therefore applies as soon as an organization turns
