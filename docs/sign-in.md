@@ -381,7 +381,9 @@ not sessions and keep working.
   (`field_app_mode`), not by the form used. A user whose only roles are
   `field_technician` gets the visit screens. Everyone else gets the reports.
 - Session rules and the SSO-only rule are unchanged. A technician in an
-  organization that requires Microsoft sign-in can't use a password.
+  organization that requires Microsoft sign-in can't use a password, and the
+  phone code sign-in is not available in production either, so in production
+  they have no way in.
 - An account that must change its password is told to do so in the web app
   first.
 - Two-factor accounts get the same code step as the web app after the

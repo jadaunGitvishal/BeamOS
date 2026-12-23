@@ -256,9 +256,15 @@ SSO-only on, or a user joins an SSO-only organization, with no new sign-in.
 - **Tokens issued before `auth_method` existed** have no claim. For a
   technician-only account (`users.role = 'user'`, only `field_technician` org
   memberships, no workspace membership, no TOTP) such a token counts as
-  `field_otp`, so technicians stay signed in across the upgrade. For any other
-  member of an SSO-only organization it is refused, and they sign in again with
-  Microsoft.
+  `field_otp`, so it is kept until it expires. For any other member of an
+  SSO-only organization it is refused, and they sign in again with Microsoft.
+- **Technicians have no production sign-in under SSO-only.** Only existing
+  `field_otp` sessions are kept, and new ones can't be created in production
+  (the phone OTP route is off there, see above). A technician who signs in
+  with a password gets a `password` session, which is refused
+  (`SSO_REQUIRED`). So once a kept session ends, a technician in an SSO-only
+  organization has no way in until Stage 2. Don't turn SSO-only on for an
+  organization with technicians until they have another way in.
 
 **Fixed session end.** A session ends at the time set at sign-in: 7 days, or
 `SSO_SESSION_HOURS` for a verified Microsoft sign-in. `POST
@@ -278,8 +284,11 @@ take every organization down).
 - Sessions already verified before the change keep working until their fixed
   end, then the member can't sign in again.
 - Password, Google and existing non-Microsoft sessions stay refused, as before.
-- Field technicians (`field_otp`) and platform admins are unaffected, and so are
-  organizations without SSO-only.
+- Platform admins and organizations without SSO-only are unaffected.
+- Existing `field_otp` sessions of technicians are kept, as with
+  `SSO_TENANT_ID` set. New ones can't be created in production, and a
+  technician's password session is refused, so technicians in an SSO-only
+  organization still have no way in once those sessions end (see above).
 - At startup the server logs a warning with the ids of the SSO-only
   organizations (`[sso] SSO_TENANT_ID is not set …`).
 - Platform admins, and the owners and admins of each such organization, see a
@@ -437,7 +446,9 @@ than a guess. Both are exercised in tests.
   ([`routes/organizations.js`](../server/routes/organizations.js)).
   `field_technician` is the least-privileged: viewer-level access in the
   org's workspaces plus field-visit logging. An invalid value falls back to
-  it with a warning.
+  it with a warning. Viewer-level access covers **every workspace in the
+  organization**, so each provisioned account can view all of them. Confirm
+  this is acceptable before turning SCIM on.
 - **Adoption:** if an account with that email exists but isn't in the org
   (typically someone who used "Sign in with Microsoft" before SCIM was
   enabled), `POST` links it into the org and returns `201`, provided the
