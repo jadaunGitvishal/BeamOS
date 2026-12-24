@@ -723,8 +723,13 @@ paths:
                       end: { type: string }
                       start_date: { type: [string, "null"] }
                       end_date: { type: [string, "null"] }
+                previous_blocks:
+                  type: array
+                  description: Optional. The blocks the caller showed the user. If the stored blocks are no longer these, nothing is saved and the answer is 409 (code ITEM_BLOCKS_CHANGED, with the current blocks).
+                  items: { type: object }
       responses:
         '200': { description: Stored schedule blocks. }
+        '409': { description: 'previous_blocks no longer match the stored blocks (code ITEM_BLOCKS_CHANGED); body.blocks holds the current blocks.' }
         '400': { description: 'Invalid blocks. code ITEM_BLOCK_START_EQUALS_END or ITEM_BLOCK_END_DATE_BEFORE_START (with block, the 0-based index) when a block would never play; other format errors carry only error.' }
   /playlists/{id}/assign:
     post:

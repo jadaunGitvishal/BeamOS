@@ -520,11 +520,26 @@ function renderItems(items) {
     });
   });
 
+  // The dialog opens with the item's blocks as stored now (not as this list last
+  // saw them). If they can't be loaded, it doesn't open: an empty form saved over
+  // them would remove blocks the user never saw.
   itemsEl.querySelectorAll('.item-schedule').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      const itemId = e.currentTarget.dataset.itemId;
-      const item = items.find(it => String(it.id) === String(itemId));
-      if (item) showScheduleModal(item);
+    btn.addEventListener('click', async (e) => {
+      const el = e.currentTarget;
+      const item = items.find(it => String(it.id) === String(el.dataset.itemId));
+      if (!item || el.disabled) return;
+      el.disabled = true;
+      let blocks;
+      try {
+        blocks = await api.getItemSchedules(currentPlaylistId, item.id);
+      } catch (err) {
+        showToast(t('itemsched.err.load_failed', { error: err.message }), 'error');
+        return;
+      } finally {
+        el.disabled = false;
+      }
+      item.schedules = blocks;
+      showScheduleModal(item);
     });
   });
 
@@ -826,7 +841,8 @@ async function showAddItemModal(playlistId, opts = {}) {
 // date range) OR together; an item with no blocks always plays. Client validation
 // mirrors the server; saving marks the playlist DRAFT (must re-publish to reach devices).
 function showScheduleModal(item) {
-  let blocks = (item.schedules || []).map(b => ({
+  const shown = item.schedules || []; // as loaded from the server; sent back on save
+  let blocks = shown.map(b => ({
     days: Array.isArray(b.days) ? [...b.days] : [],
     start: b.start || '00:00',
     end: b.end || '24:00',
@@ -928,7 +944,7 @@ function showScheduleModal(item) {
     if (err) { showError(err); return; }
     showError(null);
     try {
-      const saved = await api.setItemSchedules(currentPlaylistId, item.id, payload);
+      const saved = await api.setItemSchedules(currentPlaylistId, item.id, payload, shown);
       item.schedules = saved;
       modal.remove();
       // Saving makes the playlist a DRAFT — surface the re-publish step explicitly.

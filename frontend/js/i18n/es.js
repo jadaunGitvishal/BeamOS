@@ -777,6 +777,7 @@ export default {
   'itemsched.err.end_date': 'La fecha de fin debe ser AAAA-MM-DD',
   'itemsched.err.same_time': 'Bloque {n}: el inicio y el fin son la misma hora, así que nunca se reproduciría. Para todo el día, pon «Desde» en 00:00 y marca «fin del día» (00:00 a 24:00).',
   'itemsched.err.dates_reversed': 'Bloque {n}: la fecha de fin es anterior a la de inicio, así que nunca se reproduciría.',
+  'itemsched.err.load_failed': 'No se pudieron cargar los bloques horarios de este elemento ({error}). Inténtalo de nuevo.',
   'device.clock.label': 'Reloj del dispositivo',
   'device.clock.reported': '{time} reportado',
   'device.clock.skew': '⚠ reloj desfasado en {amount} — las programaciones pueden activarse a la hora local incorrecta',

@@ -778,6 +778,7 @@ export default {
   'itemsched.err.end_date': 'A data de fim deve ser AAAA-MM-DD',
   'itemsched.err.same_time': 'Bloco {n}: o início e o fim são à mesma hora, por isso nunca seria reproduzido. Para o dia inteiro, defina «De» como 00:00 e marque «fim do dia» (00:00 a 24:00).',
   'itemsched.err.dates_reversed': 'Bloco {n}: a data de fim é anterior à data de início, por isso nunca seria reproduzido.',
+  'itemsched.err.load_failed': 'Não foi possível carregar os blocos horários deste item ({error}). Tente novamente.',
   'device.clock.label': 'Relógio do dispositivo',
   'device.clock.reported': '{time} reportado',
   'device.clock.skew': '⚠ relógio defasado em {amount} — as programações podem disparar no horário local errado',
