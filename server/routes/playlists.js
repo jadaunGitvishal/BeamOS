@@ -134,17 +134,60 @@ async function derivePreviewLayout(assignments) {
 }
 
 // Map an item's schedule rows into the evaluator's block shape.
-async function schedulesForItem(itemId) {
-  const rows = await db.prepare(
-    'SELECT active_days, start_time, end_time, start_date, end_date FROM playlist_item_schedules WHERE playlist_item_id = ? ORDER BY sort_order ASC, created_at ASC'
-  ).all(itemId);
-  return rows.map(r => ({
+function toBlock(r) {
+  return {
     days: String(r.active_days || '').split(',').filter(s => s !== '').map(Number),
     start: r.start_time,
     end: r.end_time,
     start_date: r.start_date || null,
     end_date: r.end_date || null,
-  }));
+  };
+}
+async function schedulesForItem(itemId, q = db) {
+  const rows = await q.prepare(
+    'SELECT active_days, start_time, end_time, start_date, end_date FROM playlist_item_schedules WHERE playlist_item_id = ? ORDER BY sort_order ASC, created_at ASC'
+  ).all(itemId);
+  return rows.map(toBlock);
+}
+
+// Items as the playlist editor renders them: the item row, its content/widget fields
+// and its time blocks (`schedules`, [] when it has none). Every response the editor
+// renders items from goes through editorItems/editorItem, so no response can leave
+// the blocks out; the blocks of all the items come from one query.
+const EDITOR_ITEM_SELECT = `
+    SELECT pi.*,
+           COALESCE(c.filename, w.name) as filename,
+           c.mime_type, c.filepath, c.thumbnail_path,
+           c.duration_sec as content_duration, c.file_size, c.remote_url,
+           w.name as widget_name, w.widget_type, w.config as widget_config
+    FROM playlist_items pi
+    LEFT JOIN content c ON pi.content_id = c.id
+    LEFT JOIN widgets w ON pi.widget_id = w.id`;
+async function attachSchedules(items) {
+  if (!items.length) return items;
+  const ids = items.map(it => it.id);
+  const rows = await db.prepare(
+    `SELECT playlist_item_id, active_days, start_time, end_time, start_date, end_date FROM playlist_item_schedules WHERE playlist_item_id IN (${ids.map(() => '?').join(',')}) ORDER BY sort_order ASC, created_at ASC`
+  ).all(...ids);
+  const byItem = new Map();
+  for (const r of rows) {
+    const key = String(r.playlist_item_id);
+    if (!byItem.has(key)) byItem.set(key, []);
+    byItem.get(key).push(toBlock(r));
+  }
+  for (const it of items) it.schedules = byItem.get(String(it.id)) || [];
+  return items;
+}
+async function editorItems(playlistId) {
+  return attachSchedules(await db.prepare(`${EDITOR_ITEM_SELECT}
+    WHERE pi.playlist_id = ?
+    ORDER BY pi.sort_order ASC`).all(playlistId));
+}
+async function editorItem(itemId) {
+  const item = await db.prepare(`${EDITOR_ITEM_SELECT}
+    WHERE pi.id = ?`).get(itemId);
+  if (item) await attachSchedules([item]);
+  return item;
 }
 
 // Mark playlist as draft (called after item mutations from the playlist detail UI)
@@ -283,18 +326,7 @@ router.post('/', asyncHandler(async (req, res) => {
 
 // Get single playlist with items
 router.get('/:id', requirePlaylistRead, asyncHandler(async (req, res) => {
-  const items = await db.prepare(`
-    SELECT pi.*,
-           COALESCE(c.filename, w.name) as filename,
-           c.mime_type, c.filepath, c.thumbnail_path,
-           c.duration_sec as content_duration, c.file_size, c.remote_url,
-           w.name as widget_name, w.widget_type, w.config as widget_config
-    FROM playlist_items pi
-    LEFT JOIN content c ON pi.content_id = c.id
-    LEFT JOIN widgets w ON pi.widget_id = w.id
-    WHERE pi.playlist_id = ?
-    ORDER BY pi.sort_order ASC
-  `).all(req.params.id);
+  const items = await editorItems(req.params.id);
   const displayRow = await db.prepare('SELECT COUNT(*) as count FROM devices WHERE playlist_id = ?').get(req.params.id);
   res.json({ ...req.playlist, items, item_count: items.length, display_count: displayRow.count });
 }));
@@ -341,20 +373,8 @@ router.post('/:id/publish', requirePlaylistWrite('playlists.publish'), asyncHand
   // by devices and stored as JSON; row IDs there would be misleading.
   await publishPlaylist(req.params.id, req);
   // UI response shape must include pi.id so the post-publish render can wire
-  // per-row delete/duration listeners. TODO: refactor to share this SELECT
-  // with GET /:id (also duplicated in /discard and POST /:id/items/reorder).
-  const items = await db.prepare(`
-    SELECT pi.*,
-           COALESCE(c.filename, w.name) as filename,
-           c.mime_type, c.filepath, c.thumbnail_path,
-           c.duration_sec as content_duration, c.file_size, c.remote_url,
-           w.name as widget_name, w.widget_type, w.config as widget_config
-    FROM playlist_items pi
-    LEFT JOIN content c ON pi.content_id = c.id
-    LEFT JOIN widgets w ON pi.widget_id = w.id
-    WHERE pi.playlist_id = ?
-    ORDER BY pi.sort_order ASC
-  `).all(req.params.id);
+  // per-row delete/duration listeners (editorItems, shared with GET /:id).
+  const items = await editorItems(req.params.id);
   res.json({ ...await db.prepare('SELECT * FROM playlists WHERE id = ?').get(req.params.id), items });
 }));
 
@@ -393,18 +413,7 @@ router.post('/:id/discard', requirePlaylistWrite('playlists.edit'), asyncHandler
   });
   await transaction();
 
-  const items = await db.prepare(`
-    SELECT pi.*,
-           COALESCE(c.filename, w.name) as filename,
-           c.mime_type, c.filepath, c.thumbnail_path,
-           c.duration_sec as content_duration, c.file_size, c.remote_url,
-           w.name as widget_name, w.widget_type, w.config as widget_config
-    FROM playlist_items pi
-    LEFT JOIN content c ON pi.content_id = c.id
-    LEFT JOIN widgets w ON pi.widget_id = w.id
-    WHERE pi.playlist_id = ?
-    ORDER BY pi.sort_order ASC
-  `).all(req.params.id);
+  const items = await editorItems(req.params.id);
   res.json({ ...await db.prepare('SELECT * FROM playlists WHERE id = ?').get(req.params.id), items });
 }));
 
@@ -418,19 +427,7 @@ router.delete('/:id', requirePlaylistWrite('playlists.delete'), asyncHandler(asy
 
 // List items
 router.get('/:id/items', requirePlaylistRead, asyncHandler(async (req, res) => {
-  const items = await db.prepare(`
-    SELECT pi.*,
-           COALESCE(c.filename, w.name) as filename,
-           c.mime_type, c.filepath, c.thumbnail_path,
-           c.duration_sec as content_duration, c.file_size, c.remote_url,
-           w.name as widget_name, w.widget_type, w.config as widget_config
-    FROM playlist_items pi
-    LEFT JOIN content c ON pi.content_id = c.id
-    LEFT JOIN widgets w ON pi.widget_id = w.id
-    WHERE pi.playlist_id = ?
-    ORDER BY pi.sort_order ASC
-  `).all(req.params.id);
-  for (const it of items) it.schedules = await schedulesForItem(it.id); // #74/#75: editor needs the blocks
+  const items = await editorItems(req.params.id);
   res.json(items);
 }));
 
@@ -453,6 +450,12 @@ function validateBlocks(blocks) {
   }
   return null;
 }
+// Order-sensitive comparison key for a block list (days compared as a set).
+function blocksKey(blocks) {
+  return JSON.stringify((blocks || []).map(b => [
+    [...(b.days || [])].map(Number).sort((x, y) => x - y), b.start, b.end, b.start_date || null, b.end_date || null,
+  ]));
+}
 async function itemInPlaylist(itemId, playlistId) {
   return db.prepare('SELECT id FROM playlist_items WHERE id = ? AND playlist_id = ?').get(itemId, playlistId);
 }
@@ -470,15 +473,32 @@ router.put('/:id/items/:itemId/schedules', requirePlaylistWrite('playlists.edit'
   const blocks = req.body.blocks;
   const err = validateBlocks(blocks);
   if (err) return res.status(400).json(typeof err === 'string' ? { error: err } : err);
+  // Optional previous_blocks: the blocks the caller showed the user. When given and
+  // the stored blocks are no longer those, nothing is written (409), so a save can't
+  // remove blocks the user never saw. The playlist editor always sends it.
+  const previous = req.body.previous_blocks;
+  if (previous !== undefined && !Array.isArray(previous)) return res.status(400).json({ error: 'previous_blocks must be an array' });
   const transaction = db.transaction(async (tx) => {
+    if (previous !== undefined) {
+      const current = await schedulesForItem(item.id, tx);
+      if (blocksKey(current) !== blocksKey(previous)) return current;
+    }
     await tx.prepare('DELETE FROM playlist_item_schedules WHERE playlist_item_id = ?').run(item.id);
     const ins = tx.prepare('INSERT INTO playlist_item_schedules (id, playlist_item_id, active_days, start_time, end_time, start_date, end_date, sort_order) VALUES (?,?,?,?,?,?,?,?)');
     for (let i = 0; i < blocks.length; i++) {
       const b = blocks[i];
       await ins.run(uuidv4(), item.id, b.days.join(','), b.start, b.end, b.start_date || null, b.end_date || null, i);
     }
+    return null;
   });
-  await transaction();
+  const changed = await transaction();
+  if (changed) {
+    return res.status(409).json({
+      code: 'ITEM_BLOCKS_CHANGED',
+      error: "This item's time blocks were changed since they were loaded. Nothing was saved; reopen the schedule to see the current blocks.",
+      blocks: changed,
+    });
+  }
   await markDraft(req.params.id); // schedule changes affect playback -> draft until re-published
   res.json(await schedulesForItem(item.id));
 }));
@@ -551,17 +571,7 @@ router.post('/:id/items', requirePlaylistWrite('playlists.edit'), async (req, re
     // Mark as draft (items changed since last publish)
     await markDraft(req.params.id);
 
-    const item = await db.prepare(`
-      SELECT pi.*,
-             COALESCE(c.filename, w.name) as filename,
-             c.mime_type, c.filepath, c.thumbnail_path,
-             c.duration_sec as content_duration, c.file_size, c.remote_url,
-             w.name as widget_name, w.widget_type, w.config as widget_config
-      FROM playlist_items pi
-      LEFT JOIN content c ON pi.content_id = c.id
-      LEFT JOIN widgets w ON pi.widget_id = w.id
-      WHERE pi.id = ?
-    `).get(result.lastInsertRowid);
+    const item = await editorItem(result.lastInsertRowid);
 
     res.status(201).json(item);
   } catch (err) {
@@ -635,17 +645,7 @@ router.put('/:id/items/:itemId', requirePlaylistWrite('playlists.edit'), asyncHa
     await markDraft(req.params.id);
   }
 
-  const updated = await db.prepare(`
-    SELECT pi.*,
-           COALESCE(c.filename, w.name) as filename,
-           c.mime_type, c.filepath, c.thumbnail_path,
-           c.duration_sec as content_duration, c.file_size, c.remote_url,
-           w.name as widget_name, w.widget_type, w.config as widget_config
-    FROM playlist_items pi
-    LEFT JOIN content c ON pi.content_id = c.id
-    LEFT JOIN widgets w ON pi.widget_id = w.id
-    WHERE pi.id = ?
-  `).get(req.params.itemId);
+  const updated = await editorItem(req.params.itemId);
   res.json(updated);
 }));
 
@@ -683,17 +683,7 @@ router.post('/:id/items/:itemId/duplicate', requirePlaylistWrite('playlists.edit
   const newId = await copy();
   await markDraft(req.params.id);
 
-  const newItem = await db.prepare(`
-    SELECT pi.*,
-           COALESCE(c.filename, w.name) as filename,
-           c.mime_type, c.filepath, c.thumbnail_path,
-           c.duration_sec as content_duration, c.file_size, c.remote_url,
-           w.name as widget_name, w.widget_type, w.config as widget_config
-    FROM playlist_items pi
-    LEFT JOIN content c ON pi.content_id = c.id
-    LEFT JOIN widgets w ON pi.widget_id = w.id
-    WHERE pi.id = ?
-  `).get(newId);
+  const newItem = await editorItem(newId);
   res.status(201).json(newItem);
 }));
 
@@ -712,18 +702,7 @@ router.post('/:id/items/reorder', requirePlaylistWrite('playlists.edit'), asyncH
 
   await markDraft(req.params.id);
 
-  const items = await db.prepare(`
-    SELECT pi.*,
-           COALESCE(c.filename, w.name) as filename,
-           c.mime_type, c.filepath, c.thumbnail_path,
-           c.duration_sec as content_duration, c.file_size, c.remote_url,
-           w.name as widget_name, w.widget_type, w.config as widget_config
-    FROM playlist_items pi
-    LEFT JOIN content c ON pi.content_id = c.id
-    LEFT JOIN widgets w ON pi.widget_id = w.id
-    WHERE pi.playlist_id = ?
-    ORDER BY pi.sort_order ASC
-  `).all(req.params.id);
+  const items = await editorItems(req.params.id);
   res.json(items);
 }));
 

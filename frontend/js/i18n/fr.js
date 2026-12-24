@@ -778,6 +778,7 @@ export default {
   'itemsched.err.end_date': 'La date de fin doit être AAAA-MM-JJ',
   'itemsched.err.same_time': 'Bloc {n} : le début et la fin sont à la même heure, il ne serait donc jamais diffusé. Pour toute la journée, mettez « De » à 00:00 et cochez « fin de journée » (00:00 à 24:00).',
   'itemsched.err.dates_reversed': 'Bloc {n} : la date de fin est antérieure à la date de début, il ne serait donc jamais diffusé.',
+  'itemsched.err.load_failed': 'Impossible de charger les plages horaires de cet élément ({error}). Réessayez.',
   'device.clock.label': 'Horloge de l’appareil',
   'device.clock.reported': '{time} signalé',
   'device.clock.skew': '⚠ horloge décalée de {amount} — les programmations peuvent se déclencher à la mauvaise heure locale',

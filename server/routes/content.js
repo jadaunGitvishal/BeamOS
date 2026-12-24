@@ -14,7 +14,7 @@ const { accessContext } = require('../lib/tenancy');
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
 const { requirePermission } = require('../lib/permissions');
 // #73: the upload ingest (processing + insert) is now shared with the agency router.
-const { ingestUploadedFile } = require('../lib/content-ingest');
+const { ingestUploadedFile, describeUploadedFile } = require('../lib/content-ingest');
 const { asyncHandler } = require('../lib/async-handler');
 const { toCsvRow } = require('../lib/csv');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
@@ -379,42 +379,39 @@ router.put('/:id', asyncHandler(async (req, res) => {
 }));
 
 // Replace content file
+// Best-effort removal of a file in the content directory (a stored filepath or
+// thumbnail_path). Remote thumbnails (http URLs) and empty values are skipped; a file
+// that can't be removed is logged, never fatal - it is only left over on disk.
+function removeContentFile(name) {
+  if (!name || /^https?:\/\//i.test(name)) return;
+  const p = path.resolve(config.contentDir, path.basename(name));
+  try {
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+  } catch (e) {
+    console.warn(`Could not remove ${path.basename(p)}: ${e.code || e.message}`);
+  }
+}
+
 router.put('/:id/replace', upload.single('file'), asyncHandler(async (req, res) => {
   const content = await checkContentWrite(req, res, 'content.edit');
-  if (!content) return;
+  if (!content) { removeContentFile(req.file && req.file.filename); return; }
   if (!req.file) return res.status(400).json({ error: 'No file provided' });
 
-  // Delete old file
-  if (content.filepath) {
-    const oldPath = path.join(config.contentDir, content.filepath);
-    if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
-  }
-  // Delete old thumbnail
-  if (content.thumbnail_path) {
-    const oldThumb = path.join(config.contentDir, content.thumbnail_path);
-    if (fs.existsSync(oldThumb)) fs.unlinkSync(oldThumb);
-  }
-
-  const filepath = req.file.filename;
-  let width = null, height = null, thumbnailPath = null;
-
-  // Generate new thumbnail for images
+  // Order matters: the new file and its thumbnail are processed and the row is pointed
+  // at them first; the old file and thumbnail are removed only after that. If anything
+  // before the update fails, the new files are removed and the item keeps its old
+  // file, so a failure can't lose both.
+  const media = await describeUploadedFile(req.file); // same processing as an upload
   try {
-    if (req.file.mimetype.startsWith('image/')) {
-      const sharp = require('sharp');
-      const metadata = await sharp(req.file.path).metadata();
-      width = metadata.width;
-      height = metadata.height;
-      thumbnailPath = `thumb_${filepath}`;
-      await sharp(req.file.path).resize(config.thumbnailWidth).jpeg({ quality: 70 })
-        .toFile(path.join(config.contentDir, thumbnailPath));
-    }
+    await db.prepare(`UPDATE content SET filepath = ?, mime_type = ?, file_size = ?, thumbnail_path = ?, width = ?, height = ?, duration_sec = ? WHERE id = ?`)
+      .run(req.file.filename, req.file.mimetype, req.file.size, media.thumbnailPath, media.width, media.height, media.durationSec, req.params.id);
   } catch (e) {
-    console.warn('Thumbnail generation failed:', e.message);
+    removeContentFile(req.file.filename);
+    removeContentFile(media.thumbnailPath);
+    throw e;
   }
-
-  await db.prepare(`UPDATE content SET filepath = ?, mime_type = ?, file_size = ?, thumbnail_path = ?, width = ?, height = ? WHERE id = ?`)
-    .run(filepath, req.file.mimetype, req.file.size, thumbnailPath, width, height, req.params.id);
+  removeContentFile(content.filepath);
+  removeContentFile(content.thumbnail_path);
 
   res.json(await db.prepare('SELECT * FROM content WHERE id = ?').get(req.params.id));
 }));

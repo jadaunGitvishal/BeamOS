@@ -11,6 +11,7 @@ const { v4: uuidv4 } = require('uuid');
 const { db } = require('../db/database');
 const config = require('../config');
 const { sanitizeString } = require('../middleware/sanitize');
+const { getSharp } = require('./sharp');
 
 // Multer takes file.originalname from the multipart header, bypassing sanitizeBody, so
 // HTML-escape here (renders as text in every UI sink). .normalize('NFC') first: macOS
@@ -20,17 +21,17 @@ function safeFilename(name) {
   return sanitizeString((name || '').normalize('NFC'));
 }
 
-// Process a multer-uploaded file (thumbnail + dimensions + duration) and insert a content
-// row. Returns the content row. Throws on a hard failure (the caller maps to 500);
-// thumbnail/metadata failures are best-effort (logged, non-fatal) exactly as before.
-async function ingestUploadedFile({ file, userId, workspaceId }) {
-  const id = uuidv4();
+// Thumbnail + dimensions + duration for a multer-uploaded file, shared by upload
+// (ingestUploadedFile) and Replace file (routes/content.js). The thumbnail is named
+// after the uploaded file, so it never overwrites another item's. Best-effort:
+// failures are logged and leave the fields null, as before.
+async function describeUploadedFile(file) {
   const filepath = file.filename;
   let width = null, height = null, durationSec = null, thumbnailPath = null;
 
   try {
     if (file.mimetype.startsWith('image/')) {
-      const sharp = require('sharp');
+      const sharp = getSharp();
       const metadata = await sharp(file.path).metadata();
       width = metadata.width;
       height = metadata.height;
@@ -65,6 +66,15 @@ async function ingestUploadedFile({ file, userId, workspaceId }) {
   } catch (e) {
     console.warn('Thumbnail/metadata generation failed:', e.message);
   }
+  return { width, height, durationSec, thumbnailPath };
+}
+
+// Process a multer-uploaded file and insert a content row. Returns the content row.
+// Throws on a hard failure (the caller maps to 500).
+async function ingestUploadedFile({ file, userId, workspaceId }) {
+  const id = uuidv4();
+  const filepath = file.filename;
+  const { width, height, durationSec, thumbnailPath } = await describeUploadedFile(file);
 
   await db.prepare(`
     INSERT INTO content (id, user_id, workspace_id, filename, filepath, mime_type, file_size, duration_sec, thumbnail_path, width, height)
@@ -74,4 +84,4 @@ async function ingestUploadedFile({ file, userId, workspaceId }) {
   return db.prepare('SELECT * FROM content WHERE id = ?').get(id);
 }
 
-module.exports = { ingestUploadedFile, safeFilename };
+module.exports = { ingestUploadedFile, describeUploadedFile, safeFilename };
