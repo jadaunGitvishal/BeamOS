@@ -394,13 +394,21 @@ router.post('/:id/discard', requirePlaylistWrite('playlists.edit'), asyncHandler
   }
 
   const transaction = db.transaction(async (tx) => {
-    // Clear current draft items
+    // Clear current draft items (their time blocks go with them: ON DELETE CASCADE)
     await tx.prepare('DELETE FROM playlist_items WHERE playlist_id = ?').run(req.params.id);
-    // Re-insert from snapshot, skipping items whose content/widget was deleted
-    const insert = tx.prepare('INSERT INTO playlist_items (playlist_id, content_id, widget_id, zone_id, sort_order, duration_sec) VALUES (?, ?, ?, ?, ?, ?)');
+    // Re-insert from snapshot, skipping items whose content/widget was deleted. Each
+    // item gets back what the published version had: mute setting and time blocks
+    // (the snapshot carries `schedules` for items that have blocks).
+    const insert = tx.prepare('INSERT INTO playlist_items (playlist_id, content_id, widget_id, zone_id, sort_order, duration_sec, muted) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    const insertBlock = tx.prepare('INSERT INTO playlist_item_schedules (id, playlist_item_id, active_days, start_time, end_time, start_date, end_date, sort_order) VALUES (?,?,?,?,?,?,?,?)');
     for (const item of publishedItems) {
       try {
-        await insert.run(req.params.id, item.content_id || null, item.widget_id || null, item.zone_id || null, item.sort_order, item.duration_sec);
+        const r = await insert.run(req.params.id, item.content_id || null, item.widget_id || null, item.zone_id || null, item.sort_order, item.duration_sec, item.muted ? 1 : 0);
+        const blocks = Array.isArray(item.schedules) ? item.schedules : [];
+        for (let i = 0; i < blocks.length; i++) {
+          const b = blocks[i];
+          await insertBlock.run(uuidv4(), r.lastInsertRowid, (b.days || []).join(','), b.start, b.end, b.start_date || null, b.end_date || null, i);
+        }
       } catch (e) {
         if (e.code === 'ER_NO_REFERENCED_ROW' || e.code === 'ER_NO_REFERENCED_ROW_2') {
           console.warn(`Discard: skipping snapshot item (content_id=${item.content_id}, widget_id=${item.widget_id}) — referenced entity was deleted`);
@@ -479,6 +487,10 @@ router.put('/:id/items/:itemId/schedules', requirePlaylistWrite('playlists.edit'
   const previous = req.body.previous_blocks;
   if (previous !== undefined && !Array.isArray(previous)) return res.status(400).json({ error: 'previous_blocks must be an array' });
   const transaction = db.transaction(async (tx) => {
+    // Lock the item row first, for every save of its blocks: a second save of the same
+    // item waits here until this one commits, so a previous_blocks check always
+    // compares against what was last written.
+    await tx.prepare('SELECT id FROM playlist_items WHERE id = ? FOR UPDATE').get(item.id);
     if (previous !== undefined) {
       const current = await schedulesForItem(item.id, tx);
       if (blocksKey(current) !== blocksKey(previous)) return current;

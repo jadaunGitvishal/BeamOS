@@ -73,6 +73,14 @@ module.exports = {
   bootLockWaitTimeoutS: process.env.BOOT_LOCK_WAIT_TIMEOUT_S,
   uploadsDir,
   contentDir: path.join(uploadsDir, "content"),
+  // After a content file is replaced, how long the old file is kept before it is
+  // deleted (ms; default 10 min, 0 = at once). Displays get the new file straight away;
+  // this only covers a player that is still streaming or downloading the old one, or
+  // that hasn't received the update yet. If the server restarts within this window the
+  // old file is left on disk.
+  contentReplaceGraceMs: /^\d+$/.test(process.env.CONTENT_REPLACE_GRACE_MS || "")
+    ? parseInt(process.env.CONTENT_REPLACE_GRACE_MS, 10)
+    : 10 * 60 * 1000,
   screenshotsDir: path.join(uploadsDir, "screenshots"),
   // Ref 43 (Field Visit Inspections): on-disk store for technician-uploaded
   // field-visit photos. Same pattern as contentDir/screenshotsDir - relocatable

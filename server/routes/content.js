@@ -402,19 +402,82 @@ router.put('/:id/replace', upload.single('file'), asyncHandler(async (req, res) 
   // before the update fails, the new files are removed and the item keeps its old
   // file, so a failure can't lose both.
   const media = await describeUploadedFile(req.file); // same processing as an upload
+  // Displays play the published version of a playlist, which keeps its own copy of each
+  // item's file fields. In the same transaction as the content row, point those copies at
+  // the new file (only that content's file fields: other draft changes stay unpublished),
+  // so no display is left pointing at a file that is about to be deleted.
+  const file = { filepath: req.file.filename, mime_type: req.file.mimetype, file_size: req.file.size, content_duration: media.durationSec };
+  let playlistIds;
   try {
-    await db.prepare(`UPDATE content SET filepath = ?, mime_type = ?, file_size = ?, thumbnail_path = ?, width = ?, height = ?, duration_sec = ? WHERE id = ?`)
-      .run(req.file.filename, req.file.mimetype, req.file.size, media.thumbnailPath, media.width, media.height, media.durationSec, req.params.id);
+    playlistIds = await db.transaction(async (tx) => {
+      await tx.prepare(`UPDATE content SET filepath = ?, mime_type = ?, file_size = ?, thumbnail_path = ?, width = ?, height = ?, duration_sec = ? WHERE id = ?`)
+        .run(file.filepath, file.mime_type, file.file_size, media.thumbnailPath, media.width, media.height, file.content_duration, req.params.id);
+      return patchPublishedFile(tx, content, file);
+    })();
   } catch (e) {
     removeContentFile(req.file.filename);
     removeContentFile(media.thumbnailPath);
     throw e;
   }
-  removeContentFile(content.filepath);
+  // Committed: send the update to the displays (a display that is offline gets it from
+  // the command queue / on reconnect, as for a publish).
+  await pushPlaylistsToDevices(req, playlistIds);
+  // The thumbnail is only read by the dashboard, by content id: remove the old one now.
+  // The old file is kept a little longer for a player still streaming or downloading it.
   removeContentFile(content.thumbnail_path);
+  removeContentFileLater(content.filepath);
 
   res.json(await db.prepare('SELECT * FROM content WHERE id = ?').get(req.params.id));
 }));
+
+// Point every published playlist version that plays this content at its new file. Runs in
+// the caller's transaction; returns the ids of the playlists it changed. Same approach as
+// the mute change in assignments.js: only the matching items' fields are patched.
+async function patchPublishedFile(tx, content, file) {
+  const like = '%' + String(content.id).replace(/[\\%_]/g, (c) => '\\' + c) + '%';
+  const rows = await tx.prepare(
+    'SELECT id, published_snapshot FROM playlists WHERE workspace_id = ? AND published_snapshot LIKE ? FOR UPDATE'
+  ).all(content.workspace_id, like);
+  const changed = [];
+  for (const pl of rows) {
+    let snap;
+    try { snap = JSON.parse(pl.published_snapshot); } catch (e) { continue; } // corrupt: leave it
+    if (!Array.isArray(snap)) continue;
+    let hit = false;
+    for (const it of snap) {
+      if (it && it.content_id === content.id) { Object.assign(it, file); hit = true; }
+    }
+    if (!hit) continue;
+    await tx.prepare('UPDATE playlists SET published_snapshot = ? WHERE id = ?').run(JSON.stringify(snap), pl.id);
+    changed.push(pl.id);
+  }
+  return changed;
+}
+
+async function pushPlaylistsToDevices(req, playlistIds) {
+  if (!playlistIds.length) return;
+  try {
+    const io = req.app.get('io');
+    if (!io) return;
+    const { buildPlaylistPayload } = require('../ws/deviceSocket'); // lazy: route<->ws cycle
+    const commandQueue = require('../lib/command-queue');
+    const deviceNs = io.of('/device');
+    const devices = await db.prepare(
+      `SELECT id FROM devices WHERE playlist_id IN (${playlistIds.map(() => '?').join(',')})`
+    ).all(...playlistIds);
+    for (const d of devices) {
+      await commandQueue.queueOrEmitPlaylistUpdate(deviceNs, d.id, buildPlaylistPayload);
+    }
+  } catch (e) {
+    console.warn(`[content] replace: could not notify displays: ${e.message}`);
+  }
+}
+
+function removeContentFileLater(name) {
+  const ms = config.contentReplaceGraceMs;
+  if (!ms) return removeContentFile(name);
+  setTimeout(() => removeContentFile(name), ms).unref();
+}
 
 // Serve content file
 router.get('/:id/file', asyncHandler(async (req, res) => {

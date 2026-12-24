@@ -433,7 +433,13 @@ paths:
     put:
       tags: [content]
       summary: Replace the content file (multipart)
-      description: 'Requires scope: write.'
+      description: >-
+        Requires scope: write. Also updates live content: every published playlist
+        version that plays this item is pointed at the new file (only its file fields;
+        unpublished draft changes stay unpublished), in the same transaction, and the
+        displays on those playlists are sent the update (queued for a display that is
+        offline). The old file is deleted after CONTENT_REPLACE_GRACE_MS (default 10
+        minutes) so a display still fetching it can finish.
       x-required-scope: write
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
