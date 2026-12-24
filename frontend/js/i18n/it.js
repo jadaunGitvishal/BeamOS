@@ -856,6 +856,7 @@ export default {
   'schedule.title_placeholder': 'es. Playlist Mattutina',
   'schedule.start_time': 'Ora Inizio',
   'schedule.end_time': 'Ora Fine',
+  'schedule.error.end_not_after_start': 'L\'ora di fine deve essere successiva all\'ora di inizio.',
   'schedule.repeat': 'Ripeti',
   'schedule.repeat_none': 'Nessuna ripetizione',
   'schedule.repeat_daily': 'Giornaliero',

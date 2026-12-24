@@ -36,7 +36,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 
 let base, db, stop, upstream, upstreamPort, upstreamHits = 0;
 const created = { userIds: [], contentIds: [], playlistIds: [] };
-let plId, localFileName;
+let plId, localFileName, userToken, wsId;
 
 async function jget(p) {
   const res = await fetch(base + p);
@@ -74,6 +74,8 @@ before(async () => {
     body: JSON.stringify({ phone: testPhone(), email, password: 'Passw0rd123' }),
   })).json();
   created.userIds.push(r.user.id);
+  userToken = r.token;
+  wsId = r.current_workspace_id;
 
   // A real playlist (playlist_items.playlist_id FK-references playlists(id) under real
   // MySQL — the original SQLite-era test used a dangling 'pl-test' string, which SQLite
@@ -126,4 +128,49 @@ test('remote upstream 404 yields a clean 404 (process stays up)', async () => {
   assert.equal(r.status, 404, 'upstream 404 maps to a clean 404');
   // server still alive
   assert.equal((await fetch(base + '/api/status')).ok, true, 'server survived the upstream failure');
+});
+
+// Content no playlist or widget uses yet: the anonymous request is refused and a
+// signed-in member's request is served - which is why the web app loads thumbnails
+// with the token (frontend/js/components/auth-image.js, data-auth-src) instead of a
+// plain <img src>. The server check itself is unchanged.
+test('unassigned content: anonymous 403, signed-in member 200 (local and remote thumbnail)', async () => {
+  const ids = [];
+  for (const thumb of [localFileName, `http://127.0.0.1:${upstreamPort}/vi/unassigned/hqdefault.jpg`]) {
+    const id = `${randTag()}-content`;
+    await db.prepare('INSERT INTO content (id, workspace_id, filename, filepath, mime_type, file_size, thumbnail_path) VALUES (?,?,?,?,?,0,?)')
+      .run(id, wsId, 'unassigned', '', 'image/png', thumb);
+    created.contentIds.push(id);
+    ids.push(id);
+  }
+  for (const id of ids) {
+    const anon = await jget(`/api/content/${id}/thumbnail`);
+    assert.equal(anon.status, 403, 'anonymous request for unassigned content is refused');
+    const res = await fetch(`${base}/api/content/${id}/thumbnail`, { headers: { Authorization: `Bearer ${userToken}` } });
+    assert.equal(res.status, 200, 'signed-in member gets it');
+    assert.match(res.headers.get('content-type') || '', /image\//);
+  }
+});
+
+// Regression guard: no web-app module loads a content thumbnail/file with a plain
+// <img src> (it 403s for unassigned content); each module that writes data-auth-src
+// also hydrates it.
+test('web app: content images use data-auth-src, and every user of it hydrates', () => {
+  const root = path.join(__dirname, '..', '..', 'frontend', 'js');
+  const files = [];
+  (function walk(d) {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p); else if (e.name.endsWith('.js')) files.push(p);
+    }
+  })(root);
+  const plain = /<img\b[^>]*\ssrc="[^"]*\/api\/content\/[^"]*\/(thumbnail|file)/;
+  for (const f of files) {
+    if (f.endsWith('auth-image.js')) continue; // the loader itself (its comment shows the old pattern)
+    const src = fs.readFileSync(f, 'utf8');
+    assert.ok(!plain.test(src), `${path.relative(root, f)} loads a content image with a plain src`);
+    if (src.includes('data-auth-src=')) {
+      assert.match(src, /hydrateAuthImages\(/, `${path.relative(root, f)} writes data-auth-src but never hydrates it`);
+    }
+  }
 });

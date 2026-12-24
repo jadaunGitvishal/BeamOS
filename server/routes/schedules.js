@@ -12,6 +12,7 @@ const { accessContext } = require('../lib/tenancy');
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
 const { requirePermission } = require('../lib/permissions');
 const { toCsvRow } = require('../lib/csv');
+const { scheduleWindowError } = require('../lib/schedule-window');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
 
 function formatTimestamp(epochSeconds) {
@@ -251,6 +252,8 @@ router.post('/', asyncHandler(async (req, res) => {
   if (!start_time || !end_time) {
     return res.status(400).json({ error: 'start_time and end_time required' });
   }
+  const windowErr = scheduleWindowError({ start_time, end_time, recurrence });
+  if (windowErr) return res.status(400).json(windowErr);
   if (device_id && group_id) {
     return res.status(400).json({ error: 'Cannot set both device_id and group_id. A schedule applies to one device OR one group.' });
   }
@@ -318,6 +321,15 @@ router.put('/:id', requireSchedule('schedules.edit'), asyncHandler(async (req, r
   }
   if (!newDeviceId && !newGroupId) {
     return res.status(400).json({ error: 'Either device_id or group_id is required' });
+  }
+
+  // The time window, checked on the values the row would end up with. Only when the
+  // request touches it, so an existing row with a bad window can still be renamed or
+  // disabled without being forced to change its times.
+  if (['start_time', 'end_time', 'recurrence'].some((f) => req.body[f] !== undefined)) {
+    const pick = (f) => (req.body[f] !== undefined ? req.body[f] : schedule[f]);
+    const windowErr = scheduleWindowError({ start_time: pick('start_time'), end_time: pick('end_time'), recurrence: pick('recurrence') });
+    if (windowErr) return res.status(400).json(windowErr);
   }
 
   // For each field changing to a non-null value, verify the referenced row

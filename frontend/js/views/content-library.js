@@ -3,6 +3,7 @@ import { showToast } from '../components/toast.js';
 import { esc } from '../utils.js';
 import { t } from '../i18n.js';
 import { can } from '../permissions.js'; // Ref 7
+import { hydrateAuthImages, forgetContentImages } from '../components/auth-image.js';
 
 function formatFileSize(bytes) {
   if (!bytes) return '--';
@@ -10,36 +11,6 @@ function formatFileSize(bytes) {
   if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)} MB`;
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${bytes} B`;
-}
-
-// Lazy-load authenticated thumbnails/previews. A plain <img> can't send the
-// Bearer token, and the content thumbnail/file endpoints require auth (or a
-// playlist/widget reference) - so a just-uploaded item's thumbnail 403'd. We fetch
-// with the token and swap in an object URL. IntersectionObserver keeps it lazy so
-// we stay under the /api/content rate limit; the object URL is revoked after load.
-let _authImgObserver = null;
-function loadAuthImage(img) {
-  const url = img.dataset.authSrc;
-  if (!url) return;
-  delete img.dataset.authSrc;
-  fetch(url, { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } })
-    .then(r => (r.ok ? r.blob() : Promise.reject(r.status)))
-    .then(blob => {
-      const obj = URL.createObjectURL(blob);
-      img.addEventListener('load', () => URL.revokeObjectURL(obj), { once: true });
-      img.src = obj;
-    })
-    .catch(() => { img.style.opacity = '0.25'; });
-}
-function hydrateAuthImages(root) {
-  const imgs = root.querySelectorAll('img[data-auth-src]');
-  if (typeof IntersectionObserver === 'undefined') { imgs.forEach(loadAuthImage); return; }
-  if (!_authImgObserver) {
-    _authImgObserver = new IntersectionObserver((entries, obs) => {
-      for (const e of entries) if (e.isIntersecting) { obs.unobserve(e.target); loadAuthImage(e.target); }
-    }, { rootMargin: '300px' });
-  }
-  imgs.forEach(img => _authImgObserver.observe(img));
 }
 
 export async function render(container) {
@@ -145,12 +116,15 @@ export async function render(container) {
   uploadArea.addEventListener('drop', (e) => {
     e.preventDefault();
     uploadArea.classList.remove('dragover');
-    handleFiles(e.dataTransfer.files);
+    handleFiles(Array.from(e.dataTransfer.files));
   });
 
   fileInput.addEventListener('change', () => {
-    handleFiles(fileInput.files);
-    fileInput.value = '';
+    // Copy the files out first: clearing the input empties this same FileList,
+    // and handleFiles is still reading it after its first await.
+    const files = Array.from(fileInput.files);
+    fileInput.value = ''; // lets the same file be picked again
+    handleFiles(files);
   });
 
   // Remote URL handling
@@ -573,6 +547,7 @@ async function loadContent() {
           btn.disabled = true;
           btn.textContent = t('content.btn_deleting');
           await api.deleteContent(id);
+          forgetContentImages(id);
           showToast(t('content.toast.deleted'), 'success');
           loadContent();
         } catch (err) {
@@ -702,6 +677,7 @@ function showEditModal(contentItem, onSave) {
           const err = await res.json().catch(() => ({ error: res.statusText }));
           throw new Error(err.error || 'Request failed');
         }
+        forgetContentImages(contentItem.id); // the old thumbnail is cached for the page
       }
 
       overlay.remove();
