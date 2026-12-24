@@ -1,0 +1,66 @@
+# Ref 38: measuring video playback on a real device (PR 1)
+
+PR 1 adds measurement only. Playback is unchanged: every video still renders through
+TextureView, and nothing new is sent to the server.
+
+## What is measured
+
+| Where | What |
+|---|---|
+| `VideoStats` log, one `VIDEO_STATS end` line per video (plus a `live` line every 30 s) | rendered, dropped and skipped frames, drop %, observed fps, decoder name, hardware or software, Media3's support verdict for the track, stream codec/size/frame rate, output (surface) size, screen orientation, render path |
+| `DecoderCaps` log, once per app start | every video decoder for H.264, H.265, VP9 and AV1: maximum size, size + frame-rate checks for 1080p60, 2160p24/30/50/60 and portrait-encoded 1080x1920p60 / 2160x3840p30/60, performance points (Android 10+), maximum instances (Android 6+), achievable frame rates (Android 6+) |
+| `DisplayProbe` log | display output mode (physical size and refresh rate, Android 6+), the UI size the app draws at, all supported modes, and any later mode change |
+| On-screen panel | the same values, live. Shown only while **Debug** is on for the device in the dashboard |
+
+Hardware/software detection is reliable on Android 10+. On older versions, Google's own
+software decoders are recognised by name. Any other decoder shows `HW?` (unknown, treated
+as hardware).
+
+Drop % is `dropped / (rendered + dropped)`. Skipped frames (decoded but not shown after a
+seek or loop) are excluded.
+
+## Running it
+
+1. Install the PR 1 build on the device and pair it as usual.
+2. Assign a playlist containing the test clip (one clip per run, so the numbers belong to
+   one format). Clips used for Ref 38: 1080p60, 4K30, 4K50 and 4K60 in H.264, H.265 and VP9.
+3. In the dashboard, open the device and turn **Debug** on. The panel appears in the top
+   left, and the decoder and display report is sent to the device log.
+4. With USB/network adb, capture the logs for the whole run:
+
+   ```
+   adb logcat -v time -s VideoStats:* DecoderCaps:* DisplayProbe:* > ref38_<model>_<clip>_<orientation>.log
+   ```
+
+   Without adb, read the same lines in the dashboard device log while Debug is on (the
+   `live` and `end` lines are sent there too).
+5. **Landscape and portrait are separate rows.** Run every clip once with the device in
+   landscape and once in portrait (dashboard orientation setting). Report 1080p60 and 4K
+   portrait results as their own rows.
+6. Take the `VIDEO_STATS end` line (or the last `live` line) as the result for that row.
+   Record: model, Android version, chipset, codec, clip, orientation, `decoder`, `hw`,
+   `support`, `drop%`, `fps`, `surface`, and the `display` line.
+
+For the 1-hour and 24-hour runs, keep a single looping item. Full-screen playback
+restarts the player on every loop (the intro screen runs in between), so each loop writes
+its own `end` line: add them up for the run totals. A single-item zone loops without
+stopping, so its counters accumulate and its last `live` line is the running total.
+
+## Optional: the sample test (debug builds only)
+
+`PlaybackMeasurementSampleTest` plays clips in an empty window, with the panel visible,
+and saves a screenshot per clip. It needs a debug build and does not involve the server.
+
+```
+adb push h265_4k60.mp4 /data/local/tmp/
+adb shell run-as com.remotedisplay.player mkdir -p files/ref38
+adb shell run-as com.remotedisplay.player cp /data/local/tmp/h265_4k60.mp4 files/ref38/
+adb shell am instrument -w -e class com.remotedisplay.player.player.stats.PlaybackMeasurementSampleTest \
+  com.remotedisplay.player.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Run it through `am instrument` as above, not through Gradle's `connectedDebugAndroidTest`,
+which uninstalls the app (and its pairing) afterwards.
+
+Emulator results from this test show that the code works. They are **not** performance
+results: emulators decode on the host CPU and drop most frames at any resolution.

@@ -14,5 +14,12 @@
                 <action android:name="com.remotedisplay.player.DEBUG_CLEAR_DEVICE_OWNER" />
             </intent-filter>
         </receiver>
+        <!-- Ref 38 (PR 1): empty, non-exported host window for the instrumented
+             PlaybackMeasurementSampleTest (debug builds only; never in release). -->
+        <activity
+            android:name=".player.stats.MeasurementHostActivity"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:theme="@style/Theme.RemoteDisplay.Fullscreen" />
     </application>
 </manifest>
