@@ -17,7 +17,7 @@ const { startInProcessApp } = require('./helpers/inprocess-app');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
 
 const P = `pe-${randTag()}`;
-const ID = { user: `${P}-user`, org: `${P}-org`, ws: `${P}-ws`, c1: `${P}-c1`, c2: `${P}-c2` };
+const ID = { user: `${P}-user`, org: `${P}-org`, ws: `${P}-ws`, c1: `${P}-c1`, c2: `${P}-c2`, c3: `${P}-c3` };
 const WEEKDAYS = { days: [1, 2, 3, 4, 5], start: '09:00', end: '17:00', start_date: null, end_date: null };
 const NIGHT = { days: [0, 6], start: '22:00', end: '06:00', start_date: '2026-07-01', end_date: '2026-07-31' };
 let app;
@@ -43,7 +43,7 @@ test.before(async () => {
   await run("INSERT INTO organizations (id, name, owner_user_id, plan_id, subscription_status) VALUES (?, ?, ?, 'enterprise', 'active')", ID.org, `${P} Org`, ID.user);
   await run('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)', ID.ws, ID.org, 'Workspace');
   await run("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_admin')", ID.ws, ID.user);
-  for (const c of [ID.c1, ID.c2]) {
+  for (const c of [ID.c1, ID.c2, ID.c3]) {
     await run("INSERT INTO content (id, user_id, workspace_id, filename, filepath, mime_type, file_size) VALUES (?, ?, ?, ?, ?, 'image/png', 1)", c, ID.user, ID.ws, `${c}.png`, `${c}.png`);
   }
   tok = generateToken({ id: ID.user, email: `${P}@example.test`, role: 'user' }, ID.ws);
@@ -113,13 +113,62 @@ test('discard response gives every item a schedules list', async () => {
   for (const it of d.body.items) assert.ok(Array.isArray(it.schedules), `item ${it.id} has schedules`);
 });
 
-// Discard re-creates the items from the published snapshot but not their blocks
-// (playlist_item_schedules rows cascade away with the old items). Reported; not
-// changed in this PR.
-test('discard restores each item\'s blocks from the published version', { todo: 'discard drops item time blocks (reported, not fixed here)' }, async () => {
-  const items = (await call('GET', `/${pl}`)).body.items;
-  const withBlocks = items.filter((it) => it.content_id === ID.c1);
-  assert.ok(withBlocks.every((it) => it.schedules.length === 2));
+// Discard re-creates the items from the published snapshot; each must get back the
+// published time blocks (several, overnight, none) and mute setting. An item whose
+// content was deleted since publishing is skipped, with its blocks.
+test('discard restores each item\'s time blocks and mute setting from the published version', async () => {
+  const pl3 = (await call('POST', '', { name: 'discard restore' })).body.id;
+  const add = async (c) => (await call('POST', `/${pl3}/items`, { content_id: c })).body.id;
+  const i1 = await add(ID.c1); // several blocks incl. overnight, muted
+  const i2 = await add(ID.c2); // no blocks, not muted
+  const i3 = await add(ID.c3); // blocks; its content is deleted after publishing
+  const i4 = await add(ID.c2); // one block, muted
+  const ONE = { days: [3], start: '12:00', end: '13:00', start_date: null, end_date: null };
+  await call('PUT', `/${pl3}/items/${i1}/schedules`, { blocks: [WEEKDAYS, NIGHT] });
+  await call('PUT', `/${pl3}/items/${i3}/schedules`, { blocks: [WEEKDAYS] });
+  await call('PUT', `/${pl3}/items/${i4}/schedules`, { blocks: [ONE] });
+  await db.prepare('UPDATE playlist_items SET muted = 1 WHERE id IN (?, ?)').run(i1, i4);
+  assert.equal((await call('POST', `/${pl3}/publish`)).status, 200);
+
+  // draft changes to every part of it
+  await call('PUT', `/${pl3}/items/${i1}/schedules`, { blocks: [ONE] });
+  await call('PUT', `/${pl3}/items/${i2}/schedules`, { blocks: [NIGHT] });
+  await call('DELETE', `/${pl3}/items/${i4}`);
+  await call('POST', `/${pl3}/items/${i1}/duplicate`);
+  await db.prepare('UPDATE playlist_items SET muted = 0 WHERE id = ?').run(i1);
+  await db.prepare('DELETE FROM content WHERE id = ?').run(ID.c3); // its item goes too
+
+  const d = await call('POST', `/${pl3}/discard`);
+  assert.equal(d.status, 200, JSON.stringify(d.body));
+  const got = d.body.items.map((it) => ({ content: it.content_id, muted: Number(it.muted), schedules: it.schedules }));
+  assert.deepEqual(got, [
+    { content: ID.c1, muted: 1, schedules: [WEEKDAYS, NIGHT] },
+    { content: ID.c2, muted: 0, schedules: [] },
+    { content: ID.c2, muted: 1, schedules: [ONE] },
+  ], 'published items back in order, with their blocks and mute; the deleted-content item skipped');
+  const again = (await call('GET', `/${pl3}`)).body;
+  assert.equal(again.status, 'published');
+  assert.deepEqual(again.items.map((it) => it.schedules), [[WEEKDAYS, NIGHT], [], [ONE]], 'stored, not only in the response');
+  const orphans = await db.prepare('SELECT COUNT(*) AS n FROM playlist_item_schedules s LEFT JOIN playlist_items pi ON pi.id = s.playlist_item_id WHERE pi.id IS NULL').get();
+  assert.equal(Number(orphans.n), 0, 'no blocks left without an item');
+});
+
+// Two saves of the same item at the same moment, both from a dialog that showed no
+// blocks: the item row lock makes the second wait and then see the first's blocks.
+test('two simultaneous saves from the same shown blocks: one saves, the other is refused', async () => {
+  const pl4 = (await call('POST', '', { name: 'concurrent saves' })).body.id;
+  for (let round = 0; round < 8; round++) {
+    const item = (await call('POST', `/${pl4}/items`, { content_id: ID.c1 })).body.id;
+    const path = `/${pl4}/items/${item}/schedules`;
+    const [r1, r2] = await Promise.all([
+      call('PUT', path, { blocks: [WEEKDAYS], previous_blocks: [] }),
+      call('PUT', path, { blocks: [NIGHT], previous_blocks: [] }),
+    ]);
+    const statuses = [r1.status, r2.status].sort();
+    assert.deepEqual(statuses, [200, 409], `round ${round}: ${r1.status}/${r2.status}`);
+    const winner = r1.status === 200 ? [WEEKDAYS] : [NIGHT];
+    assert.deepEqual((await call('GET', path)).body, winner, 'the saved blocks are the ones that got 200');
+  }
 });
 
 test('previous_blocks: a save over blocks the user was not shown is refused', async () => {

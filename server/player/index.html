@@ -2212,6 +2212,18 @@
 
         document.getElementById("setupScreen").style.display = "none";
 
+        // Multi-zone: each zone keeps its own copy of its items from when it was
+        // rendered, so keeping the current item (below) would leave every zone showing
+        // the old list - a replaced file, or another zone's new items, would only appear
+        // after a reload. Render the zones again from the new playlist.
+        if (layout && layout.zones && layout.zones.length > 1 && !wallConfig) {
+          const keep = oldAnchorId
+            ? playlist.findIndex((x) => identityOf(x) === oldAnchorId)
+            : -1;
+          startPlaybackAt(keep === -1 ? 0 : keep, outgoingItem);
+          return;
+        }
+
         // Continuity: if the playing item survives the update, keep playing it.
         // Just retarget the index pointer - no re-render, no interrupt. It will
         // advance naturally via onended -> nextItem.

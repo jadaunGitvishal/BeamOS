@@ -900,6 +900,12 @@ app.use(
     next();
   },
   express.static(config.contentDir),
+  // A file that isn't there (deleted or replaced) is a 404, not the app's HTML page: a
+  // player can then tell it's missing, and the 30-day cache header above isn't kept.
+  (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.status(404).json({ error: "File not found" });
+  },
 );
 
 // Graceful shutdown: stop accepting connections, wait for pending audit writes (most are
