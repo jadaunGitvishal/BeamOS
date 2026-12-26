@@ -79,6 +79,16 @@ jobs:
         working-directory: server
         run: npm ci
 
+      # content-video-ingest.test.js uploads and replaces real videos (duration, size,
+      # thumbnail), as the Docker image can: it needs ffmpeg + ffprobe, else it skips.
+      - name: Install ffmpeg (video upload tests)
+        run: |
+          if ! command -v ffprobe >/dev/null || ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends ffmpeg
+          fi
+          ffprobe -version | head -1
+
       # Always succeeds: records npm's real exit code for the check below
       # (set +e so bash -eo pipefail can't end the step before PIPESTATUS is read).
       - name: npm test
