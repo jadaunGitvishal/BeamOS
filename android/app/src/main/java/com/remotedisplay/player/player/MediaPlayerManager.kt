@@ -46,6 +46,8 @@ class MediaPlayerManager(
     private fun setupExoPlayer() {
         exoPlayer = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true)).build().also { player ->
             playerView.player = player
+            // Ref 38 (PR 1): passive playback measurement (frames, decoder, format). No behaviour change.
+            player.addAnalyticsListener(com.remotedisplay.player.player.stats.VideoStatsTracker("main", player))
             player.addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     // TEMP DEBUG (bug: 2-item fullscreen playlist stuck on item 1): logs every

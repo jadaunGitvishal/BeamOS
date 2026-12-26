@@ -255,6 +255,8 @@ class ZoneManager(
                     setMediaItem(MediaItem.fromUri(src))
                     repeatMode = if (multi) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ALL
                     volume = if (isMuted) 0f else 1f
+                    // Ref 38 (PR 1): passive playback measurement per zone. No behaviour change.
+                    addAnalyticsListener(com.remotedisplay.player.player.stats.VideoStatsTracker("zone:'${zone.name}'", this))
                     addListener(object : Player.Listener {
                         override fun onPlaybackStateChanged(state: Int) {
                             if (state == Player.STATE_ENDED && multi) handler.post { advance() }

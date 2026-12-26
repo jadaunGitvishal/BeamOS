@@ -71,6 +71,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootView: View
     private lateinit var pipLayout: FrameLayout       // #109: reparented above rootView (see onCreate)
     private lateinit var captureRoot: View            // window content; capture source (includes pipLayout)
+    // Ref 38 (PR 1): measurement-only stats panel (visible while dashboard debug is on) in its
+    // own layer above the stage, plus display-mode change logging. No playback behaviour change.
+    private lateinit var statsLayer: FrameLayout
+    private var statsOverlay: com.remotedisplay.player.player.stats.StatsOverlay? = null
+    private var displayLogger: com.remotedisplay.player.player.stats.DisplayProbe.ChangeLogger? = null
     private var currentOrientation: String? = null
 
     private val handler = Handler(Looper.getMainLooper())
@@ -176,6 +181,21 @@ class MainActivity : AppCompatActivity() {
             pipLayout,
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         )
+
+        // Ref 38 (PR 1): stats layer above the PiP layer; mirrorTransformToPip() keeps it in the
+        // stage's (rotated / wall) coordinate space. Not clickable, so touches pass through.
+        statsLayer = FrameLayout(this)
+        (captureRoot as ViewGroup).addView(
+            statsLayer,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
+        statsOverlay = com.remotedisplay.player.player.stats.StatsOverlay(this, statsLayer).also { it.start() }
+        displayLogger = com.remotedisplay.player.player.stats.DisplayProbe.ChangeLogger(this).also { it.start() }
+        // Decoder capability report to logcat once per launch (MediaCodecList is slow: off main thread).
+        Thread {
+            try { com.remotedisplay.player.player.stats.DecoderCapabilities.logReport(toDebugLog = false) }
+            catch (t: Throwable) { Log.w("MainActivity", "decoder report failed: ${t.message}") }
+        }.start()
 
         // #109: PiP overlay layer. Reports show/clear over device:log (tag "pip"); rootView +
         // youtubeWebView are passed for pipDebug geometry logging only.
@@ -335,6 +355,7 @@ class MainActivity : AppCompatActivity() {
         rootView.rotation = rot
         rootView.requestLayout()
         mirrorTransformToPip()
+        com.remotedisplay.player.player.stats.StatsRegistry.screen = orientation
         Log.i("MainActivity", "Applied orientation: $orientation (rotation=$rot, swap=$swap)")
     }
 
@@ -356,6 +377,19 @@ class MainActivity : AppCompatActivity() {
         pipLayout.scaleX = rootView.scaleX
         pipLayout.scaleY = rootView.scaleY
         pipLayout.requestLayout()
+        // Ref 38 (PR 1): the stats layer follows the same transform.
+        if (::statsLayer.isInitialized) {
+            val sl = statsLayer.layoutParams
+            sl.width = rl.width
+            sl.height = rl.height
+            statsLayer.layoutParams = sl
+            statsLayer.translationX = rootView.translationX
+            statsLayer.translationY = rootView.translationY
+            statsLayer.rotation = rootView.rotation
+            statsLayer.scaleX = rootView.scaleX
+            statsLayer.scaleY = rootView.scaleY
+            statsLayer.requestLayout()
+        }
     }
 
     private fun parseWallConfig(wc: JSONObject): WallController.WallConfig {
@@ -398,6 +432,7 @@ class MainActivity : AppCompatActivity() {
             // Force the next playlist update to re-apply orientation (applyOrientation
             // early-returns when the value is unchanged).
             currentOrientation = null
+            com.remotedisplay.player.player.stats.StatsRegistry.screen = "landscape"
             Log.i("MainActivity", "Wall transform cleared (restored full screen)")
             return
         }
@@ -421,6 +456,7 @@ class MainActivity : AppCompatActivity() {
         mirrorTransformToPip()
         // Orientation no longer reflects reality; ensure it re-applies after wall exit.
         currentOrientation = null
+        com.remotedisplay.player.player.stats.StatsRegistry.screen = "wall"
         Log.i("MainActivity", "Wall transform: size=${lp.width}x${lp.height} tx=${rootView.translationX} ty=${rootView.translationY}")
     }
 
@@ -978,6 +1014,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         remoteStreaming = false
+        statsOverlay?.stop()
+        displayLogger?.stop()
         zoneManager?.cleanup()
         if (::pipOverlay.isInitialized) pipOverlay.clear(null) // #109: tear down overlay WebView
         if (::mediaPlayer.isInitialized) {
