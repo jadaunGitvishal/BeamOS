@@ -14,7 +14,8 @@ data class PlayEventRecord(
     val durationSec: Int?,   // play_start only
     val completed: Boolean?, // play_end only
     val startedAtMs: Long,
-    val endedAtMs: Long?     // play_end only
+    val endedAtMs: Long?,    // play_end only
+    val zoneId: String? = null // multi-zone layouts: the zone the item played in
 )
 
 /**
@@ -30,7 +31,8 @@ class PlayEventQueue(context: Context) :
 
     companion object {
         private const val DB_NAME = "play_events.db"
-        private const val DB_VERSION = 1
+        // 2: zone_id (multi-zone plays). Upgrades keep queued events.
+        private const val DB_VERSION = 2
         private const val TABLE = "play_events"
     }
 
@@ -48,6 +50,7 @@ class PlayEventQueue(context: Context) :
                 started_at_ms INTEGER NOT NULL,
                 ended_at_ms INTEGER,
                 created_at_ms INTEGER NOT NULL,
+                zone_id TEXT,
                 UNIQUE(session_id, event_type)
             )
             """.trimIndent()
@@ -55,16 +58,17 @@ class PlayEventQueue(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS $TABLE")
-        onCreate(db)
+        // Add columns instead of dropping the table: queued, not-yet-acked plays survive
+        // an app update.
+        if (oldVersion < 2) db.execSQL("ALTER TABLE $TABLE ADD COLUMN zone_id TEXT")
     }
 
-    fun enqueuePlayStart(sessionId: String, contentId: String?, contentName: String, durationSec: Int, startedAtMs: Long) {
-        insert(sessionId, "play_start", contentId, contentName, durationSec.takeIf { it > 0 }, null, startedAtMs, null)
+    fun enqueuePlayStart(sessionId: String, contentId: String?, contentName: String, durationSec: Int, startedAtMs: Long, zoneId: String? = null) {
+        insert(sessionId, "play_start", contentId, contentName, durationSec.takeIf { it > 0 }, null, startedAtMs, null, zoneId)
     }
 
-    fun enqueuePlayEnd(sessionId: String, contentId: String?, contentName: String, startedAtMs: Long, endedAtMs: Long) {
-        insert(sessionId, "play_end", contentId, contentName, null, true, startedAtMs, endedAtMs)
+    fun enqueuePlayEnd(sessionId: String, contentId: String?, contentName: String, startedAtMs: Long, endedAtMs: Long, zoneId: String? = null) {
+        insert(sessionId, "play_end", contentId, contentName, null, true, startedAtMs, endedAtMs, zoneId)
     }
 
     private fun insert(
@@ -75,7 +79,8 @@ class PlayEventQueue(context: Context) :
         durationSec: Int?,
         completed: Boolean?,
         startedAtMs: Long,
-        endedAtMs: Long?
+        endedAtMs: Long?,
+        zoneId: String?
     ) {
         try {
             val values = ContentValues().apply {
@@ -88,6 +93,7 @@ class PlayEventQueue(context: Context) :
                 put("started_at_ms", startedAtMs)
                 if (endedAtMs != null) put("ended_at_ms", endedAtMs) else putNull("ended_at_ms")
                 put("created_at_ms", System.currentTimeMillis())
+                if (zoneId != null) put("zone_id", zoneId) else putNull("zone_id")
             }
             // CONFLICT_REPLACE on (session_id, event_type): re-enqueueing the exact same event
             // (shouldn't normally happen) just overwrites in place rather than erroring.
@@ -102,7 +108,7 @@ class PlayEventQueue(context: Context) :
         val out = mutableListOf<PlayEventRecord>()
         try {
             readableDatabase.rawQuery(
-                "SELECT session_id, event_type, content_id, content_name, duration_sec, completed, started_at_ms, ended_at_ms " +
+                "SELECT session_id, event_type, content_id, content_name, duration_sec, completed, started_at_ms, ended_at_ms, zone_id " +
                     "FROM $TABLE ORDER BY created_at_ms ASC LIMIT ?",
                 arrayOf(limit.toString())
             ).use { c ->
@@ -116,7 +122,8 @@ class PlayEventQueue(context: Context) :
                             durationSec = if (c.isNull(4)) null else c.getInt(4),
                             completed = if (c.isNull(5)) null else c.getInt(5) != 0,
                             startedAtMs = c.getLong(6),
-                            endedAtMs = if (c.isNull(7)) null else c.getLong(7)
+                            endedAtMs = if (c.isNull(7)) null else c.getLong(7),
+                            zoneId = if (c.isNull(8)) null else c.getString(8)
                         )
                     )
                 }

@@ -305,6 +305,16 @@ class PlaylistController(
     }
 
     fun stop() {
+        // Close the play that was showing (e.g. a multi-zone layout takes over the
+        // screen): without this its play_logs row stayed open (no end) forever.
+        if (isRunning && !wallFollower) {
+            val item = currentItem
+            val sessionId = currentSessionId
+            if (item != null && sessionId != null) {
+                onPlayEnd?.invoke(item, sessionId, itemStartedAt, System.currentTimeMillis())
+                currentSessionId = null
+            }
+        }
         isRunning = false
         cancelAdvance()
         cancelRetry()
