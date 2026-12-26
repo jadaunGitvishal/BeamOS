@@ -248,6 +248,7 @@ class MainActivity : AppCompatActivity() {
             youtubeWebView = youtubeWebView,
             onVideoComplete = { playlistController.onVideoComplete() },
             onVideoError = { playlistController.onPlaybackError() },
+            onLiveStreamStarted = { playlistController.onLiveStreamStarted() },
             onImageError = {
                 Log.w("MainActivity", "Image failed to load, skipping to next item")
                 handler.postDelayed({ playlistController.next() }, 500)

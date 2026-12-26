@@ -29,13 +29,18 @@ class MediaPlayerManager(
     // Player error (decode failure, etc). Distinct from onVideoComplete so callers can
     // tell "finished normally" apart from "failed" and avoid retrying with zero delay.
     // Falls back to onVideoComplete if not supplied.
-    private val onVideoError: (() -> Unit)? = null
+    private val onVideoError: (() -> Unit)? = null,
+    // A live stream (RTSP, live HLS) started showing. It never reaches STATE_ENDED, so
+    // the caller times it by the item's duration instead. Once per item.
+    private val onLiveStreamStarted: (() -> Unit)? = null
 ) {
     private var exoPlayer: ExoPlayer? = null
     private var currentType: MediaType = MediaType.NONE
     // Wall mode: followers must stay muted even as the leader's sync switches them
     // to a new (possibly unmuted) item, so the mute has to survive each playVideo.
     private var wallMute = false
+    // Whether the current item's first READY was already checked for a live stream.
+    private var liveChecked = false
 
     enum class MediaType { NONE, VIDEO, IMAGE, YOUTUBE, WIDGET }
 
@@ -64,6 +69,13 @@ class MediaPlayerManager(
                     com.remotedisplay.player.util.DebugLog.i("MediaPlayerManager", "TEMP_DEBUG onPlaybackStateChanged: $stateName pos=${player.currentPosition}ms dur=${player.duration}ms item=${player.currentMediaItem?.localConfiguration?.uri}")
                     if (playbackState == Player.STATE_ENDED) {
                         onVideoComplete()
+                    }
+                    if (playbackState == Player.STATE_READY && !liveChecked) {
+                        liveChecked = true
+                        if (LiveStream.isLive(player.isCurrentMediaItemLive, player.duration)) {
+                            Log.i("MediaPlayerManager", "Live stream: ${player.currentMediaItem?.localConfiguration?.uri}")
+                            onLiveStreamStarted?.invoke()
+                        }
                     }
                 }
 
@@ -141,6 +153,7 @@ class MediaPlayerManager(
 
         exoPlayer?.apply {
             volume = if (muted || wallMute) 0f else 1f
+            liveChecked = false
             setMediaItem(MediaItem.fromUri(Uri.parse(url)))
             prepare()
             playWhenReady = true
@@ -182,6 +195,7 @@ class MediaPlayerManager(
 
         exoPlayer?.apply {
             volume = if (muted || wallMute) 0f else 1f
+            liveChecked = false
             setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
             prepare()
             playWhenReady = true
@@ -291,4 +305,10 @@ class MediaPlayerManager(
         imageView.scaleType =
             if (enabled) ImageView.ScaleType.FIT_XY else ImageView.ScaleType.FIT_CENTER
     }
+}
+
+/** A stream with no end: live per Media3, or no known duration once it is ready. */
+internal object LiveStream {
+    fun isLive(isCurrentMediaItemLive: Boolean, durationMs: Long): Boolean =
+        isCurrentMediaItemLive || durationMs == C.TIME_UNSET || durationMs <= 0L
 }

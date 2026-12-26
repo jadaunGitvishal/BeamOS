@@ -29,6 +29,27 @@ data class PlaylistItem(
     val isWidget: Boolean get() = !widgetId.isNullOrEmpty()
 }
 
+/**
+ * Which index of a new playlist holds the item that is playing now, or -1 if it was
+ * removed. Matches by content id, then by the playlist item's row id. The published
+ * snapshot the server sends carries no row id (every item parses as 0), so 0 never
+ * counts as a match: 0 == 0 used to "find" any playing item at index 0 of any new
+ * playlist, which kept a live stream playing forever after another playlist was
+ * assigned (and made a finishing video skip the new playlist's first item).
+ */
+internal object PlaylistMatch {
+    fun keptIndex(currentContentId: String?, currentAssignmentId: Int?, items: List<PlaylistItem>): Int {
+        if (!currentContentId.isNullOrEmpty()) {
+            val i = items.indexOfFirst { it.contentId == currentContentId }
+            if (i >= 0) return i
+        }
+        if (currentAssignmentId != null && currentAssignmentId > 0) {
+            return items.indexOfFirst { it.assignmentId == currentAssignmentId }
+        }
+        return -1
+    }
+}
+
 class PlaylistController(
     private val onItemChanged: (PlaylistItem?) -> Unit,
     private val onPlaylistEmpty: () -> Unit,
@@ -190,17 +211,12 @@ class PlaylistController(
                     "assignmentId=$currentlyPlayingAssignmentId filename=${currentlyPlayingItem.filename} against newItems=[" +
                     newItems.joinToString { "{assignmentId=${it.assignmentId}, contentId='${it.contentId}', filename=${it.filename}}" } + "]")
 
-                var newIndex = if (!currentlyPlayingId.isNullOrEmpty())
-                    items.indexOfFirst { it.contentId == currentlyPlayingId } else -1
-
-                // content_id didn't match (or was empty) - fall back to the stable DB row id.
-                // A failed content_id lookup alone doesn't mean the assignment is gone.
-                if (newIndex < 0) {
-                    newIndex = items.indexOfFirst { it.assignmentId == currentlyPlayingAssignmentId }
-                    if (newIndex >= 0) {
-                        DebugLog.w("PlaylistController", "content_id match failed for ${currentlyPlayingItem.filename} " +
-                            "(had contentId='$currentlyPlayingId'), recovered via assignmentId=$currentlyPlayingAssignmentId at index $newIndex")
-                    }
+                // content_id first, then the stable DB row id when the payload has one
+                // (see PlaylistMatch: a 0 id is "unknown", never a match).
+                val newIndex = PlaylistMatch.keptIndex(currentlyPlayingId, currentlyPlayingAssignmentId, items)
+                if (newIndex >= 0 && items[newIndex].contentId != currentlyPlayingId) {
+                    DebugLog.w("PlaylistController", "content_id match failed for ${currentlyPlayingItem.filename} " +
+                        "(had contentId='$currentlyPlayingId'), recovered via assignmentId=$currentlyPlayingAssignmentId at index $newIndex")
                 }
 
                 if (newIndex >= 0) {
@@ -300,6 +316,41 @@ class PlaylistController(
         if (idx < 0) { showNothingScheduled(); return }
         currentIndex = idx
         playCurrentItem()
+    }
+
+    /**
+     * The current video turned out to be a live stream (RTSP, live HLS): it never ends,
+     * so give way after the item's duration, counted from when the stream started
+     * showing. Wall followers never self-advance.
+     */
+    fun onLiveStreamStarted() {
+        if (wallFollower) return
+        val item = currentItem ?: return
+        if (!item.mimeType.startsWith("video/")) return
+        currentItem?.let { consecutiveFailures.remove(it.assignmentId) }
+        Log.i("PlaylistController", "Live stream ${item.filename}: moving on after ${item.durationSec}s")
+        advanceRunnable?.let { handler.removeCallbacks(it) }
+        advanceRunnable = Runnable { liveDurationElapsed() }
+        handler.postDelayed(advanceRunnable!!, (item.durationSec * 1000L).coerceAtLeast(1000L))
+    }
+
+    // A live stream's duration is up. With another schedule-active item, advance as
+    // usual. When the stream is the only one, keep it running (restarting would
+    // reconnect and replay the intro) but close this play and open the next one, so
+    // proof-of-play counts one play per duration like any other item.
+    private fun liveDurationElapsed() {
+        advanceRunnable = null
+        val idx = nextActiveIndex(currentIndex)
+        if (idx != currentIndex) { next(); return }
+        val item = currentItem ?: return
+        val now = System.currentTimeMillis()
+        onPlayEnd?.invoke(item, currentSessionId ?: UUID.randomUUID().toString(), itemStartedAt, now)
+        onRequestRefresh?.invoke()
+        itemStartedAt = now
+        val sessionId = UUID.randomUUID().toString()
+        currentSessionId = sessionId
+        onPlayStart?.invoke(item, sessionId, now)
+        onLiveStreamStarted()
     }
 
     fun onVideoComplete() {

@@ -251,6 +251,7 @@ class ZoneManager(
                         else -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                     }
                 }
+                var liveChecked = false
                 val exoPlayer = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true)).build().apply {
                     setMediaItem(MediaItem.fromUri(src))
                     repeatMode = if (multi) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ALL
@@ -261,6 +262,16 @@ class ZoneManager(
                         override fun onPlaybackStateChanged(state: Int) {
                             if (state == Player.STATE_ENDED && multi) handler.post { advance() }
                             if (state == Player.STATE_READY) zoneFailureCounts.remove(zone.id)
+                            // A live stream (RTSP, live HLS) never ends: in a rotating zone,
+                            // give way after the item's duration from when it started showing.
+                            // A single-item zone keeps it running.
+                            if (state == Player.STATE_READY && !liveChecked) {
+                                liveChecked = true
+                                if (multi && LiveStream.isLive(isCurrentMediaItemLive, duration)) {
+                                    Log.i(TAG, "Zone '${zone.name}' live stream: moving on after ${durationMs / 1000}s")
+                                    scheduleZoneAdvance(zone.id, durationMs, advance)
+                                }
+                            }
                         }
 
                         override fun onPlayerError(error: PlaybackException) {
