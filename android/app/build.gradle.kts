@@ -87,14 +87,16 @@ dependencies {
     // Encrypted SharedPreferences
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
 
-    // ExoPlayer / Media3
-    implementation("androidx.media3:media3-exoplayer:1.2.1")
-    implementation("androidx.media3:media3-ui:1.2.1")
+    // ExoPlayer / Media3. Ref 38 (PR 2): 1.2.1 -> 1.8.1, the last line that still
+    // supports minSdk 21 (1.9+ needs 23, 1.12 needs 24). 1.8.x needs compileSdk >= 35.
+    val media3 = "1.8.1"
+    implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-ui:$media3")
     // Ref 42: RTSP/HLS streaming support. DefaultMediaSourceFactory reflectively picks
     // up these modules from the classpath - no code change in MediaPlayerManager needed;
     // MediaItem.fromUri() auto-routes by URI (rtsp:// scheme -> RTSP, .m3u8 -> HLS).
-    implementation("androidx.media3:media3-exoplayer-hls:1.2.1")
-    implementation("androidx.media3:media3-exoplayer-rtsp:1.2.1")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3")
+    implementation("androidx.media3:media3-exoplayer-rtsp:$media3")
 
     // Socket.IO client
     implementation("io.socket:socket.io-client:2.1.0") {
