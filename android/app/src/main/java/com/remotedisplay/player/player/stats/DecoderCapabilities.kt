@@ -60,12 +60,14 @@ object DecoderCapabilities {
     /** The probe result if it has already run (never probes - safe on the main thread). */
     fun cachedOrNull(): List<CodecCaps>? = cached
 
-    /** Hardware status of a decoder by name (as reported by onVideoDecoderInitialized). */
-    fun hwStatusFor(decoderName: String): HwStatus {
-        if (cached == null) probe()
-        return hwByName[decoderName]
-            ?: DecoderClassifier.classify(decoderName, Build.VERSION.SDK_INT, null, null)
-    }
+    /**
+     * Hardware status of a decoder by name (as reported by onVideoDecoderInitialized,
+     * which runs on the main thread). Never probes: until the background scan has
+     * finished this is the name-only result; callers re-read it later to pick up the
+     * scan's answer.
+     */
+    fun hwStatusFor(decoderName: String): HwStatus =
+        DecoderClassifier.resolve(decoderName, Build.VERSION.SDK_INT, if (cached == null) null else hwByName)
 
     fun reportLines(): List<String> = CapabilityReport.build(probe(), Build.VERSION.SDK_INT)
 

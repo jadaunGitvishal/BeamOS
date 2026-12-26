@@ -38,6 +38,26 @@ class StatsModelTest {
 
     // ---- frame counts ----
 
+    @Test fun resolveUsesNameOnlyUntilScanFinishes_thenScanResult() {
+        // Before the background scan: name-only (a vendor name is unknown below API 29).
+        assertEquals(HwStatus.UNKNOWN, DecoderClassifier.resolve("OMX.MTK.VIDEO.DECODER.HEVC", 28, null))
+        assertEquals(HwStatus.SOFTWARE, DecoderClassifier.resolve("OMX.google.h264.decoder", 28, null))
+        // After the scan: its answer wins.
+        val scanned = mapOf("OMX.MTK.VIDEO.DECODER.HEVC" to HwStatus.HARDWARE)
+        assertEquals(HwStatus.HARDWARE, DecoderClassifier.resolve("OMX.MTK.VIDEO.DECODER.HEVC", 28, scanned))
+        // A decoder the scan didn't list still gets the name-only result.
+        assertEquals(HwStatus.SOFTWARE, DecoderClassifier.resolve("c2.android.avc.decoder", 28, scanned))
+    }
+
+    @Test fun hwStatusForNeverProbes() {
+        // onVideoDecoderInitialized runs on the main thread: hwStatusFor must not start
+        // the MediaCodecList scan. (On the JVM a scan would also throw from the stubs.)
+        assertNull(DecoderCapabilities.cachedOrNull())
+        assertEquals(HwStatus.SOFTWARE, DecoderCapabilities.hwStatusFor("OMX.google.hevc.decoder"))
+        assertEquals(HwStatus.UNKNOWN, DecoderCapabilities.hwStatusFor("OMX.qcom.video.decoder.hevc"))
+        assertNull(DecoderCapabilities.cachedOrNull())
+    }
+
     @Test fun dropPercentUsesDueFramesOnly() {
         // 1 dropped out of 1000 due = 0.1%; skipped frames are not "due".
         assertEquals(0.1, FrameCounts(999, 1, 500).dropPercent(), 1e-9)

@@ -44,6 +44,14 @@ object DecoderClassifier {
         HwStatus.SOFTWARE -> "SW"
         HwStatus.UNKNOWN -> "HW?"   // unknown: older Android, treated as hardware
     }
+
+    /**
+     * Status for the decoder ExoPlayer picked. [scanned] is the background decoder
+     * scan (name -> status), or null while it hasn't finished: then the name-only
+     * result is used. Never triggers a scan, so it is safe on the main thread.
+     */
+    fun resolve(name: String, sdkInt: Int, scanned: Map<String, HwStatus>?): HwStatus =
+        scanned?.get(name) ?: classify(name, sdkInt, null, null)
 }
 
 /** Decoder frame counters (Media3 DecoderCounters, copied). */

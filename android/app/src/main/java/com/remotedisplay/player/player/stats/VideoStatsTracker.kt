@@ -94,6 +94,9 @@ class VideoStatsTracker(val label: String, private val player: ExoPlayer) : Anal
         } else if (lastSampleAt == 0L) {
             lastSampleAt = now; lastSampleRendered = c.rendered
         }
+        // Re-read each time: picks up the background decoder scan once it finishes
+        // (onVideoDecoderInitialized only has the name-only result if it ran first).
+        decoder?.let { d -> runCatching { DecoderCapabilities.hwStatusFor(d) }.getOrNull()?.let { hw = it } }
         val f = format
         return VideoSnapshot(
             label = label,
