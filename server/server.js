@@ -1248,6 +1248,9 @@ async function boot() {
 
   server.listen(listenPort, "0.0.0.0", () => {
     console.log(`[boot] listening on :${listenPort} (${Math.round(performance.now())}ms since start)`);
+    // Video thumbnails/duration need ffmpeg + ffprobe on PATH: warn clearly if missing.
+    // Runs after listen and never throws, so it can't delay or stop startup.
+    require("./lib/media-tools").checkMediaTools();
     console.log(`
 ╔══════════════════════════════════════════════════╗
 ║       BeamOS Server v${VERSION.padEnd(22).slice(0, 22)}║
