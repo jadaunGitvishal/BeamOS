@@ -216,4 +216,27 @@ class StatsModelTest {
         val line = CapabilityReport.overlayLines(codecs, listOf("2160p60")).single()
         assertEquals("2160p60 avc=none hevc=none vp9=yes(HW) av01=none", line)
     }
+
+    // ---- which item a line belongs to ----
+
+    @Test fun endLineUsesTheVideoThatEnded_notTheNextItem() {
+        val l = ItemLabel()
+        l.started("first.mp4", "first.mp4")
+        assertEquals("first.mp4", l.forLine("first.mp4"))
+        // setMediaItem(second) already swapped the player's current item when the
+        // first video's renderer is disabled.
+        assertEquals("first.mp4", l.ended("second.mp4"))
+        l.started("second.mp4", "second.mp4")
+        assertEquals("second.mp4", l.ended("third.jpg"))
+    }
+
+    @Test fun nameFallsBackToCurrentItem() {
+        val l = ItemLabel()
+        assertEquals("x.mp4", l.forLine("x.mp4")) // nothing started yet
+        l.started(null, "a.mp4")
+        assertEquals("a.mp4", l.ended("b.mp4"))
+        assertEquals("b.mp4", l.forLine("b.mp4")) // after the end: current item again
+        l.started(null, null)
+        assertEquals("c.mp4", l.ended("c.mp4"))
+    }
 }

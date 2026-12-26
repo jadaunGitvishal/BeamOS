@@ -263,3 +263,22 @@ fun formatSupportLabel(code: Int): String = when (code) {
 
 internal fun fmt2(v: Double): String = String.format(Locale.US, "%.2f", v)
 internal fun fmt3(v: Double): String = String.format(Locale.US, "%.3f", v)
+
+/**
+ * Which item a stats line belongs to. The player's current item can already be the
+ * next one when a video's renderer is disabled (setMediaItem swaps the timeline
+ * first), so the name is fixed when the video starts and kept until it ends.
+ */
+class ItemLabel {
+    private var name: String? = null
+    private var playing = false
+
+    /** A video started: remember its name ([fallback] = the player's current item). */
+    fun started(name: String?, fallback: String?) { this.name = name ?: fallback; playing = true }
+
+    /** The name for a line now: the started video's while it plays, else [current]. */
+    fun forLine(current: String?): String? = if (playing) (name ?: current) else current
+
+    /** The name for the end line; afterwards lines use the current item again. */
+    fun ended(current: String?): String? = forLine(current).also { playing = false; name = null }
+}
