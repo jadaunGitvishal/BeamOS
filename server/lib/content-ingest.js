@@ -6,12 +6,14 @@
 // upload. routes/content.js POST / is now a thin caller; behavior is unchanged (its
 // existing tests are the regression guard).
 
+const fs = require('fs');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
 const { db } = require('../db/database');
 const config = require('../config');
 const { sanitizeString } = require('../middleware/sanitize');
 const { getSharp } = require('./sharp');
+const { runTool } = require('./media-tools');
 
 // Multer takes file.originalname from the multipart header, bypassing sanitizeBody, so
 // HTML-escape here (renders as text in every UI sink). .normalize('NFC') first: macOS
@@ -41,31 +43,51 @@ async function describeUploadedFile(file) {
         .jpeg({ quality: 70 })
         .toFile(path.join(config.contentDir, thumbnailPath));
     } else if (file.mimetype.startsWith('video/')) {
-      try {
-        const { execFileSync } = require('child_process');
-        const probe = execFileSync('ffprobe', ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', file.path],
-          { timeout: 15000 }
-        ).toString();
-        const info = JSON.parse(probe);
-        if (info.format?.duration) durationSec = parseFloat(info.format.duration);
-        const videoStream = info.streams?.find(s => s.codec_type === 'video');
-        if (videoStream) {
-          width = videoStream.width;
-          height = videoStream.height;
-        }
-        thumbnailPath = `thumb_${filepath.replace(/\.[^.]+$/, '.jpg')}`;
-        try {
-          execFileSync('ffmpeg', ['-y', '-i', file.path, '-ss', '2', '-vframes', '1', '-vf', `scale=${config.thumbnailWidth}:-1`, path.join(config.contentDir, thumbnailPath)],
-            { timeout: 15000 }
-          );
-        } catch { thumbnailPath = null; }
-      } catch (e) {
-        console.warn('ffprobe failed:', e.message);
-      }
+      ({ width, height, durationSec, thumbnailPath } = await describeVideo(file.path, filepath));
     }
   } catch (e) {
     console.warn('Thumbnail/metadata generation failed:', e.message);
   }
+  return { width, height, durationSec, thumbnailPath };
+}
+
+// Where to take the thumbnail frame: 2 s in, or the middle of a shorter video.
+function thumbnailSeekSec(durationSec) {
+  if (!(durationSec > 0)) return 0;
+  return durationSec > 2 ? 2 : Math.max(0, durationSec / 2);
+}
+
+// Duration, size and thumbnail of a video with ffprobe + ffmpeg, asynchronously (never
+// blocks the server) through lib/media-tools.js (timeout per call, limited concurrency).
+// Best-effort: a failure or timeout leaves the fields null and never fails the upload.
+async function describeVideo(srcPath, filepath) {
+  let width = null, height = null, durationSec = null, thumbnailPath = null;
+  try {
+    const out = await runTool('ffprobe', ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', srcPath]);
+    const info = JSON.parse(out);
+    if (info.format?.duration) durationSec = parseFloat(info.format.duration);
+    const videoStream = info.streams?.find(s => s.codec_type === 'video');
+    if (videoStream) {
+      width = videoStream.width;
+      height = videoStream.height;
+    }
+  } catch (e) {
+    console.warn(`ffprobe failed${e.timedOut ? ' (timed out)' : ''}:`, e.message);
+  }
+  const name = `thumb_${filepath.replace(/\.[^.]+$/, '.jpg')}`;
+  const dest = path.join(config.contentDir, name);
+  try {
+    // -ss before -i: seek in the input (fast on large files) instead of decoding up to it.
+    await runTool('ffmpeg', ['-y', '-v', 'error', '-ss', String(thumbnailSeekSec(durationSec)), '-i', srcPath,
+      '-frames:v', '1', '-vf', `scale=${config.thumbnailWidth}:-1`, dest]);
+  } catch (e) {
+    console.warn(`thumbnail failed${e.timedOut ? ' (timed out)' : ''}:`, e.message);
+  }
+  // Only keep a path to a thumbnail that was actually written.
+  let size = 0;
+  try { size = fs.statSync(dest).size; } catch { /* not created */ }
+  if (size > 0) thumbnailPath = name;
+  else { try { fs.unlinkSync(dest); } catch { /* none */ } }
   return { width, height, durationSec, thumbnailPath };
 }
 
@@ -84,4 +106,4 @@ async function ingestUploadedFile({ file, userId, workspaceId }) {
   return db.prepare('SELECT * FROM content WHERE id = ?').get(id);
 }
 
-module.exports = { ingestUploadedFile, describeUploadedFile, safeFilename };
+module.exports = { ingestUploadedFile, describeUploadedFile, safeFilename, thumbnailSeekSec };

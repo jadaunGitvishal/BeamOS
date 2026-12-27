@@ -793,7 +793,6 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
 
     // v1: convert assignments to per-device playlists AFTER transaction (content files now on disk)
     if (!isV2 && data.assignments?.length) {
-      const { execFile } = require("child_process");
 
       async function probeImportedContent(newContentId) {
         const c = await db
@@ -806,21 +805,15 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
         if (c.duration_sec) return Math.ceil(c.duration_sec);
         try {
           const fullPath = path.join(config.contentDir, c.filepath);
-          const stdout = await new Promise((resolve, reject) => {
-            execFile(
-              "ffprobe",
-              [
-                "-v",
-                "quiet",
-                "-print_format",
-                "json",
-                "-show_format",
-                fullPath,
-              ],
-              { timeout: 15000 },
-              (err, out) => (err ? reject(err) : resolve(out)),
-            );
-          });
+          // shared limit + timeout with uploads (lib/media-tools.js)
+          const stdout = await require("../lib/media-tools").runTool("ffprobe", [
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_format",
+            fullPath,
+          ]);
           const info = JSON.parse(stdout);
           if (info.format?.duration) {
             const dur = parseFloat(info.format.duration);

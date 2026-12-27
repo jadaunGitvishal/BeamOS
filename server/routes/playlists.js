@@ -30,16 +30,11 @@ async function probeAndUpdateDuration(content) {
   if (!content.mime_type || !content.mime_type.startsWith('video/')) return null;
   if (!content.filepath) return null;
   try {
-    const { execFile } = require('child_process');
     const fullPath = path.join(config.contentDir, content.filepath);
-    const probe = await new Promise((resolve, reject) => {
-      execFile('ffprobe', [
-        '-v', 'quiet', '-print_format', 'json', '-show_format', fullPath
-      ], { timeout: 15000 }, (err, stdout) => {
-        if (err) return reject(err);
-        resolve(stdout);
-      });
-    });
+    // shared limit + timeout with uploads (lib/media-tools.js)
+    const probe = await require('../lib/media-tools').runTool('ffprobe', [
+      '-v', 'quiet', '-print_format', 'json', '-show_format', fullPath
+    ]);
     const info = JSON.parse(probe);
     if (info.format?.duration) {
       const dur = parseFloat(info.format.duration);

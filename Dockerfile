@@ -87,6 +87,13 @@ ENV NODE_ENV=production
 # Relocate all state onto the volume (config.js reads DATA_DIR; unset would use
 # the in-repo paths, which we do not want in a container).
 ENV DATA_DIR=/data
+# ffmpeg + ffprobe (Debian's ffmpeg package ships both): video uploads and "Replace
+# file" read a video's duration and size with ffprobe and make its thumbnail with
+# ffmpeg (lib/content-ingest.js). node:20-slim has neither; without them those fields
+# stay empty. lib/media-tools.js warns at startup if they are missing.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app/server
 # App source (node_modules/test/db/uploads/certs are excluded via .dockerignore),
 # then the built deps, the frontend the server serves, and the VERSION file it
