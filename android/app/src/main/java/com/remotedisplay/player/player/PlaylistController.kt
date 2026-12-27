@@ -198,6 +198,7 @@ class PlaylistController(
         items.addAll(newItems)
 
         if (items.isEmpty()) {
+            closeCurrentPlay(currentlyPlayingItem)
             currentIndex = -1
             cancelAdvance()
             onPlaylistEmpty()
@@ -227,8 +228,9 @@ class PlaylistController(
                 }
             }
             // Current item matched neither content_id nor assignmentId - it was genuinely
-            // removed (or nothing was playing). Start from the first schedule-active item;
-            // idle if none are active right now.
+            // removed (or nothing was playing). Close its play (else its play_logs row stays
+            // open), then start from the first schedule-active item; idle if none are active.
+            closeCurrentPlay(currentlyPlayingItem)
             val idx = firstActiveIndex()
             if (idx >= 0) { currentIndex = idx; playCurrentItem() } else showNothingScheduled()
         } else {
@@ -292,6 +294,14 @@ class PlaylistController(
             try { onReportEvent?.invoke("playlist_resumed", null) } catch (_: Throwable) {}
         }
         start()
+    }
+
+    // Proof-of-play: end the open play of an item that is being replaced without next().
+    private fun closeCurrentPlay(item: PlaylistItem?) {
+        if (!isRunning || wallFollower || item == null) return
+        val sessionId = currentSessionId ?: return
+        onPlayEnd?.invoke(item, sessionId, itemStartedAt, System.currentTimeMillis())
+        currentSessionId = null
     }
 
     fun stop() {
