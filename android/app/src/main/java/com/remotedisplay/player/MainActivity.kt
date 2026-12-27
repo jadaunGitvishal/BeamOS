@@ -71,6 +71,7 @@ class MainActivity : AppCompatActivity() {
     // Ref 38 (PR D): full screen is playing an older stored copy of this content id while
     // its new file downloads; onFileStored() restarts the item once the new file is in.
     private var staleContentId: String? = null
+    private val backgroundFetches = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private lateinit var rootView: View
     private lateinit var pipLayout: FrameLayout       // #109: reparented above rootView (see onCreate)
     private lateinit var captureRoot: View            // window content; capture source (includes pipLayout)
@@ -928,7 +929,11 @@ class MainActivity : AppCompatActivity() {
     // loop may already be on it; ContentCache serializes per content id).
     private fun fetchInBackground(item: PlaylistItem) {
         if (item.contentId.isEmpty() || item.isRemote) return
-        thread { contentCache.downloadContent(config.serverUrl, item.contentId, item.filename, item.filepath.ifEmpty { null }, item.fileSize) }
+        if (!backgroundFetches.add(item.contentId)) return // one at a time per item (each replay asks)
+        thread {
+            try { contentCache.downloadContent(config.serverUrl, item.contentId, item.filename, item.filepath.ifEmpty { null }, item.fileSize) }
+            finally { backgroundFetches.remove(item.contentId) }
+        }
     }
 
     // The file of the item on screen was replaced: switch now if the new file is already
