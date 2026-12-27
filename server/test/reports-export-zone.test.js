@@ -85,12 +85,12 @@ test('json: Zone is the last column; zone name, empty for full screen, "Deleted 
 test('csv: header ends with Zone; each row ends with its zone', async () => {
   const r = await get(`/api/reports/export?format=csv&device_id=${ID.dev}`);
   assert.equal(r.status, 200);
-  const lines = (await r.text()).replace(/^﻿/, '').split('\r\n').filter(Boolean);
+  const lines = (await r.text()).split(/\r?\n/).filter(Boolean);
   assert.equal(lines[0], HEADERS.join(','));
   const line = (name) => lines.find((l) => l.includes(name));
-  assert.match(line('RZ zone play'), /,Left banner$/);
-  assert.match(line('RZ full screen'), /,Yes,$/);
-  assert.match(line('RZ gone zone'), /,Deleted zone$/);
+  assert.match(line('RZ zone play'), /,"Left banner"$/);
+  assert.match(line('RZ full screen'), /,Yes,""$/);
+  assert.match(line('RZ gone zone'), /,"Deleted zone"$/);
 });
 
 test('xlsx: header row ends with Zone and the zone cells are filled', async () => {

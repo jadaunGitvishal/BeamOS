@@ -337,12 +337,13 @@ router.get(
       return;
     }
 
-    const header = "Device,Content,Started,Ended,Duration (sec),Completed\n";
+    const header = headers.join(",") + "\n";
     const csv =
       header +
       dataRows
-        .map(([device, content, started, ended, duration, completed]) => {
-          return `"${device}","${content}","${started}","${ended}",${duration},${completed}`;
+        .map(([device, content, started, ended, duration, completed, zone]) => {
+          // Zone is quoted like the other text columns (zone names can contain commas).
+          return `"${device}","${content}","${started}","${ended}",${duration},${completed},"${String(zone).replace(/"/g, '""')}"`;
         })
         .join("\n");
 
