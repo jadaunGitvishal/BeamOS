@@ -9,6 +9,28 @@ import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
+/**
+ * Whether a cached copy is the file the playlist wants now. "Replace file" keeps the
+ * content id but gives it a new server filepath, so the cache remembers, per content
+ * id, the filepath its copy came from (a ".src-<id>" sidecar).
+ */
+object CacheValidity {
+    /**
+     * @param stored filepath recorded with the cached copy (null: cached by an older app)
+     * @param length size of the cached copy in bytes
+     * @param expected filepath the playlist names now (null/empty: caller doesn't know)
+     * @param expectedSize file_size the playlist names now (<= 0: unknown)
+     */
+    fun isFresh(stored: String?, length: Long, expected: String?, expectedSize: Long): Boolean {
+        if (length <= 0) return false
+        if (expected.isNullOrEmpty()) return true
+        if (stored != null) return stored == expected
+        // Cached before filepaths were recorded: keep it only if it is the size the
+        // playlist expects (then it is adopted as this filepath); otherwise fetch again.
+        return expectedSize > 0 && length == expectedSize
+    }
+}
+
 class ContentCache(
     private val context: Context,
     // Ref 39: free-space floor. When usableSpace drops below this, LRU cache entries are
@@ -30,34 +52,53 @@ class ContentCache(
         .readTimeout(5, TimeUnit.MINUTES)
         .build()
 
-    fun getCachedFile(contentId: String): File? {
+    // Sidecar holding the server filepath a cached copy came from. Dot-prefixed and not
+    // starting with the content id, so the startsWith(contentId) lookups never see it.
+    private fun srcFile(contentId: String) = File(cacheDir, ".src-$contentId")
+    private fun storedSrc(contentId: String): String? =
+        srcFile(contentId).takeIf { it.exists() }?.let { runCatching { it.readText() }.getOrNull() }
+
+    /**
+     * The cached copy of [contentId], or null if there is none - or, when [filepath] is
+     * given, if the copy is of a different file than the playlist names now ("Replace
+     * file": same content id, new filepath), so the caller fetches the new one.
+     */
+    fun getCachedFile(contentId: String, filepath: String? = null, fileSize: Long = 0): File? {
         // An empty contentId would make startsWith("") match every file in the cache
         // dir, silently handing back an unrelated (but real) cached file instead of
         // failing the lookup - e.g. two different playlist items would appear to play
         // the same content. Refuse the lookup outright instead.
         if (contentId.isEmpty()) return null
         val files = cacheDir.listFiles { _, name -> name.startsWith(contentId) }
-        return files?.firstOrNull()?.takeIf { it.exists() && it.length() > 0 }
-            // Ref 39: bump lastModified on every hit so eviction ordering is genuinely
-            // least-recently-USED, not just least-recently-downloaded. Best-effort -
-            // if the FS refuses the touch, we simply fall back to download-time order.
-            ?.also { it.setLastModified(System.currentTimeMillis()) }
+        val file = files?.firstOrNull()?.takeIf { it.exists() && it.length() > 0 } ?: return null
+        val stored = storedSrc(contentId)
+        if (!CacheValidity.isFresh(stored, file.length(), filepath, fileSize)) {
+            Log.i("ContentCache", "Cached copy of $contentId is not the current file (have ${stored ?: "unrecorded"}, want $filepath)")
+            return null
+        }
+        // Adopt an older app's copy that passed the size check.
+        if (stored == null && !filepath.isNullOrEmpty()) runCatching { srcFile(contentId).writeText(filepath) }
+        // Ref 39: bump lastModified on every hit so eviction ordering is genuinely
+        // least-recently-USED, not just least-recently-downloaded. Best-effort -
+        // if the FS refuses the touch, we simply fall back to download-time order.
+        file.setLastModified(System.currentTimeMillis())
+        return file
     }
 
-    fun isContentCached(contentId: String): Boolean {
-        return getCachedFile(contentId) != null
+    fun isContentCached(contentId: String, filepath: String? = null, fileSize: Long = 0): Boolean {
+        return getCachedFile(contentId, filepath, fileSize) != null
     }
 
-    fun downloadContent(serverUrl: String, contentId: String, filename: String): File? {
+    fun downloadContent(serverUrl: String, contentId: String, filename: String, filepath: String? = null, fileSize: Long = 0): File? {
         // Serialize downloads of the same content (see downloadLocks). A caller that was
         // waiting behind another almost always finds the file already fetched.
         synchronized(downloadLocks.computeIfAbsent(contentId) { Any() }) {
-            getCachedFile(contentId)?.let { return it }
-            return downloadContentLocked(serverUrl, contentId, filename)
+            getCachedFile(contentId, filepath, fileSize)?.let { return it }
+            return downloadContentLocked(serverUrl, contentId, filename, filepath)
         }
     }
 
-    private fun downloadContentLocked(serverUrl: String, contentId: String, filename: String): File? {
+    private fun downloadContentLocked(serverUrl: String, contentId: String, filename: String, filepath: String?): File? {
         val ext = filename.substringAfterLast('.', "mp4")
         val finalFile = File(cacheDir, "${contentId}.${ext}")
         // Download into a scratch file in the SAME directory, then publish it with a single
@@ -117,6 +158,13 @@ class ContentCache(
                 }
             }
 
+            // A replacement may have another extension: drop any other copy of this
+            // content (a player that still has it open keeps reading it until it closes).
+            cacheDir.listFiles { _, name -> name.startsWith(contentId) && name != finalFile.name }?.forEach { it.delete() }
+            // Record which server file this copy is ("Replace file" changes it).
+            if (!filepath.isNullOrEmpty()) runCatching { srcFile(contentId).writeText(filepath) }
+            else srcFile(contentId).delete()
+
             Log.i("ContentCache", "Downloaded: $filename -> ${finalFile.absolutePath}")
             // Ref 39: the cache just grew - reclaim space if we've dropped below the floor.
             // keepIds protects the file we just fetched from being the one evicted.
@@ -133,7 +181,7 @@ class ContentCache(
     }
 
     fun deleteContent(contentId: String) {
-        cacheDir.listFiles { _, name -> name.startsWith(contentId) || name == ".partial-$contentId" }
+        cacheDir.listFiles { _, name -> name.startsWith(contentId) || name == ".partial-$contentId" || name == ".src-$contentId" }
             ?.forEach { it.delete() }
         Log.i("ContentCache", "Deleted cached content: $contentId")
     }
@@ -168,7 +216,7 @@ class ContentCache(
 
         // Skip in-progress downloads (.partial-<id>): they're not a finished cache entry, and
         // evicting one would delete a file that's actively being written.
-        val files = cacheDir.listFiles()?.filter { it.isFile && !it.name.startsWith(".partial-") } ?: return 0
+        val files = cacheDir.listFiles()?.filter { it.isFile && !it.name.startsWith(".partial-") && !it.name.startsWith(".src-") } ?: return 0
         val entries = files.map {
             CacheEviction.Entry(it.nameWithoutExtension, it.length(), it.lastModified())
         }

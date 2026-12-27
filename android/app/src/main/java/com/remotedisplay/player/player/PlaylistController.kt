@@ -50,6 +50,13 @@ internal object PlaylistMatch {
     }
 }
 
+/** Ref 38 (PR D): "Replace file" keeps the content id and changes the file it points at. */
+internal object FileReplace {
+    fun key(filepath: String?, remoteUrl: String?): String = (filepath ?: "") + ">" + (remoteUrl ?: "")
+    fun replaced(oldPath: String?, oldUrl: String?, newPath: String?, newUrl: String?): Boolean =
+        key(oldPath, oldUrl) != key(newPath, newUrl)
+}
+
 class PlaylistController(
     private val onItemChanged: (PlaylistItem?) -> Unit,
     private val onPlaylistEmpty: () -> Unit,
@@ -168,7 +175,10 @@ class PlaylistController(
         // #129: include muted too, so a mute-only change (same content) re-renders with the
         // new flag instead of being de-duped (the real-time event handles the live toggle;
         // this makes a published mute persist across reloads).
+        // Ref 38 (PR D): include the file too - "Replace file" keeps the content id but
+        // names a new filepath, and that must count as a change.
         fun sig(it: PlaylistItem) = it.contentId + "|" + (it.widgetId ?: "") + "|" + (if (it.muted) "m" else "") + "|" +
+            FileReplace.key(it.filepath, it.remoteUrl) + "|" +
             it.schedules.joinToString(";") { b ->
                 b.days.sorted().joinToString(",") + "@" + b.start + "-" + b.end + ":" + (b.startDate ?: "") + "~" + (b.endDate ?: "")
             }
@@ -221,8 +231,20 @@ class PlaylistController(
                 }
 
                 if (newIndex >= 0) {
-                    // Current item still exists - don't interrupt, just update index
                     currentIndex = newIndex
+                    val kept = items[newIndex]
+                    if (FileReplace.replaced(currentlyPlayingItem.filepath, currentlyPlayingItem.remoteUrl, kept.filepath, kept.remoteUrl)) {
+                        // Same item, new file ("Replace file"): a looping single video would
+                        // otherwise repeat the old file forever. Close this play and start the
+                        // item again, which fetches the new file.
+                        Log.i("PlaylistController", "File of ${kept.filename} was replaced, restarting it")
+                        if (!wallFollower) {
+                            onPlayEnd?.invoke(currentlyPlayingItem, currentSessionId ?: UUID.randomUUID().toString(), itemStartedAt, System.currentTimeMillis())
+                        }
+                        playCurrentItem()
+                        return
+                    }
+                    // Current item still exists - don't interrupt, just update index
                     Log.i("PlaylistController", "Current item still in playlist at index $newIndex, not interrupting")
                     return
                 }

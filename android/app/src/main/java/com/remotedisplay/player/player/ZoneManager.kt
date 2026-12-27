@@ -299,7 +299,7 @@ class ZoneManager(
             // Video
             mimeType.startsWith("video/") -> {
                 val src = if (!remoteUrl.isNullOrEmpty()) remoteUrl
-                          else if (contentId != null) renderCache?.getCachedFile(contentId)?.let { Uri.fromFile(it).toString() }
+                          else if (contentId != null) renderCache?.getCachedFile(contentId, filepath, a.optLong("file_size", 0))?.let { Uri.fromFile(it).toString() }
                                ?: "$renderServerUrl/uploads/content/$filepath"
                           else { plays.end(zone.id, System.currentTimeMillis()); if (multi) scheduleZoneAdvance(zone.id, durationMs, advance); return }
                 startPlay()
@@ -392,7 +392,7 @@ class ZoneManager(
                 }
                 val targetW = if (params.width > 0) params.width else com.remotedisplay.player.util.ImageLoader.screenWidth(context)
                 val targetH = if (params.height > 0) params.height else com.remotedisplay.player.util.ImageLoader.screenHeight(context)
-                val file = contentId?.let { renderCache?.getCachedFile(it) }
+                val file = contentId?.let { renderCache?.getCachedFile(it, filepath, a.optLong("file_size", 0)) }
                 if (file != null) {
                     val bitmap = com.remotedisplay.player.util.ImageLoader.decodeFile(file, targetW, targetH)
                     if (bitmap != null) {

@@ -591,11 +591,15 @@ class MainActivity : AppCompatActivity() {
                         continue
                     }
 
-                    if (!contentCache.isContentCached(contentId)) {
+                    // Ref 38 (PR D): pass the file the playlist names, so a replaced file
+                    // (same content id, new filepath) is fetched again.
+                    val filepath = if (item.isNull("filepath")) null else item.optString("filepath", "").ifEmpty { null }
+                    val fileSize = item.optLong("file_size", 0)
+                    if (!contentCache.isContentCached(contentId, filepath, fileSize)) {
                         Log.i("MainActivity", "Downloading content: $filename")
                         var downloaded = false
                         for (attempt in 1..3) {
-                            val file = contentCache.downloadContent(config.serverUrl, contentId, filename)
+                            val file = contentCache.downloadContent(config.serverUrl, contentId, filename, filepath, fileSize)
                             if (file != null) {
                                 wsService?.sendContentAck(contentId, "ready")
                                 downloaded = true
@@ -873,7 +877,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Local content - download if not cached
-        val file = contentCache.getCachedFile(item.contentId)
+        val itemPath = item.filepath.ifEmpty { null }
+        val file = contentCache.getCachedFile(item.contentId, itemPath, item.fileSize)
         if (file == null) {
             Log.w("MainActivity", "Content not cached: ${item.contentId}, downloading...")
             // Stop any prior video so the frozen last frame doesn't sit behind the overlay,
@@ -882,7 +887,10 @@ class MainActivity : AppCompatActivity() {
             showingDownloadStatus = true
             showStatus("Downloading ${item.filename}...")
             thread {
-                val downloaded = contentCache.downloadContent(config.serverUrl, item.contentId, item.filename)
+                // If the new file can't be fetched, play the copy we already have rather than
+                // nothing (it is only deleted once the new one is in place).
+                val downloaded = contentCache.downloadContent(config.serverUrl, item.contentId, item.filename, itemPath, item.fileSize)
+                    ?: contentCache.getCachedFile(item.contentId)?.also { Log.w("MainActivity", "New file for ${item.contentId} not fetched, playing the stored copy") }
                 handler.post {
                     showingDownloadStatus = false
                     // Zones took the screen while this downloaded: don't play it behind them.
