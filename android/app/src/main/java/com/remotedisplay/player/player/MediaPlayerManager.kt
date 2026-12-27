@@ -47,6 +47,16 @@ class MediaPlayerManager(
     // Whether the current item's first READY was already checked for a live stream.
     private var liveChecked = false
 
+    // Ref 38 (rendering): the view the video is drawn into. Always [playerView] (TextureView)
+    // in legacy. In auto, MainActivity may attach a SurfaceView PlayerView and switch to it.
+    private var surfacePlayerView: PlayerView? = null
+    private var activeView: PlayerView = playerView
+    /** Player errors (Media3 error code) while drawing into the SurfaceView, and READY on it (feed the session fallback). */
+    var onSurfaceError: ((Int) -> Unit)? = null
+    var onSurfaceReady: (() -> Unit)? = null
+
+    val usingSurface: Boolean get() = activeView !== playerView
+
     enum class MediaType { NONE, VIDEO, IMAGE, YOUTUBE, WIDGET }
 
     init {
@@ -75,6 +85,7 @@ class MediaPlayerManager(
                     if (playbackState == Player.STATE_ENDED) {
                         onVideoComplete()
                     }
+                    if (playbackState == Player.STATE_READY && usingSurface) onSurfaceReady?.invoke()
                     if (playbackState == Player.STATE_READY && !liveChecked) {
                         liveChecked = true
                         if (LiveStream.isLive(player.isCurrentMediaItemLive, player.duration)) {
@@ -90,6 +101,7 @@ class MediaPlayerManager(
 
                 override fun onPlayerError(error: PlaybackException) {
                     Log.e("MediaPlayerManager", "Player error: ${error.message}", error)
+                    if (usingSurface) onSurfaceError?.invoke(error.errorCode)
                     (onVideoError ?: onVideoComplete)()
                 }
             })
@@ -106,7 +118,7 @@ class MediaPlayerManager(
         showGen++
         youtubeMuted = muted || wallMute
 
-        playerView.visibility = android.view.View.GONE
+        activeView.visibility = android.view.View.GONE
         imageView.visibility = android.view.View.GONE
         youtubeWebView?.visibility = android.view.View.VISIBLE
 
@@ -143,7 +155,7 @@ class MediaPlayerManager(
         Log.i("MediaPlayerManager", "Showing widget: $url")
         currentType = MediaType.WIDGET
 
-        playerView.visibility = android.view.View.GONE
+        activeView.visibility = android.view.View.GONE
         imageView.visibility = android.view.View.GONE
         youtubeWebView?.visibility = android.view.View.VISIBLE
 
@@ -163,7 +175,7 @@ class MediaPlayerManager(
         currentType = MediaType.VIDEO
         showGen++
 
-        playerView.visibility = android.view.View.VISIBLE
+        activeView.visibility = android.view.View.VISIBLE
         imageView.visibility = android.view.View.GONE
         youtubeWebView?.visibility = android.view.View.GONE
 
@@ -180,7 +192,7 @@ class MediaPlayerManager(
         Log.i("MediaPlayerManager", "Loading remote image: $url")
         currentType = MediaType.IMAGE
 
-        playerView.visibility = android.view.View.GONE
+        activeView.visibility = android.view.View.GONE
         imageView.visibility = android.view.View.VISIBLE
         youtubeWebView?.visibility = android.view.View.GONE
 
@@ -208,7 +220,7 @@ class MediaPlayerManager(
         showGen++
 
         // Show player, hide image
-        playerView.visibility = android.view.View.VISIBLE
+        activeView.visibility = android.view.View.VISIBLE
         imageView.visibility = android.view.View.GONE
         youtubeWebView?.visibility = android.view.View.GONE
 
@@ -226,7 +238,7 @@ class MediaPlayerManager(
         currentType = MediaType.IMAGE
         showGen++
 
-        playerView.visibility = android.view.View.GONE
+        activeView.visibility = android.view.View.GONE
         imageView.visibility = android.view.View.VISIBLE
         youtubeWebView?.visibility = android.view.View.GONE
 
@@ -259,6 +271,35 @@ class MediaPlayerManager(
     fun release() {
         exoPlayer?.release()
         exoPlayer = null
+    }
+
+    /**
+     * Ref 38: attach the SurfaceView PlayerView (auto mode only; legacy never calls this).
+     * It stays hidden next to [playerView] until [useSurface] moves the player onto it.
+     */
+    fun attachSurfaceView(view: PlayerView) {
+        surfacePlayerView = view
+        view.useController = false
+        view.resizeMode = playerView.resizeMode
+    }
+
+    /**
+     * Draw the video into the SurfaceView (true) or the TextureView (false). Moves the
+     * player with PlayerView.switchTargetView, keeping the current visibility, so a
+     * playing video continues. No-op without an attached SurfaceView.
+     */
+    fun useSurface(on: Boolean) {
+        val surface = surfacePlayerView ?: return
+        val target = if (on) surface else playerView
+        if (target === activeView) return
+        val old = activeView
+        val player = exoPlayer
+        if (player != null) PlayerView.switchTargetView(player, old, target)
+        target.visibility = old.visibility
+        old.visibility = android.view.View.GONE
+        activeView = target
+        com.remotedisplay.player.player.stats.StatsRegistry.renderPaths["main"] = if (on) "surface_view" else "texture_view"
+        Log.i("MediaPlayerManager", "Render target: ${if (on) "surface_view" else "texture_view"}")
     }
 
     fun isPlayingVideo(): Boolean = currentType == MediaType.VIDEO && (exoPlayer?.isPlaying == true)
@@ -322,8 +363,9 @@ class MediaPlayerManager(
      * players); restore the default fit on exit.
      */
     fun setWallMode(enabled: Boolean) {
-        playerView.resizeMode =
-            if (enabled) AspectRatioFrameLayout.RESIZE_MODE_FILL else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        val mode = if (enabled) AspectRatioFrameLayout.RESIZE_MODE_FILL else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        playerView.resizeMode = mode
+        surfacePlayerView?.resizeMode = mode
         imageView.scaleType =
             if (enabled) ImageView.ScaleType.FIT_XY else ImageView.ScaleType.FIT_CENTER
     }

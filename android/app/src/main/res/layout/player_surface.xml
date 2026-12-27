@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ref 38 (rendering, auto only): full-screen PlayerView drawing into a SurfaceView.
+     Inflated by MainActivity only when render_mode is auto; legacy keeps playerView
+     (texture_view) in activity_main.xml and never inflates this. -->
+<androidx.media3.ui.PlayerView
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/playerViewSurface"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    app:use_controller="false"
+    app:resize_mode="fit"
+    app:surface_type="surface_view"
+    android:visibility="gone" />
