@@ -217,8 +217,8 @@ class MainActivity : AppCompatActivity() {
                 playEventQueue.enqueuePlayStart(p.sessionId, p.contentId, p.name, p.durationSec, p.startedAtMs, p.zoneId)
                 wsService?.flushPendingPlayEvents()
             },
-            onZonePlayEnd = { p, endedAtMs ->
-                playEventQueue.enqueuePlayEnd(p.sessionId, p.contentId, p.name, p.startedAtMs, endedAtMs, p.zoneId)
+            onZonePlayEnd = { p, endedAtMs, completed ->
+                playEventQueue.enqueuePlayEnd(p.sessionId, p.contentId, p.name, p.startedAtMs, endedAtMs, p.zoneId, completed)
                 wsService?.flushPendingPlayEvents()
             }
         )
@@ -238,8 +238,8 @@ class MainActivity : AppCompatActivity() {
                 playEventQueue.enqueuePlayStart(sessionId, item.contentId.ifEmpty { null }, item.filename, item.durationSec, startedAtMs)
                 wsService?.flushPendingPlayEvents()
             },
-            onPlayEnd = { item, sessionId, startedAtMs, endedAtMs ->
-                playEventQueue.enqueuePlayEnd(sessionId, item.contentId.ifEmpty { null }, item.filename, startedAtMs, endedAtMs)
+            onPlayEnd = { item, sessionId, startedAtMs, endedAtMs, completed ->
+                playEventQueue.enqueuePlayEnd(sessionId, item.contentId.ifEmpty { null }, item.filename, startedAtMs, endedAtMs, completed = completed)
                 wsService?.flushPendingPlayEvents()
             },
             // Consecutive playback errors exhausted the retry cap and there's nothing
@@ -265,6 +265,8 @@ class MainActivity : AppCompatActivity() {
             onVideoComplete = { playlistController.onVideoComplete() },
             onVideoError = { playlistController.onPlaybackError() },
             onLiveStreamStarted = { playlistController.onLiveStreamStarted() },
+            // Proof-of-play: the item is on screen, log its play now.
+            onShowing = { playlistController.onItemShowing() },
             onImageError = {
                 Log.w("MainActivity", "Image failed to load, skipping to next item")
                 handler.postDelayed({ playlistController.next() }, 500)
