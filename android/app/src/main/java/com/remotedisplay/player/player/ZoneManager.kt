@@ -93,7 +93,7 @@ class ZoneManager(
     private val onAllVideosComplete: () -> Unit,
     // Proof-of-play per zone (device:play-event with zone_id), via PlayEventQueue.
     private val onZonePlayStart: ((ZonePlay) -> Unit)? = null,
-    private val onZonePlayEnd: ((ZonePlay, Long) -> Unit)? = null
+    private val onZonePlayEnd: ((ZonePlay, Long, Boolean) -> Unit)? = null
 ) {
     companion object {
         private const val ZONE_MAX_CONSECUTIVE_FAILURES = 3
@@ -122,7 +122,7 @@ class ZoneManager(
     private val zoneShowing = mutableMapOf<String, Showing>()
     private val plays = ZonePlayTracker(
         onStart = { p -> try { onZonePlayStart?.invoke(p) } catch (t: Throwable) { Log.w(TAG, "zone play_start: ${t.message}") } },
-        onEnd = { p, at -> try { onZonePlayEnd?.invoke(p, at) } catch (t: Throwable) { Log.w(TAG, "zone play_end: ${t.message}") } }
+        onEnd = { p, at, completed -> try { onZonePlayEnd?.invoke(p, at, completed) } catch (t: Throwable) { Log.w(TAG, "zone play_end: ${t.message}") } }
     )
     private var zones = listOf<Zone>()
     // Render context kept for rotation re-renders.
@@ -280,7 +280,9 @@ class ZoneManager(
     // Render assignment[index] in a zone, replacing its current view. If the zone
     // has more than one assignment it rotates: images/widgets advance on a duration
     // timer; videos advance when they end (single-item zones loop the video).
-    private fun showZoneItem(zone: Zone, assignments: List<JSONObject>, index: Int, params: FrameLayout.LayoutParams) {
+    // prevCompleted: whether the zone's previous play (if any) ran its course. False when it is
+    // cut short (its new file is stored and replaces it on screen).
+    private fun showZoneItem(zone: Zone, assignments: List<JSONObject>, index: Int, params: FrameLayout.LayoutParams, prevCompleted: Boolean = true) {
         cancelZoneRotation(zone.id)
         zoneViews.remove(zone.id)?.let { container.removeView(it) }
         zoneExoPlayers.remove(zone.id)?.release()
@@ -290,7 +292,7 @@ class ZoneManager(
         val activeIdx = zoneNextActive(assignments, index)
         if (activeIdx < 0) {
             zoneShowing.remove(zone.id)
-            plays.end(zone.id, System.currentTimeMillis())
+            plays.end(zone.id, System.currentTimeMillis(), prevCompleted)
             scheduleZoneAdvance(zone.id, 30_000L) { showZoneItem(zone, assignments, 0, params) }
             return
         }
@@ -320,15 +322,20 @@ class ZoneManager(
 
         // Proof-of-play: each item shown in a zone is one play (closing the zone's previous
         // one). A lone item that stays on screen logs one play per duration (videos: per loop).
+        // The play is only logged once the item is really on screen (shown()): first video
+        // frame drawn, image bitmap set. Widgets and YouTube count from when they are loaded
+        // (there is no reliable on-screen signal from inside a WebView).
         val durationSec = a.optInt("duration_sec", 10)
         val playName = a.optString("filename", "").ifEmpty { label }
-        val startPlay = { plays.start(zone.id, contentId, playName, durationSec, System.currentTimeMillis()) }
+        var playToken = 0L
+        val startPlay = { playToken = plays.prepare(zone.id, contentId, playName, durationSec, System.currentTimeMillis(), prevCompleted) }
+        val shown = { plays.showing(zone.id, playToken, System.currentTimeMillis()); Unit }
         val tickLonePlays = { if (!multi) schedulePlayTick(zone.id, durationMs) }
 
         when {
             // Widget - render in WebView
             widgetType != null -> {
-                startPlay(); tickLonePlays()
+                startPlay(); shown(); tickLonePlays()
                 val widgetId = a.optString("widget_id", "")
                 val webView = createWebView()
                 webView.loadUrl("$renderServerUrl/api/widgets/$widgetId/render")
@@ -338,7 +345,7 @@ class ZoneManager(
             }
             // YouTube - render via an embed wrapper with a valid origin (Error 153 fix)
             mimeType == "video/youtube" && !remoteUrl.isNullOrEmpty() -> {
-                startPlay(); tickLonePlays()
+                startPlay(); shown(); tickLonePlays()
                 val webView = createWebView()
                 // #129: initial mute from the per-item flag (was hardcoded mute=1). Live
                 // per-zone mute isn't wired (device:mute-changed targets the fullscreen item).
@@ -354,7 +361,7 @@ class ZoneManager(
                 val src = if (!remoteUrl.isNullOrEmpty()) remoteUrl
                           else if (contentId != null) localFile?.let { Uri.fromFile(it).toString() }
                                ?: "$renderServerUrl/uploads/content/$filepath"
-                          else { plays.end(zone.id, System.currentTimeMillis()); if (multi) scheduleZoneAdvance(zone.id, durationMs, advance); return }
+                          else { plays.end(zone.id, System.currentTimeMillis(), prevCompleted); if (multi) scheduleZoneAdvance(zone.id, durationMs, advance); return }
                 if (remoteUrl.isNullOrEmpty()) logSource(zone, label, sourceKind)
                 startPlay()
                 val playerView = (android.view.LayoutInflater.from(context)
@@ -399,6 +406,11 @@ class ZoneManager(
                             }
                         }
 
+                        // The video is on screen: log its play (once; later frames are ignored).
+                        override fun onRenderedFirstFrame() {
+                            if (current()) shown()
+                        }
+
                         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                             if (!current()) return
                             // A lone video looped (REPEAT_MODE_ALL): that was one play, the next begins.
@@ -409,6 +421,8 @@ class ZoneManager(
 
                         override fun onPlayerError(error: PlaybackException) {
                             if (!current()) { Log.w(TAG, "Zone '${zone.name}': error from a replaced player ignored: ${error.message}"); return }
+                            // The play failed partway (or never showed): close it as not completed.
+                            plays.end(zone.id, System.currentTimeMillis(), completed = false)
                             if (multi) {
                                 Log.e(TAG, "Zone '${zone.name}' player error, skipping to next item: ${error.message}", error)
                                 handler.post { advance() }
@@ -427,7 +441,6 @@ class ZoneManager(
                                 } else {
                                     Log.e(TAG, "Zone '${zone.name}' giving up on item after $failures consecutive errors: ${error.message}", error)
                                     zoneFailureCounts.remove(zone.id)
-                                    plays.end(zone.id, System.currentTimeMillis())
                                     zoneViews.remove(zone.id)?.let { container.removeView(it) }
                                     zoneExoPlayers.remove(zone.id)?.release()
                                     scheduleZoneAdvance(zone.id, 30_000L) { showZoneItem(zone, assignments, activeIdx, params) }
@@ -444,6 +457,10 @@ class ZoneManager(
             // Image
             mimeType.startsWith("image/") -> {
                 startPlay(); tickLonePlays()
+                // An image counts once its bitmap is set; one that can't be loaded logs no play.
+                val setBitmap = { iv: ImageView, bmp: android.graphics.Bitmap ->
+                    try { iv.setImageBitmap(bmp); shown() } catch (e: Throwable) { Log.e(TAG, "setImageBitmap failed: ${e.message}") }
+                }
                 val imageView = ImageView(context).apply {
                     scaleType = when (zone.fitMode) {
                         "contain" -> ImageView.ScaleType.FIT_CENTER
@@ -459,7 +476,7 @@ class ZoneManager(
                 if (file != null) {
                     val bitmap = com.remotedisplay.player.util.ImageLoader.decodeFile(file, targetW, targetH)
                     if (bitmap != null) {
-                        try { imageView.setImageBitmap(bitmap) } catch (e: Throwable) { Log.e(TAG, "setImageBitmap failed: ${e.message}") }
+                        setBitmap(imageView, bitmap)
                     } else {
                         Log.w(TAG, "Zone ${zone.name}: skipping unloadable image $contentId")
                     }
@@ -475,9 +492,7 @@ class ZoneManager(
                         Thread {
                             val bitmap = com.remotedisplay.player.util.ImageLoader.decodeUrl(imgUrl, targetW, targetH)
                             if (bitmap != null) {
-                                imageView.post {
-                                    try { imageView.setImageBitmap(bitmap) } catch (e: Throwable) { Log.e(TAG, "setImageBitmap failed: ${e.message}") }
-                                }
+                                imageView.post { setBitmap(imageView, bitmap) }
                             } else {
                                 Log.w(TAG, "Zone ${zone.name}: unloadable image $contentId via $imgUrl")
                             }
@@ -488,7 +503,7 @@ class ZoneManager(
                 if (multi) scheduleZoneAdvance(zone.id, durationMs, advance)
             }
             // Unknown / empty assignment - keep rotating so it doesn't get stuck.
-            else -> { plays.end(zone.id, System.currentTimeMillis()); if (multi) scheduleZoneAdvance(zone.id, durationMs, advance) }
+            else -> { plays.end(zone.id, System.currentTimeMillis(), prevCompleted); if (multi) scheduleZoneAdvance(zone.id, durationMs, advance) }
         }
     }
 
@@ -527,7 +542,7 @@ class ZoneManager(
         val zone = zones.firstOrNull { it.id == zoneId } ?: return
         val params = zoneParams[zoneId] ?: return
         com.remotedisplay.player.util.DebugLog.i("Zone", "Zone '${zone.name}' new file stored, switching to it")
-        showZoneItem(zone, list, s.index, params)
+        showZoneItem(zone, list, s.index, params, prevCompleted = false)
     }
 
     private fun scheduleZoneAdvance(zoneId: String, delayMs: Long, advance: () -> Unit) {
@@ -553,7 +568,10 @@ class ZoneManager(
         zonePlayTicks.remove(zoneId)?.let { handler.removeCallbacks(it) }
         val r = object : Runnable {
             override fun run() {
-                if (plays.restart(zoneId, System.currentTimeMillis()) == null) return
+                // A logged play restarts; one still waiting to show (slow image load) keeps the
+                // tick alive. A zone with neither has moved on.
+                plays.restart(zoneId, System.currentTimeMillis())
+                if (!plays.active(zoneId)) return
                 handler.postDelayed(this, periodMs)
             }
         }
@@ -567,7 +585,7 @@ class ZoneManager(
         cancelZoneRotation(zoneId)
         zoneViews.remove(zoneId)?.let { container.removeView(it) }
         zoneExoPlayers.remove(zoneId)?.release()
-        plays.end(zoneId, System.currentTimeMillis())
+        plays.end(zoneId, System.currentTimeMillis(), completed = false)
     }
 
     private fun createWebView(): WebView {
@@ -583,7 +601,7 @@ class ZoneManager(
 
     fun cleanup() {
         cancelAllRotations()
-        plays.endAll(System.currentTimeMillis())
+        plays.endAll(System.currentTimeMillis(), completed = false)
         zoneSigs.clear()
         zoneShapes.clear(); zoneLists.clear(); zoneParams.clear(); zoneShowing.clear()
         releaseExoPlayers()

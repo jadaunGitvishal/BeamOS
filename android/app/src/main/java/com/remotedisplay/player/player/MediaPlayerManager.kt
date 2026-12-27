@@ -32,8 +32,13 @@ class MediaPlayerManager(
     private val onVideoError: (() -> Unit)? = null,
     // A live stream (RTSP, live HLS) started showing. It never reaches STATE_ENDED, so
     // the caller times it by the item's duration instead. Once per item.
-    private val onLiveStreamStarted: (() -> Unit)? = null
+    private val onLiveStreamStarted: (() -> Unit)? = null,
+    // The current item is on screen: first video frame drawn, image bitmap set, or a
+    // widget/YouTube embed loading. Proof-of-play logs the play from here.
+    private val onShowing: (() -> Unit)? = null
 ) {
+    // Bumped by every play/show/stop, so a slow remote image load can't land on a later item.
+    private var showGen = 0
     private var exoPlayer: ExoPlayer? = null
     private var currentType: MediaType = MediaType.NONE
     // Wall mode: followers must stay muted even as the leader's sync switches them
@@ -79,6 +84,10 @@ class MediaPlayerManager(
                     }
                 }
 
+                override fun onRenderedFirstFrame() {
+                    if (currentType == MediaType.VIDEO) onShowing?.invoke()
+                }
+
                 override fun onPlayerError(error: PlaybackException) {
                     Log.e("MediaPlayerManager", "Player error: ${error.message}", error)
                     (onVideoError ?: onVideoComplete)()
@@ -94,6 +103,7 @@ class MediaPlayerManager(
     fun playYoutube(embedUrl: String, durationSec: Int = 0, muted: Boolean = false) {
         Log.i("MediaPlayerManager", "Playing YouTube: $embedUrl (muted=$muted)")
         currentType = MediaType.YOUTUBE
+        showGen++
         youtubeMuted = muted || wallMute
 
         playerView.visibility = android.view.View.GONE
@@ -111,6 +121,8 @@ class MediaPlayerManager(
             if (html != null) loadDataWithBaseURL(com.remotedisplay.player.util.WebViewSupport.EMBED_BASE, html, "text/html", "UTF-8", null)
             else loadUrl(embedUrl)
         }
+        // No reliable on-screen signal from inside the embed: the video counts from here.
+        onShowing?.invoke()
     }
 
     // #129: live mute for the YouTube embed via the IFrame API postMessage bridge
@@ -141,11 +153,15 @@ class MediaPlayerManager(
             com.remotedisplay.player.util.WebViewSupport.configure(this, "Widget")
             loadUrl(url)
         }
+        showGen++
+        // No reliable on-screen signal from inside a WebView: the widget counts from here.
+        onShowing?.invoke()
     }
 
     fun playVideoFromUrl(url: String, muted: Boolean = false) {
         Log.i("MediaPlayerManager", "Streaming video from URL: $url (muted=$muted)")
         currentType = MediaType.VIDEO
+        showGen++
 
         playerView.visibility = android.view.View.VISIBLE
         imageView.visibility = android.view.View.GONE
@@ -169,17 +185,19 @@ class MediaPlayerManager(
         youtubeWebView?.visibility = android.view.View.GONE
 
         exoPlayer?.stop()
+        val gen = ++showGen
 
         Thread {
             val bitmap = ImageLoader.decodeUrl(url, ImageLoader.screenWidth(context), ImageLoader.screenHeight(context))
             if (bitmap != null) {
                 imageView.post {
-                    try { imageView.setImageBitmap(bitmap) }
+                    if (gen != showGen) return@post // another item is showing now
+                    try { imageView.setImageBitmap(bitmap); onShowing?.invoke() }
                     catch (e: Throwable) { Log.e("MediaPlayerManager", "setImageBitmap failed: ${e.message}"); onImageError?.invoke() }
                 }
             } else {
                 Log.w("MediaPlayerManager", "Skipping unloadable remote image: $url")
-                imageView.post { onImageError?.invoke() }
+                imageView.post { if (gen == showGen) onImageError?.invoke() }
             }
         }.start()
     }
@@ -187,6 +205,7 @@ class MediaPlayerManager(
     fun playVideo(file: File, muted: Boolean = false) {
         Log.i("MediaPlayerManager", "Playing video: ${file.absolutePath} (muted=$muted)")
         currentType = MediaType.VIDEO
+        showGen++
 
         // Show player, hide image
         playerView.visibility = android.view.View.VISIBLE
@@ -205,6 +224,7 @@ class MediaPlayerManager(
     fun showImage(file: File) {
         Log.i("MediaPlayerManager", "Showing image: ${file.absolutePath}")
         currentType = MediaType.IMAGE
+        showGen++
 
         playerView.visibility = android.view.View.GONE
         imageView.visibility = android.view.View.VISIBLE
@@ -220,6 +240,7 @@ class MediaPlayerManager(
         }
         try {
             imageView.setImageBitmap(bitmap)
+            onShowing?.invoke()
         } catch (e: Throwable) {
             Log.e("MediaPlayerManager", "setImageBitmap failed: ${e.message}")
             onImageError?.invoke()
@@ -227,6 +248,7 @@ class MediaPlayerManager(
     }
 
     fun stop() {
+        showGen++
         exoPlayer?.stop()
         imageView.setImageBitmap(null)
         youtubeWebView?.loadUrl("about:blank")

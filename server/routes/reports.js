@@ -282,7 +282,9 @@ router.get(
         .get(...whereParams)
     ).n;
 
-    let sql = `SELECT pl.*, d.name as device_name FROM play_logs pl JOIN devices d ON pl.device_id = d.id ${whereSql} ORDER BY pl.started_at ASC`;
+    // Zone: the layout zone's name for zone plays (layout_zones.id is the key, so the
+    // LEFT JOIN never adds rows - the count above stays exact).
+    let sql = `SELECT pl.*, d.name as device_name, lz.name AS zone_name FROM play_logs pl JOIN devices d ON pl.device_id = d.id LEFT JOIN layout_zones lz ON lz.id = pl.zone_id ${whereSql} ORDER BY pl.started_at ASC`;
     const params = [...whereParams];
     if (paginated) {
       sql += " LIMIT ? OFFSET ?";
@@ -298,11 +300,14 @@ router.get(
       ? req.query.format
       : "csv";
 
-    const headers = ["Device", "Content", "Started", "Ended", "Duration (sec)", "Completed"];
+    // Zone (last column): the zone's name for a play in a multi-zone layout; empty for a
+    // full-screen play; "Deleted zone" when the play names a zone that no longer exists.
+    const headers = ["Device", "Content", "Started", "Ended", "Duration (sec)", "Completed", "Zone"];
     const dataRows = rows.map((r) => {
       const started = new Date(r.started_at * 1000).toISOString();
       const ended = r.ended_at ? new Date(r.ended_at * 1000).toISOString() : "";
-      return [r.device_name, r.content_name, started, ended, r.duration_sec || "", r.completed ? "Yes" : "No"];
+      const zone = r.zone_id ? (r.zone_name || "Deleted zone") : "";
+      return [r.device_name, r.content_name, started, ended, r.duration_sec || "", r.completed ? "Yes" : "No", zone];
     });
 
     if (format === "json") {
@@ -332,12 +337,13 @@ router.get(
       return;
     }
 
-    const header = "Device,Content,Started,Ended,Duration (sec),Completed\n";
+    const header = headers.join(",") + "\n";
     const csv =
       header +
       dataRows
-        .map(([device, content, started, ended, duration, completed]) => {
-          return `"${device}","${content}","${started}","${ended}",${duration},${completed}`;
+        .map(([device, content, started, ended, duration, completed, zone]) => {
+          // Zone is quoted like the other text columns (zone names can contain commas).
+          return `"${device}","${content}","${started}","${ended}",${duration},${completed},"${String(zone).replace(/"/g, '""')}"`;
         })
         .join("\n");
 
