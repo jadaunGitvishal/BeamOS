@@ -376,8 +376,14 @@ class ZoneManager(
                     volume = if (isMuted) 0f else 1f
                     // Ref 38 (PR 1): passive playback measurement per zone. No behaviour change.
                     addAnalyticsListener(com.remotedisplay.player.player.stats.VideoStatsTracker("zone:'${zone.name}'", this))
+                    val self = this
+                    // Events from a player this zone has already replaced are ignored: on a slow
+                    // device, releasing the previous player can time out, and Media3 reports that
+                    // as an error on the OLD player - which used to skip the item now on screen.
+                    val current = { zoneExoPlayers[zone.id] === self }
                     addListener(object : Player.Listener {
                         override fun onPlaybackStateChanged(state: Int) {
+                            if (!current()) return
                             if (state == Player.STATE_ENDED && multi) handler.post { advance() }
                             if (state == Player.STATE_READY) zoneFailureCounts.remove(zone.id)
                             // A live stream (RTSP, live HLS) never ends: in a rotating zone,
@@ -394,6 +400,7 @@ class ZoneManager(
                         }
 
                         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                            if (!current()) return
                             // A lone video looped (REPEAT_MODE_ALL): that was one play, the next begins.
                             if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION && !multi) {
                                 plays.restart(zone.id, System.currentTimeMillis())
@@ -401,6 +408,7 @@ class ZoneManager(
                         }
 
                         override fun onPlayerError(error: PlaybackException) {
+                            if (!current()) { Log.w(TAG, "Zone '${zone.name}': error from a replaced player ignored: ${error.message}"); return }
                             if (multi) {
                                 Log.e(TAG, "Zone '${zone.name}' player error, skipping to next item: ${error.message}", error)
                                 handler.post { advance() }
