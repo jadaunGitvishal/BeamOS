@@ -4,6 +4,8 @@ import { useApi } from "../hooks/useApi";
 import { usePeriod } from "../hooks/usePeriod";
 import { useBreadcrumb } from "../hooks/useBreadcrumb";
 import { useToast } from "../hooks/useToast";
+import { useSession } from "../hooks/useSession";
+import { can } from "../lib/permissions"; // Ref 38: rendering switch gate (advisory; server re-checks)
 import { apiFetch, UnauthenticatedError, unauthenticated } from "../lib/api";
 import { n0, periodWindow, periodLabel, isoDateOnly, fmtCoords, fmtDate, osmUrl, timeAgo } from "../lib/format";
 import { isWeakSignal } from "../lib/risk";
@@ -66,6 +68,66 @@ function ScreenControls({ d }) {
         </button>
       ))}
     </div>
+  );
+}
+
+// Ref 38: Android rendering mode via PUT /api/devices/:id/render-mode. Workspace admins
+// only (the server checks and audits every change). Stored on the device row and sent in
+// the playlist payload, so an offline screen applies it when it next connects.
+async function setRenderMode(deviceId, mode) {
+  const resp = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/render-mode`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${localStorage.getItem("token")}`,
+    },
+    body: JSON.stringify({ render_mode: mode }),
+  });
+  if (resp.status === 401) throw await unauthenticated(resp);
+  const json = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(json.error || `PUT -> ${resp.status}`);
+  return json;
+}
+
+const RENDER_LABELS = { legacy: "Legacy", auto: "Auto (4K rendering)" };
+
+function RenderModeControl({ d }) {
+  const { toast } = useToast();
+  const [mode, setMode] = useState(d.render_mode === "auto" ? "auto" : "legacy");
+  const [saving, setSaving] = useState(false);
+
+  async function change(next) {
+    if (next === mode) return;
+    const question = next === "auto"
+      ? "Switch this screen to the new 4K rendering? It is developed but not yet tested on hardware. The player restarts once to apply it."
+      : "Switch this screen back to legacy rendering? The player restarts once to apply it.";
+    if (!window.confirm(question)) return;
+    setSaving(true);
+    try {
+      const r = await setRenderMode(d.id, next);
+      setMode(r.render_mode);
+      toast(r.delivered
+        ? `Rendering set to ${RENDER_LABELS[next]}. ${d.name} is restarting its player to apply it.`
+        : `Rendering set to ${RENDER_LABELS[next]}. ${d.name} applies it the next time it connects.`);
+    } catch (err) {
+      toast(`Changing the rendering failed: ${err.message || "could not reach the server"}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <label
+      style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}
+      title="Auto uses the new 4K rendering on Android. It is developed but not yet tested on hardware. Requires workspace admin."
+    >
+      Rendering
+      <select value={mode} disabled={saving} onChange={(e) => change(e.target.value)}>
+        {Object.entries(RENDER_LABELS).map(([value, label]) => (
+          <option key={value} value={value}>{label}</option>
+        ))}
+      </select>
+    </label>
   );
 }
 
@@ -151,6 +213,7 @@ function HardwareCard({ d }) {
 
 export default function DeviceDetailView() {
   const { id } = useParams();
+  const { me } = useSession();
   const { period } = usePeriod();
   const { setDeviceCrumbName } = useBreadcrumb();
 
@@ -221,6 +284,8 @@ export default function DeviceDetailView() {
   if (!device) return <h1>Device not found</h1>;
 
   const d = device;
+  // Ref 38: Android screens only (the web player has no rendering modes).
+  const showRenderControl = can(me, "devices.render_mode") && !!d.android_version && !String(d.android_version).startsWith("Web/");
   const { history, uptimeRows, availRows, trail, heatmap, telemetryHistory, networkUsageHistory, visits, wsId, start, end } = data;
   const uptimeRow = uptimeRows[0];
   const availRow = availRows.find((a) => a.device_id === id);
@@ -237,6 +302,7 @@ export default function DeviceDetailView() {
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <ScreenControls d={d} />
+          {showRenderControl && <RenderModeControl d={d} />}
           <StatusTag status={d.status} />
         </div>
       </div>

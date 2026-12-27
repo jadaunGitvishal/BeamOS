@@ -403,6 +403,10 @@ CREATE TABLE IF NOT EXISTS devices (
     layout_id       VARCHAR(64),
     timezone        VARCHAR(100) DEFAULT 'UTC',
     reported_timezone VARCHAR(100),
+    -- Ref 38: Android rendering mode. 'legacy' (today's rendering) unless a workspace
+    -- admin switches the screen to 'auto' (PUT /api/devices/:id/render-mode). Sent to
+    -- the device in the playlist payload.
+    render_mode     VARCHAR(16) NOT NULL DEFAULT 'legacy',
     reported_utc    BIGINT,
     reported_at     BIGINT,
     wall_id         VARCHAR(64),

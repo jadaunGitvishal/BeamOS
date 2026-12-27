@@ -226,6 +226,8 @@ export const api = {
   sendGroupCommand: (groupId, type, payload) => request(`/groups/${groupId}/command`, { method: 'POST', body: JSON.stringify({ type, payload }) }),
   // Ref 47: single-device REST command route (POST /api/devices/:id/command). Used only by
   // the kiosk lockdown buttons; the other device controls stay on the socket path.
+  // Ref 38: Android rendering mode ('legacy' | 'auto'), workspace admins only.
+  setDeviceRenderMode: (deviceId, render_mode) => request(`/devices/${encodeURIComponent(deviceId)}/render-mode`, { method: 'PUT', body: JSON.stringify({ render_mode }) }),
   sendDeviceCommand: (deviceId, type, payload) => request(`/devices/${encodeURIComponent(deviceId)}/command`, { method: 'POST', body: JSON.stringify({ type, payload: payload || {} }) }),
 
   // Video walls

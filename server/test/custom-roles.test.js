@@ -141,6 +141,7 @@ test('matrix: each permission alone opens its routes; everything but it does not
     [['devices.edit', 'devices.assign'], 'PUT', `/api/devices/${F.device}`, { notes: 'x', layout_id: null }],
     [['devices.control'], 'POST', `/api/devices/${F.device}/command`, {}],
     [['devices.control'], 'POST', `/api/devices/${F.device}/unblock`, {}],
+    [['devices.control', 'devices.render_mode'], 'PUT', `/api/devices/${F.device}/render-mode`, { render_mode: 'legacy' }],
     [['devices.control', 'devices.lockdown'], 'POST', `/api/devices/${F.device}/command`, { type: 'enable_kiosk_lockdown' }],
     [['devices.control'], 'POST', '/api/pip', {}],
     [['devices.pair'], 'POST', '/api/provision/pair', { pairing_code: '000000' }],

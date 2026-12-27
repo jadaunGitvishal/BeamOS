@@ -330,6 +330,47 @@ router.post('/:id/command', requireScope('full'), asyncHandler(async (req, res) 
   res.json({ success: true, id: device.id, type, delivered: false, queued, queue_ttl_seconds: Math.round(config.commandQueueTtlMs / 1000) });
 }));
 
+// Ref 38: switch an Android screen between 'legacy' (today's rendering, the default) and
+// 'auto' (the new 4K rendering). Workspace admins only: the device write gate plus
+// canAdminWorkspace on the device's own workspace (custom roles: devices.render_mode),
+// the same shape as kiosk lockdown. Stored on the device row and delivered in the
+// playlist payload, so an offline screen picks it up on its next connect (no 30 s
+// command queue). Audited (awaited) whenever the value changes.
+const RENDER_MODES = ['legacy', 'auto'];
+router.put('/:id/render-mode', requireScope('full'), asyncHandler(async (req, res) => {
+  const device = await checkDeviceOwnership(req, res, 'devices.control');
+  if (!device) return;
+  const mode = (req.body || {}).render_mode;
+  if (!RENDER_MODES.includes(mode)) return res.status(400).json({ error: "render_mode must be 'legacy' or 'auto'" });
+  const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(device.workspace_id);
+  if (!(await canAdminWorkspace(db, req.user, ws, 'devices.render_mode'))) {
+    return res.status(403).json({ error: 'Changing the rendering mode requires workspace admin access' });
+  }
+  const was = device.render_mode === 'auto' ? 'auto' : 'legacy';
+  if (was === mode) return res.json({ success: true, id: device.id, render_mode: mode, changed: false });
+
+  await db.prepare('UPDATE devices SET render_mode = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?').run(mode, device.id);
+  await auditOrWarn({
+    userId: req.user.id, action: 'device_render_mode_changed', details: `render_mode: ${was} -> ${mode}`,
+    target: device.id, deviceId: device.id, ipAddress: getClientIp(req), workspaceId: device.workspace_id,
+  });
+  // Online screen: push the payload now (it restarts its player screen once to apply the
+  // mode). Offline: it gets the payload on its next register.
+  let delivered = false;
+  try {
+    const io = req.app.get('io');
+    if (io) {
+      const { buildPlaylistPayload } = require('../ws/deviceSocket');
+      const r = await commandQueue.queueOrEmitPlaylistUpdate(io.of('/device'), device.id, buildPlaylistPayload);
+      delivered = !!r.delivered;
+    }
+  } catch (e) {
+    console.warn(`[render-mode] playlist push to ${device.id} failed: ${e.message}`);
+  }
+  console.log(`[render-mode] device ${device.id}: ${was} -> ${mode} (user ${req.user.id})`);
+  res.json({ success: true, id: device.id, render_mode: mode, changed: true, delivered });
+}));
+
 // Delete device
 router.delete('/:id', asyncHandler(async (req, res) => {
   const device = await checkDeviceOwnership(req, res, 'devices.delete');

@@ -26,6 +26,7 @@ const CATALOGUE = [
   ['screens', 'devices.assign', 'workspace_editor', 'Choose what screens play', 'Assign playlists, layouts and default content to screens and groups'],
   ['screens', 'devices.control', 'workspace_editor', 'Control screens remotely', 'Reboot, block, remote touch and other commands; show or clear overlays'],
   ['screens', 'devices.lockdown', 'workspace_admin', 'Kiosk lockdown', 'Turn kiosk lockdown on or off (also needs "Control screens remotely")'],
+  ['screens', 'devices.render_mode', 'workspace_admin', 'Rendering mode', 'Switch an Android screen between legacy and the new 4K rendering (also needs "Control screens remotely")'],
   ['screens', 'registration_codes.manage', 'workspace_admin', 'Registration codes', 'Create, view and revoke device registration codes and QR codes'],
   ['screens', 'groups.edit', 'workspace_editor', 'Create and edit groups', 'Create screen groups and change their members'],
   ['screens', 'groups.delete', 'workspace_editor', 'Delete groups', 'Delete screen groups'],
