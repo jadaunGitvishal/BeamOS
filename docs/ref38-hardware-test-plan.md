@@ -24,8 +24,9 @@ what the counters mean is in [ref38-playback-measurement.md](ref38-playback-meas
    chipset.
 2. Install the Ref 38 build (both Ref 38 pull requests merged) and pair the device as
    usual. Connect adb over USB or the network.
-3. Turn the screen's `render_mode` to **auto**: dashboard → the device's page →
-   **Rendering** → **Auto** (workspace admins only). The player screen restarts once.
+3. Turn the screen's `render_mode` to **auto** (workspace admins only, needs PR #24):
+   portal device page → **Remote** tab → **Rendering** → *Auto (4K rendering)*, or the
+   same select on the React dashboard's device page. The player screen restarts once.
    The log shows `render_mode=auto`:
 
    ```
