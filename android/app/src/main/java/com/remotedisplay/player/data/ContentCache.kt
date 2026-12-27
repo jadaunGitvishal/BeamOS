@@ -85,6 +85,16 @@ class ContentCache(
         return file
     }
 
+    /**
+     * Any stored copy of [contentId], even one of an older file. Played while the new file
+     * of a replaced item is still downloading (or can't be fetched), so the screen never
+     * goes to "Downloading" or blank when there is something to show.
+     */
+    fun getStoredCopy(contentId: String): File? = getCachedFile(contentId)
+
+    /** Called (on the download thread) when a file has been fully stored: content id, filepath. */
+    @Volatile var onStored: ((String, String?) -> Unit)? = null
+
     fun isContentCached(contentId: String, filepath: String? = null, fileSize: Long = 0): Boolean {
         return getCachedFile(contentId, filepath, fileSize) != null
     }
@@ -94,11 +104,11 @@ class ContentCache(
         // waiting behind another almost always finds the file already fetched.
         synchronized(downloadLocks.computeIfAbsent(contentId) { Any() }) {
             getCachedFile(contentId, filepath, fileSize)?.let { return it }
-            return downloadContentLocked(serverUrl, contentId, filename, filepath)
+            return downloadContentLocked(serverUrl, contentId, filename, filepath, fileSize)
         }
     }
 
-    private fun downloadContentLocked(serverUrl: String, contentId: String, filename: String, filepath: String?): File? {
+    private fun downloadContentLocked(serverUrl: String, contentId: String, filename: String, filepath: String?, fileSize: Long): File? {
         val ext = filename.substringAfterLast('.', "mp4")
         val finalFile = File(cacheDir, "${contentId}.${ext}")
         // Download into a scratch file in the SAME directory, then publish it with a single
@@ -145,6 +155,15 @@ class ContentCache(
                 return null
             }
 
+            // The server sends the content's CURRENT file. If it was replaced again while
+            // this was queued, these bytes are not [filepath]'s file: don't record them as
+            // such (the next playlist names the newer file and fetches it).
+            if (fileSize > 0 && partFile.length() != fileSize) {
+                Log.w("ContentCache", "Download of $filename is ${partFile.length()} bytes, expected $fileSize: replaced again meanwhile, discarded")
+                partFile.delete()
+                return null
+            }
+
             // Publish atomically. renameTo() within one directory is rename(2) - it either
             // fully replaces finalFile or does nothing, so getCachedFile() only ever sees a
             // whole, verified download. The delete+retry covers the (Linux: never) case of a
@@ -165,10 +184,11 @@ class ContentCache(
             if (!filepath.isNullOrEmpty()) runCatching { srcFile(contentId).writeText(filepath) }
             else srcFile(contentId).delete()
 
-            Log.i("ContentCache", "Downloaded: $filename -> ${finalFile.absolutePath}")
+            Log.i("ContentCache", "Stored $contentId (${filepath ?: "?"}, ${finalFile.length()} bytes)")
             // Ref 39: the cache just grew - reclaim space if we've dropped below the floor.
             // keepIds protects the file we just fetched from being the one evicted.
             enforceStorageLimit(keepIds = setOf(contentId))
+            try { onStored?.invoke(contentId, filepath) } catch (t: Throwable) { Log.w("ContentCache", "onStored: ${t.message}") }
             return finalFile
         } catch (e: Exception) {
             Log.e("ContentCache", "Download error: ${e.message}")

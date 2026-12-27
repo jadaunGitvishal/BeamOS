@@ -79,7 +79,10 @@ class PlaylistController(
     // startIfNeeded() when playback had actually STOPPED/broken and is coming
     // back, NOT on routine next-item advancement (see next()) or the first cold
     // start. Side effect only: never awaited, failures swallowed by the caller.
-    private val onReportEvent: ((eventType: String, message: String?) -> Unit)? = null
+    private val onReportEvent: ((eventType: String, message: String?) -> Unit)? = null,
+    // Ref 38 (PR D): the file of the item on screen was replaced. The item keeps playing
+    // its stored copy; the caller fetches the new file and calls restartCurrentItem().
+    private val onCurrentFileChanged: ((PlaylistItem) -> Unit)? = null
 ) {
     companion object {
         private const val MAX_CONSECUTIVE_FAILURES = 3
@@ -234,14 +237,11 @@ class PlaylistController(
                     currentIndex = newIndex
                     val kept = items[newIndex]
                     if (FileReplace.replaced(currentlyPlayingItem.filepath, currentlyPlayingItem.remoteUrl, kept.filepath, kept.remoteUrl)) {
-                        // Same item, new file ("Replace file"): a looping single video would
-                        // otherwise repeat the old file forever. Close this play and start the
-                        // item again, which fetches the new file.
-                        Log.i("PlaylistController", "File of ${kept.filename} was replaced, restarting it")
-                        if (!wallFollower) {
-                            onPlayEnd?.invoke(currentlyPlayingItem, currentSessionId ?: UUID.randomUUID().toString(), itemStartedAt, System.currentTimeMillis())
-                        }
-                        playCurrentItem()
+                        // Same item, new file ("Replace file"). Keep showing what is on screen
+                        // until the new file is stored; the caller then restarts the item
+                        // (a looping single video would otherwise repeat the old file forever).
+                        Log.i("PlaylistController", "File of ${kept.filename} was replaced, playing on until the new file is stored")
+                        onCurrentFileChanged?.invoke(kept)
                         return
                     }
                     // Current item still exists - don't interrupt, just update index
@@ -324,6 +324,17 @@ class PlaylistController(
         val sessionId = currentSessionId ?: return
         onPlayEnd?.invoke(item, sessionId, itemStartedAt, System.currentTimeMillis())
         currentSessionId = null
+    }
+
+    /** Close the current play and start the current item again (its new file is now stored). */
+    fun restartCurrentItem() {
+        if (!isRunning) return
+        val item = currentItem ?: return
+        Log.i("PlaylistController", "Restarting ${item.filename} with its new file")
+        if (!wallFollower) {
+            onPlayEnd?.invoke(item, currentSessionId ?: UUID.randomUUID().toString(), itemStartedAt, System.currentTimeMillis())
+        }
+        playCurrentItem()
     }
 
     fun stop() {
