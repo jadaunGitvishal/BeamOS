@@ -118,7 +118,7 @@ test('/export?format=json: no limit/offset -> the FULL unbounded range (desktop 
   assert.equal(body.rows.length, TOTAL_ROWS, 'omitting pagination params must return everything, unchanged from pre-Ref-73 behavior');
   assert.equal(body.total, TOTAL_ROWS);
   assert.equal(body.limit, null, 'limit is null when pagination was not requested');
-  assert.equal(body.columns.length, 6);
+  assert.equal(body.columns.length, 7);
 });
 
 test('/export?format=json: limit + offset pages correctly, ASC order (oldest first, matching the export contract)', async () => {
