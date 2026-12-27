@@ -113,3 +113,43 @@ test('the player loads the module, and the server serves it', () => {
   const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   assert.match(server, /app\.get\("\/player\/player-zone-plays\.js"/);
 });
+
+// ---- full screen uses the same rule (one tracker key, "full") ----------------------
+
+test('full screen: an item is logged once it shows; a failed one ends not completed', () => {
+  const { t, events } = harness();
+  // Item chosen (intro/loading) - nothing logged yet.
+  let tok = t.prepare('full', item('a.mp4'), 0, false);
+  assert.deepEqual(events, []);
+  t.showing('full', tok, 1200);                 // "playing"
+  t.end('full', 5000, false);                   // video error mid-play
+  // Next item never loads (image error): nothing logged for it.
+  tok = t.prepare('full', item('broken.png'), 8000, false);
+  t.end('full', 8100, false);
+  // Natural advance after a shown image: completed.
+  tok = t.prepare('full', item('ok.png'), 11000, false);
+  t.showing('full', tok, 11050);
+  t.end('full', 21050, true);
+  assert.deepEqual(events, [
+    'start full a.mp4 s1 @1200',
+    'end full a.mp4 s1 @5000 incomplete',
+    'start full ok.png s2 @11050',
+    'end full ok.png s2 @21050',
+  ]);
+});
+
+test('the player wires full screen and zone errors as described', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'player', 'index.html'), 'utf8');
+  // Full screen: a tracker; start on playing / image load / YouTube playing; errors end not completed.
+  assert.match(html, /const fullPlays = window\.PlayerZonePlays/);
+  assert.match(html, /video\.addEventListener\("playing", \(\) => fullScreenShowing\(playToken\)\)/);
+  assert.match(html, /img\.onload = \(\) => fullScreenShowing\(playToken\)/);
+  assert.match(html, /onPlaying: \(\) => fullScreenShowing\(playToken\)/);
+  assert.equal((html.match(/fullScreenFailed\(playToken\)/g) || []).length, 3, 'video, image and YouTube errors');
+  // Preemptions close the play as not completed.
+  assert.match(html, /endCurrentSession\(Date\.now\(\), outgoingItem, false\)/);
+  // The old start-at-choose-time call is gone.
+  assert.doesNotMatch(html, /recordPlayStart\(item, currentPlaySessionId/);
+  // A rotating zone moves on after a video error.
+  assert.match(html, /if \(multi\) zoneTimers\[zone\.id\] = setTimeout\(advance, 3000\)/);
+});
