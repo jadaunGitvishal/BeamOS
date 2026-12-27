@@ -36,6 +36,7 @@ import com.remotedisplay.player.remote.TouchInjector
 import com.remotedisplay.player.service.NetworkUsageReporter
 import com.remotedisplay.player.service.UpdateChecker
 import com.remotedisplay.player.service.WebSocketService
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
@@ -82,6 +83,14 @@ class MainActivity : AppCompatActivity() {
     private var displayLogger: com.remotedisplay.player.player.stats.DisplayProbe.ChangeLogger? = null
     private var currentOrientation: String? = null
 
+    // Ref 38 (rendering): everything below is used only when render_mode is auto
+    // (RenderSettings.auto). In legacy, the default, none of it is created or called.
+    private var surfacePlayerView: PlayerView? = null
+    private var displayModeController: com.remotedisplay.player.player.render.DisplayModeController? = null
+    private var lastAssignments: JSONArray? = null
+    private var lastWallConfig: WallController.WallConfig? = null
+    private var lastConfig: android.content.res.Configuration? = null
+
     private val handler = Handler(Looper.getMainLooper())
     private var remoteStreaming = false
     private var screenshotStreamRunnable: Runnable? = null
@@ -107,6 +116,9 @@ class MainActivity : AppCompatActivity() {
 
         config = ServerConfig(this)
         val prefs = getSharedPreferences("remote_display", MODE_PRIVATE)
+        // Ref 38: render_mode (legacy unless set to auto), read once per launch.
+        com.remotedisplay.player.player.render.RenderSettings.load(this)
+        lastConfig = android.content.res.Configuration(resources.configuration)
 
         // Show setup wizard if not completed yet
         // Setup wizard permanently disabled for BeamOS - remote control features
@@ -222,6 +234,11 @@ class MainActivity : AppCompatActivity() {
                 wsService?.flushPendingPlayEvents()
             }
         )
+        if (com.remotedisplay.player.player.render.RenderSettings.auto) {
+            zoneManager?.onReportEvent = { t, m -> wsService?.trySendDeviceEvent(t, m) == true }
+            zoneManager?.onSurfaceError = { code -> onSurfaceFailure("zone player error $code on SurfaceView", code) }
+            zoneManager?.onSurfaceReady = { com.remotedisplay.player.player.render.RenderSettings.fallback.success() }
+        }
 
         // Setup playlist controller
         playlistController = PlaylistController(
@@ -253,7 +270,14 @@ class MainActivity : AppCompatActivity() {
             // wsService is null until bound and sendDeviceEvent no-ops on a dead
             // socket, so this is a pure side effect — never blocks playback.
             onReportEvent = { eventType, message -> wsService?.sendDeviceEvent(eventType, message) },
-            onCurrentFileChanged = { item -> handler.post { onCurrentFileChanged(item) } }
+            onCurrentFileChanged = { item -> handler.post { onCurrentFileChanged(item) } },
+            // Ref 38: decoder checks only in auto; null keeps legacy exactly as before.
+            unplayableReason = if (com.remotedisplay.player.player.render.RenderSettings.auto) { item -> unplayableReason(item) } else null,
+            onNothingPlayable = {
+                introScreen.cancel()
+                if (::mediaPlayer.isInitialized) mediaPlayer.stop()
+                showStatus(getString(R.string.nothing_playable))
+            }
         )
 
         // Setup media player
@@ -272,6 +296,8 @@ class MainActivity : AppCompatActivity() {
                 handler.postDelayed({ playlistController.next() }, 500)
             }
         )
+
+        if (com.remotedisplay.player.player.render.RenderSettings.auto) setupAutoRendering()
 
         // Video-wall controller. The emit lambdas read wsService lazily (it's bound after
         // onCreate), and they no-op until the socket is connected (guarded in the service).
@@ -376,6 +402,7 @@ class MainActivity : AppCompatActivity() {
         mirrorTransformToPip()
         com.remotedisplay.player.player.stats.StatsRegistry.screen = orientation
         Log.i("MainActivity", "Applied orientation: $orientation (rotation=$rot, swap=$swap)")
+        applyRenderTargets()
     }
 
     // #109: pipLayout was reparented out of rootView (to draw above the WebView), so it no
@@ -453,6 +480,8 @@ class MainActivity : AppCompatActivity() {
             currentOrientation = null
             com.remotedisplay.player.player.stats.StatsRegistry.screen = "landscape"
             Log.i("MainActivity", "Wall transform cleared (restored full screen)")
+            lastWallConfig = null
+            applyRenderTargets()
             return
         }
         val s = cfg.screen
@@ -477,10 +506,12 @@ class MainActivity : AppCompatActivity() {
         currentOrientation = null
         com.remotedisplay.player.player.stats.StatsRegistry.screen = "wall"
         Log.i("MainActivity", "Wall transform: size=${lp.width}x${lp.height} tx=${rootView.translationX} ty=${rootView.translationY}")
+        lastWallConfig = cfg
+        applyRenderTargets()
     }
 
     private fun setupServiceCallbacks() {
-        wsService?.onPlaylistUpdate = { data ->
+        wsService?.onPlaylistUpdate = onPlaylistUpdate@{ data ->
             try {
             // Organization name for the video intro screen - present regardless of
             // suspended state. Persisted so an offline restart still has it.
@@ -510,6 +541,10 @@ class MainActivity : AppCompatActivity() {
 
             // Cache playlist JSON for offline cold-start
             config.cachedPlaylist = data.toString()
+
+            // Ref 38: the dashboard's render_mode for this screen (servers before Ref 38 don't
+            // send it: nothing changes). A change restarts the player screen once to apply it.
+            if (data.has("render_mode") && !data.isNull("render_mode") && applyRenderModeFromServer(data.optString("render_mode", ""))) return@onPlaylistUpdate
 
             // Video-wall mode takes precedence over orientation + multi-zone: the wall is
             // fullscreen, and WallController owns the root-view slice transform and the
@@ -551,6 +586,7 @@ class MainActivity : AppCompatActivity() {
                         if (::mediaPlayer.isInitialized) mediaPlayer.stop()
                         playlistController.stop()
                         playerView.visibility = View.GONE
+                        surfacePlayerView?.visibility = View.GONE
                         imageView.visibility = View.GONE
                         zoneManager?.setupZones(layoutZones, layoutId)
                         zoneManager?.renderAssignments(assignments, config.serverUrl, contentCache)
@@ -572,6 +608,11 @@ class MainActivity : AppCompatActivity() {
                 playlistController.updatePlaylist(assignments)
             }
             } // end else (not a video wall)
+
+            if (com.remotedisplay.player.player.render.RenderSettings.auto) {
+                lastAssignments = assignments
+                matchDisplayMode(assignments)
+            }
 
             // Download any missing local content (skip remote URLs).
             // Runs for wall + single-zone; multi-zone drives its own rendering via ZoneManager
@@ -961,6 +1002,8 @@ class MainActivity : AppCompatActivity() {
             playlistController.restartCurrentItem()
         }
         zoneManager?.onFileStored(contentId, filepath)
+        // Ref 38 (auto): a newly stored video's format may change the display mode the playlist needs.
+        if (com.remotedisplay.player.player.render.RenderSettings.auto) lastAssignments?.let { matchDisplayMode(it) }
     }
 
     private fun playFile(item: PlaylistItem, file: java.io.File) {
@@ -1002,6 +1045,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun captureAndSendScreenshot() {
         Log.i("MainActivity", "Capturing screenshot")
+        if (screenshotCapture.autoCapture != null) {
+            // Ref 38 (auto): PixelCopy waits off the main thread; the view-tree steps hop back to it.
+            thread {
+                val b64 = screenshotCapture.captureView(captureRoot, 40)
+                if (b64 != null) wsService?.sendScreenshot(b64) else Log.e("MainActivity", "Screenshot capture returned null!")
+            }
+            return
+        }
         val base64 = screenshotCapture.captureView(captureRoot, 40)
         if (base64 != null) {
             Log.i("MainActivity", "Screenshot captured, size=${base64.length} chars, sending...")
@@ -1086,6 +1137,123 @@ class MainActivity : AppCompatActivity() {
             View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
             View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
         )
+    }
+
+    // ---- Ref 38 (rendering) ------------------------------------------------------------
+
+    // Auto only: the SurfaceView player next to the TextureView one, PixelCopy screenshots,
+    // display mode matching and the session fallback hooks.
+    private fun setupAutoRendering() {
+        val sv = layoutInflater.inflate(R.layout.player_surface, rootView as ViewGroup, false) as PlayerView
+        val parent = rootView as ViewGroup
+        parent.addView(sv, parent.indexOfChild(playerView) + 1)
+        surfacePlayerView = sv
+        mediaPlayer.attachSurfaceView(sv)
+        mediaPlayer.onSurfaceError = { code -> onSurfaceFailure("player error $code on SurfaceView", code) }
+        mediaPlayer.onSurfaceReady = { com.remotedisplay.player.player.render.RenderSettings.fallback.success() }
+        screenshotCapture.autoCapture = com.remotedisplay.player.remote.FrameCapture(
+            overlays = { listOf(introImageView, statusOverlay, pipLayout, statsLayer) },
+            videoLabel = {
+                com.remotedisplay.player.player.stats.StatsRegistry.trackers.firstOrNull { it.isActive() }?.snapshot()
+                    ?.let { s -> listOfNotNull(s.item, s.formatLabel()).joinToString(", ") }
+            },
+            onCopyFailure = { handler.post { onSurfaceFailure("screenshot copy failed twice", null) } }
+        )
+        displayModeController = com.remotedisplay.player.player.render.DisplayModeController(this)
+        com.remotedisplay.player.util.DebugLog.i("Render", "render_mode=auto (SurfaceView where safe, display matching, decoder checks)")
+        applyRenderTargets()
+    }
+
+    // Stores the dashboard's render_mode; true when it differs from the running mode (the
+    // activity is then recreated, which reads it again in onCreate). Same mode: no-op.
+    private fun applyRenderModeFromServer(raw: String): Boolean {
+        val wanted = com.remotedisplay.player.player.render.RenderMode.parse(raw)
+        com.remotedisplay.player.player.render.RenderSettings.store(this, wanted)
+        val running = com.remotedisplay.player.player.render.RenderSettings.mode
+        if (wanted == running) return false
+        com.remotedisplay.player.util.DebugLog.i("Render", "render_mode ${running.wire} -> ${wanted.wire} (dashboard); restarting the player screen to apply it")
+        wsService?.sendDeviceEvent("render_mode_changed", "${running.wire} -> ${wanted.wire}")
+        handler.post { recreate() }
+        return true
+    }
+
+    // Full screen: SurfaceView or TextureView for the current stage (RenderPolicy). No-op in legacy.
+    private fun applyRenderTargets() {
+        if (!com.remotedisplay.player.player.render.RenderSettings.auto || !::mediaPlayer.isInitialized) return
+        val kind = com.remotedisplay.player.player.render.RenderPolicy.fullScreen(
+            com.remotedisplay.player.player.render.RenderSettings.mode, Build.VERSION.SDK_INT,
+            com.remotedisplay.player.player.stats.StatsRegistry.screen,
+            com.remotedisplay.player.player.render.RenderSettings.fallback.tripped
+        )
+        mediaPlayer.useSurface(kind == com.remotedisplay.player.player.render.SurfaceKind.SURFACE)
+    }
+
+    // A SurfaceView error. After repeated ones the session moves to TextureView for good.
+    private fun onSurfaceFailure(reason: String, errorCode: Int?) {
+        if (errorCode != null && !com.remotedisplay.player.player.render.SurfaceFallback.counts(errorCode)) return
+        if (!com.remotedisplay.player.player.render.RenderSettings.fallback.record()) return
+        com.remotedisplay.player.util.DebugLog.w("Render", "SurfaceView fallback: $reason; using TextureView until the app restarts")
+        wsService?.sendDeviceEvent("render_fallback", "SurfaceView errors ($reason); switched to TextureView for this session")
+        applyRenderTargets()
+        zoneManager?.refreshRenderTargets()
+    }
+
+    // Auto only: why a full-screen item can't play here (decoder), reported once per day.
+    private fun unplayableReason(item: PlaylistItem): String? {
+        if (item.isWidget || item.isRemote || !item.mimeType.startsWith("video/") || item.mimeType == "video/youtube") return null
+        if (item.contentId.isEmpty()) return null
+        val file = contentCache.getCachedFile(item.contentId, item.filepath.ifEmpty { null }, item.fileSize)
+            ?: contentCache.getStoredCopy(item.contentId) ?: return null
+        val r = com.remotedisplay.player.player.render.PlaybackGate.check(file, item.filename)
+        val reason = (r as? com.remotedisplay.player.player.render.GateResult.Skip)?.reason ?: return null
+        com.remotedisplay.player.player.render.PlaybackGate.reportOnce(item.contentId, "${item.filename}: $reason") { t, m ->
+            wsService?.trySendDeviceEvent(t, m) == true
+        }
+        return reason
+    }
+
+    // Auto only: read the stored videos' formats off the main thread, then ask for the
+    // display mode they need (DisplayModeController throttles and skips no-op requests).
+    private fun matchDisplayMode(assignments: JSONArray) {
+        val controller = displayModeController ?: return
+        thread {
+            val videos = ArrayList<com.remotedisplay.player.player.render.VideoInfo>()
+            for (i in 0 until assignments.length()) {
+                val a = assignments.optJSONObject(i) ?: continue
+                val mime = a.optString("mime_type", "")
+                if (!mime.startsWith("video/") || mime == "video/youtube") continue
+                if (!a.isNull("remote_url") && a.optString("remote_url", "").isNotEmpty()) continue
+                if (a.isNull("content_id")) continue
+                val cid = a.optString("content_id", "").ifEmpty { null } ?: continue
+                val path = if (a.isNull("filepath")) null else a.optString("filepath", "").ifEmpty { null }
+                val file = contentCache.getCachedFile(cid, path, a.optLong("file_size", 0)) ?: contentCache.getStoredCopy(cid) ?: continue
+                val f = com.remotedisplay.player.player.render.VideoProbe.probe(file) ?: continue
+                videos.add(com.remotedisplay.player.player.render.VideoInfo(f.width, f.height, f.fps, a.optInt("duration_sec", 10)))
+            }
+            handler.post { controller.apply(videos) }
+        }
+    }
+
+    // MainActivity handles orientation|screenSize itself (as before) and, since Ref 38, also
+    // smallestScreenSize|screenLayout|density, which a display mode switch can change.
+    // Legacy: a change in those three recreates the activity exactly as the system did
+    // before. Auto: the stage transform and zones are re-applied in place, so a 2160p switch
+    // doesn't restart playback (a recreated window would drop the mode request again).
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val prev = lastConfig
+        lastConfig = android.content.res.Configuration(newConfig)
+        if (prev == null) return
+        val diff = newConfig.diff(prev)
+        val newlyHandled = android.content.pm.ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE or
+            android.content.pm.ActivityInfo.CONFIG_SCREEN_LAYOUT or android.content.pm.ActivityInfo.CONFIG_DENSITY
+        if ((diff and newlyHandled) == 0) return
+        if (!com.remotedisplay.player.player.render.RenderSettings.auto) { recreate(); return }
+        Log.i("MainActivity", "Display configuration changed (diff=0x${Integer.toHexString(diff)}), re-applying the stage")
+        val wall = lastWallConfig
+        if (wall != null) applyWallTransform(wall)
+        else { val o = currentOrientation ?: "landscape"; currentOrientation = null; applyOrientation(o) }
+        handler.post { zoneManager?.relayout() }
     }
 
     override fun onDestroy() {

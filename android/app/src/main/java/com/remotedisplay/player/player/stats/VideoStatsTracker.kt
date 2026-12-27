@@ -23,8 +23,10 @@ import java.util.concurrent.CopyOnWriteArrayList
 object StatsRegistry {
     /** landscape / portrait / landscape-flipped / portrait-flipped / wall. Set by MainActivity. */
     @Volatile var screen: String = "landscape"
-    /** PR 1 renders through TextureView everywhere. */
+    /** Legacy renders through TextureView everywhere. */
     const val RENDER_PATH = "texture_view"
+    /** Ref 38 (rendering, auto only): render path per player label ("main", "zone:'X'"). */
+    val renderPaths = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     val trackers = CopyOnWriteArrayList<VideoStatsTracker>()
 
@@ -127,7 +129,7 @@ class VideoStatsTracker(val label: String, private val player: ExoPlayer) : Anal
             counts = c,
             fps = lastFps,
             screen = StatsRegistry.screen,
-            renderPath = StatsRegistry.RENDER_PATH,
+            renderPath = StatsRegistry.renderPaths[label] ?: StatsRegistry.RENDER_PATH,
             support = support
         )
     }

@@ -85,11 +85,20 @@ class PlaylistController(
     private val onReportEvent: ((eventType: String, message: String?) -> Unit)? = null,
     // Ref 38 (PR D): the file of the item on screen was replaced. The item keeps playing
     // its stored copy; the caller fetches the new file and calls restartCurrentItem().
-    private val onCurrentFileChanged: ((PlaylistItem) -> Unit)? = null
+    private val onCurrentFileChanged: ((PlaylistItem) -> Unit)? = null,
+    // Ref 38 (rendering, auto only): why an item can't play on this device (its video
+    // can't be decoded here), or null when it can. Such an item is skipped like one the
+    // schedule excludes: never started, so never logged as played. null (legacy, the
+    // default) = every item can play, exactly as before.
+    private val unplayableReason: ((PlaylistItem) -> String?)? = null,
+    // Ref 38: every schedule-active item is unplayable here. The caller shows a message;
+    // this controller re-checks every NOTHING_PLAYABLE_RETRY_MS (never a fast loop).
+    private val onNothingPlayable: (() -> Unit)? = null
 ) {
     companion object {
         private const val MAX_CONSECUTIVE_FAILURES = 3
         private const val RETRY_DELAY_MS = 2000L
+        private const val NOTHING_PLAYABLE_RETRY_MS = 60_000L
     }
 
     private val items = mutableListOf<PlaylistItem>()
@@ -148,6 +157,9 @@ class PlaylistController(
 
     val currentContentId: String?
         get() = currentItem?.contentId
+
+    /** Ref 38: the current playlist's items (display mode matching reads their formats). */
+    fun snapshotItems(): List<PlaylistItem> = items.toList()
 
     fun updatePlaylist(assignmentsJson: JSONArray) {
         Log.i("PlaylistController", "Received JSONArray with ${assignmentsJson.length()} items")
@@ -260,7 +272,7 @@ class PlaylistController(
             // open), then start from the first schedule-active item; idle if none are active.
             closeCurrentPlay(currentlyPlayingItem)
             val idx = firstActiveIndex()
-            if (idx >= 0) { currentIndex = idx; playCurrentItem() } else showNothingScheduled()
+            if (idx >= 0) { currentIndex = idx; playCurrentItem() } else showIdle()
         } else {
             currentIndex = 0
         }
@@ -291,7 +303,7 @@ class PlaylistController(
         if (items.isEmpty()) { onPlaylistEmpty(); return }
         // #74/#75: begin on the first schedule-active item; idle if none.
         val idx = firstActiveIndex()
-        if (idx < 0) { showNothingScheduled(); return }
+        if (idx < 0) { showIdle(); return }
         currentIndex = idx
         // TEMP_DEBUG (FloFoam-never-loads bug): start() is a second, unmatched entry
         // point into playCurrentItem() - it always jumps to firstActiveIndex() with no
@@ -385,7 +397,7 @@ class PlaylistController(
         onRequestRefresh?.invoke()
         // #74/#75: advance to the next item the schedule allows now; idle if none.
         val idx = nextActiveIndex(currentIndex)
-        if (idx < 0) { showNothingScheduled(); return }
+        if (idx < 0) { showIdle(); return }
         currentIndex = idx
         playCurrentItem()
     }
@@ -523,8 +535,16 @@ class PlaylistController(
         item.schedules.isEmpty() ||
             ScheduleEval.isItemActiveNow(item.schedules, System.currentTimeMillis(), effectiveTimezone)
 
+    // Ref 38: schedule-active AND playable on this device (always playable in legacy).
+    private fun allows(item: PlaylistItem): Boolean {
+        if (!scheduleAllows(item)) return false
+        val check = unplayableReason ?: return true
+        val reason = try { check(item) } catch (t: Throwable) { null }
+        return reason == null
+    }
+
     private fun firstActiveIndex(): Int {
-        for (i in items.indices) if (scheduleAllows(items[i])) return i
+        for (i in items.indices) if (allows(items[i])) return i
         return -1
     }
 
@@ -532,9 +552,31 @@ class PlaylistController(
         if (items.isEmpty()) return -1
         for (i in 1..items.size) {
             val idx = (from + i) % items.size
-            if (scheduleAllows(items[idx])) return idx
+            if (allows(items[idx])) return idx
         }
         return -1
+    }
+
+    // No item can start: "nothing playable" when some are schedule-active but none can
+    // be decoded here (auto only), otherwise the usual nothing-scheduled idle.
+    private fun showIdle() {
+        val check = unplayableReason
+        if (check != null && items.any { scheduleAllows(it) }) showNothingPlayable() else showNothingScheduled()
+    }
+
+    // Ref 38: show a message and re-check slowly. Never a black screen or a fast loop.
+    private fun showNothingPlayable() {
+        cancelAdvance()
+        cancelRetry()
+        Log.w("PlaylistController", "No item in the playlist can play on this device; re-checking in ${NOTHING_PLAYABLE_RETRY_MS / 1000}s")
+        (onNothingPlayable ?: onNothingScheduled ?: onPlaylistEmpty)()
+        retryRunnable = Runnable {
+            if (isRunning && items.isNotEmpty()) {
+                val idx = firstActiveIndex()
+                if (idx >= 0) { currentIndex = idx; playCurrentItem() } else showIdle()
+            }
+        }
+        handler.postDelayed(retryRunnable!!, NOTHING_PLAYABLE_RETRY_MS)
     }
 
     // Every item filtered out: show the idle screen and re-check shortly, since a
@@ -546,7 +588,7 @@ class PlaylistController(
         retryRunnable = Runnable {
             if (isRunning && items.isNotEmpty()) {
                 val idx = firstActiveIndex()
-                if (idx >= 0) { currentIndex = idx; playCurrentItem() } else showNothingScheduled()
+                if (idx >= 0) { currentIndex = idx; playCurrentItem() } else showIdle()
             }
         }
         handler.postDelayed(retryRunnable!!, 30_000L)
@@ -563,7 +605,7 @@ class PlaylistController(
             if (isRunning && items.isNotEmpty()) {
                 consecutiveFailures.remove(item.assignmentId)
                 val idx = firstActiveIndex()
-                if (idx >= 0) { currentIndex = idx; playCurrentItem() } else showNothingScheduled()
+                if (idx >= 0) { currentIndex = idx; playCurrentItem() } else showIdle()
             }
         }
         handler.postDelayed(retryRunnable!!, 30_000L)

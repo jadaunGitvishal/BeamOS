@@ -1,7 +1,12 @@
 # Ref 38: measuring video playback on a real device (PR 1)
 
-PR 1 adds measurement only. Playback is unchanged: every video still renders through
-TextureView, and nothing new is sent to the server.
+**Ref 38 status: Developed, not tested on hardware.** The rendering changes are in
+[ref38-rendering.md](ref38-rendering.md); the runs that would certify them are in
+[ref38-hardware-test-plan.md](ref38-hardware-test-plan.md).
+
+PR 1 added measurement only. With `render_mode` on `legacy` (the default) playback is
+unchanged: every video renders through TextureView. With `auto`, the `render` field shows
+`surface_view` where the new rendering uses a SurfaceView.
 
 ## What is measured
 
