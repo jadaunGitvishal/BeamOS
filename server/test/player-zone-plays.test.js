@@ -1,0 +1,115 @@
+'use strict';
+
+// Web player: zone proof-of-play and the playlist change check (server/lib/player-zone-plays.js,
+// loaded by server/player/index.html as window.PlayerZonePlays).
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createTracker, playlistFingerprint } = require('../lib/player-zone-plays');
+
+function harness() {
+  const events = [];
+  let n = 0;
+  const t = createTracker({
+    newSessionId: () => `s${++n}`,
+    onStart: (p) => events.push(`start ${p.zoneId} ${p.item.filename} ${p.sessionId} @${p.startedAtMs}`),
+    onEnd: (p, at, completed) =>
+      events.push(`end ${p.zoneId} ${p.item.filename} ${p.sessionId} @${at}${completed ? '' : ' incomplete'}`),
+  });
+  return { t, events };
+}
+const item = (filename) => ({ content_id: filename, filename });
+
+test('a zone item is only logged once it shows; the next item closes it as completed', () => {
+  const { t, events } = harness();
+  const tok = t.prepare('L', item('a.mp4'), 0);
+  assert.deepEqual(events, []);
+  t.showing('L', tok, 1500);
+  t.showing('L', tok, 2000); // later "playing" events: ignored
+  t.end('L', 9000, true);
+  assert.deepEqual(events, ['start L a.mp4 s1 @1500', 'end L a.mp4 s1 @9000']);
+});
+
+test('an item that fails before it shows logs nothing', () => {
+  const { t, events } = harness();
+  t.prepare('L', item('bad.mp4'), 0);
+  t.end('L', 1000, false);
+  t.prepare('R', item('broken.png'), 0);
+  t.endAll(5000, false);
+  assert.deepEqual(events, []);
+});
+
+test('a play that fails partway, or is torn down, is not completed', () => {
+  const { t, events } = harness();
+  t.showing('L', t.prepare('L', item('a.mp4'), 0), 100);
+  t.showing('R', t.prepare('R', item('img.png'), 0), 200);
+  t.end('L', 4000, false);
+  t.endAll(6000, false);
+  assert.deepEqual(events, [
+    'start L a.mp4 s1 @100',
+    'start R img.png s2 @200',
+    'end L a.mp4 s1 @4000 incomplete',
+    'end R img.png s2 @6000 incomplete',
+  ]);
+});
+
+test('zones are independent and carry their own zone id', () => {
+  const { t, events } = harness();
+  t.showing('L', t.prepare('L', item('a.mp4'), 0), 0);
+  t.showing('R', t.prepare('R', item('b.png'), 0), 0);
+  assert.equal(t.openPlay('L').zoneId, 'L');
+  assert.equal(t.openPlay('R').zoneId, 'R');
+  assert.equal(events.length, 2);
+});
+
+test('a late load of an item the zone has moved past is ignored', () => {
+  const { t, events } = harness();
+  const slow = t.prepare('L', item('slow.png'), 0);
+  const next = t.prepare('L', item('b.mp4'), 10000);
+  assert.equal(t.showing('L', slow, 11000), null);
+  t.showing('L', next, 11200);
+  assert.deepEqual(events, ['start L b.mp4 s1 @11200']);
+});
+
+test('a lone item restarts one play per period; a pending one keeps the tick alive', () => {
+  const { t, events } = harness();
+  t.showing('R', t.prepare('R', item('img.png'), 0), 0);
+  t.restart('R', 10000);
+  assert.deepEqual(events.slice(1), ['end R img.png s1 @10000', 'start R img.png s2 @10000']);
+  t.prepare('X', item('slow.png'), 0);
+  assert.equal(t.restart('X', 10000), null);
+  assert.equal(t.active('X'), true);
+  t.end('X', 11000);
+  assert.equal(t.active('X'), false);
+});
+
+const base = { content_id: 'c1', filepath: 'a.mp4', filename: 'a.mp4', duration_sec: 10, muted: 0, zone_id: 'z1', schedules: [] };
+
+test('change check: duration, mute and zone changes are detected', () => {
+  const fp = playlistFingerprint([base]);
+  assert.equal(playlistFingerprint([{ ...base }]), fp);
+  assert.notEqual(playlistFingerprint([{ ...base, duration_sec: 15 }]), fp);
+  assert.notEqual(playlistFingerprint([{ ...base, muted: 1 }]), fp);
+  assert.notEqual(playlistFingerprint([{ ...base, zone_id: 'z2' }]), fp);
+  assert.notEqual(playlistFingerprint([{ ...base, filepath: 'a2.mp4' }]), fp);
+  assert.notEqual(playlistFingerprint([{ ...base, schedules: [{ days: [1] }] }]), fp);
+});
+
+test('change check: muted as 0/false/missing all mean unmuted', () => {
+  const fp = playlistFingerprint([base]);
+  assert.equal(playlistFingerprint([{ ...base, muted: false }]), fp);
+  const { muted, ...noMute } = base;
+  assert.equal(playlistFingerprint([noMute]), fp);
+  assert.equal(playlistFingerprint([{ ...base, muted: true }]), playlistFingerprint([{ ...base, muted: 1 }]));
+});
+
+test('the player loads the module, and the server serves it', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'player', 'index.html'), 'utf8');
+  assert.match(html, /<script src="\/player\/player-zone-plays\.js"><\/script>/);
+  assert.match(html, /PlayerZonePlays\.createTracker/);
+  assert.match(html, /PlayerZonePlays\.playlistFingerprint/);
+  const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(server, /app\.get\("\/player\/player-zone-plays\.js"/);
+});

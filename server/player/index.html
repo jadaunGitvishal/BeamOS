@@ -432,6 +432,7 @@
     <script src="/socket.io/socket.io.js"></script>
     <script src="/player/schedule-eval.js"></script>
     <script src="/player/player-media-health.js"></script>
+    <script src="/player/player-zone-plays.js"></script>
     <script>
       // ==================== i18n ====================
       // Lightweight inline i18n for the player. The player is a standalone page
@@ -795,6 +796,8 @@
           content_name: rec.contentName,
           started_at: rec.startedAtMs,
         };
+        // Multi-zone plays carry their zone; full-screen plays leave it out.
+        if (rec.zoneId) payload.zone_id = rec.zoneId;
         if (rec.eventType === "play_start") {
           payload.duration_sec = rec.durationSec || null;
         } else {
@@ -814,28 +817,46 @@
         pending.forEach(sendQueuedPlayEvent);
       }
 
-      function recordPlayStart(item, sessionId, startedAtMs) {
+      function recordPlayStart(item, sessionId, startedAtMs, zoneId) {
         enqueuePlayEvent({
           eventType: "play_start",
           sessionId,
           contentId: item.content_id || null,
-          contentName: item.filename,
+          contentName: item.filename || (item.widget_id ? "widget" : "item"),
           durationSec: item.duration_sec || null,
           startedAtMs,
+          zoneId: zoneId || null,
         }).then(flushPendingPlayEvents);
       }
 
-      function recordPlayEnd(item, sessionId, startedAtMs, endedAtMs) {
+      // completed = false: the play failed partway or was cut short.
+      function recordPlayEnd(item, sessionId, startedAtMs, endedAtMs, completed, zoneId) {
         enqueuePlayEvent({
           eventType: "play_end",
           sessionId,
           contentId: item.content_id || null,
-          contentName: item.filename,
+          contentName: item.filename || (item.widget_id ? "widget" : "item"),
           startedAtMs,
           endedAtMs,
-          completed: true,
+          completed: completed !== false,
+          zoneId: zoneId || null,
         }).then(flushPendingPlayEvents);
       }
+
+      // Zone proof-of-play (multi-zone layouts): one open play per zone, logged once the
+      // zone's item is on screen. See server/lib/player-zone-plays.js. Not recorded in the
+      // dashboard preview.
+      const zonePlays = window.PlayerZonePlays
+        ? PlayerZonePlays.createTracker({
+            newSessionId: () => newPlaySessionId(),
+            onStart: (p) => {
+              if (!PREVIEW_MODE) recordPlayStart(p.item, p.sessionId, p.startedAtMs, p.zoneId);
+            },
+            onEnd: (p, endedAtMs, completed) => {
+              if (!PREVIEW_MODE) recordPlayEnd(p.item, p.sessionId, p.startedAtMs, endedAtMs, completed, p.zoneId);
+            },
+          })
+        : null;
 
       // ==================== State ====================
       let socket = null;
@@ -2058,13 +2079,17 @@
         const newItems = data.assignments || [];
         // Build fingerprint from id + url + filename to detect any content change.
         // #74/#75: include schedules so a schedule edit (same content) is detected too.
+        // Duration, mute and zone are part of the change check, so changing any of them
+        // is applied instead of being treated as "unchanged".
         const fingerprint = (items) =>
-          items
-            .map(
-              (a) =>
-                `${a.content_id || ""}|${a.widget_id || ""}|${a.remote_url || ""}|${a.filepath || ""}|${a.filename || ""}|${JSON.stringify(a.schedules || [])}`,
-            )
-            .join(",");
+          window.PlayerZonePlays
+            ? PlayerZonePlays.playlistFingerprint(items)
+            : items
+                .map(
+                  (a) =>
+                    `${a.content_id || ""}|${a.widget_id || ""}|${a.remote_url || ""}|${a.filepath || ""}|${a.filename || ""}|${JSON.stringify(a.schedules || [])}|${a.duration_sec == null ? "" : a.duration_sec}|${a.muted ? 1 : 0}|${a.zone_id || ""}`,
+                )
+                .join(",");
         const newFp = fingerprint(newItems);
         const oldFp = fingerprint(playlist);
 
@@ -2348,7 +2373,10 @@
         // Only the leader (or single, non-walled players) records proof-of-play — followers
         // would just spam duplicate rows for the same item. Queued locally regardless of
         // connection state - recordPlayStart persists first, then tries to send if online.
-        if (!wallConfig || wallConfig.is_leader) {
+        // Only when this item is what the screen shows: in a multi-zone layout the zones
+        // log their own plays, and an item that can't be rendered shows nothing.
+        currentPlaySessionId = null;
+        if ((!wallConfig || wallConfig.is_leader) && !isZoneMode() && isRenderableItem(item)) {
           currentPlaySessionId = newPlaySessionId();
           recordPlayStart(item, currentPlaySessionId, currentItemStartedAt);
         }
@@ -2372,14 +2400,34 @@
         // `playlist`/`currentIndex` may already be out of sync by the time this runs
         // (see startPlaybackAt). Falls back to the live pointer for every other caller.
         const outgoing = item !== undefined ? item : playlist[currentIndex];
-        if (outgoing && (!wallConfig || wallConfig.is_leader)) {
+        // Only a play whose start was logged gets an end: no session means nothing was
+        // on screen for it (zones, an unrenderable item, a wall follower).
+        if (outgoing && currentPlaySessionId && (!wallConfig || wallConfig.is_leader)) {
           recordPlayEnd(
             outgoing,
-            currentPlaySessionId || newPlaySessionId(),
+            currentPlaySessionId,
             currentItemStartedAt,
             endedAtMs,
           );
         }
+        currentPlaySessionId = null;
+      }
+
+      // A multi-zone layout owns the screen (each zone rotates its own items).
+      function isZoneMode() {
+        return !!(layout && layout.zones && layout.zones.length > 1 && !wallConfig);
+      }
+
+      // Same test renderContent() uses before it shows a full-screen item.
+      function isRenderableItem(item) {
+        return !!(
+          item &&
+          (item.widget_id ||
+            item.mime_type === "video/youtube" ||
+            (typeof item.mime_type === "string" &&
+              (item.mime_type.startsWith("video/") ||
+                item.mime_type.startsWith("image/"))))
+        );
       }
 
       function nextItem() {
@@ -2571,6 +2619,8 @@
           advanceTimer = null;
         }
         clearZoneTimers();
+        // Zones torn down (re-render, layout change, idle): their plays are cut short.
+        if (zonePlays) zonePlays.endAll(Date.now(), false);
         const container = document.getElementById("playerContainer");
         if (container) {
           container.querySelectorAll("video").forEach((v) => {
@@ -2913,6 +2963,8 @@
           clearTimeout(zoneTimers[zone.id]);
           delete zoneTimers[zone.id];
         }
+        // The zone's previous item ran its course (rotation, or the zone going idle).
+        if (zonePlays) zonePlays.end(zone.id, Date.now(), true);
         // #74/#75: skip items whose schedule excludes them now; idle the zone if none.
         const activeIdx = zoneNextActive(items, index);
         if (activeIdx === -1) {
@@ -2944,6 +2996,20 @@
           a.remote_url || `${config.serverUrl}/uploads/content/${a.filepath}`;
         const dur = (a.duration_sec || 10) * 1000;
 
+        // Proof-of-play: the play is logged once the item is on screen (shown()). A lone
+        // item that stays on screen logs one play per duration (a lone video: per loop).
+        const playToken = zonePlays ? zonePlays.prepare(zone.id, a, Date.now(), true) : 0;
+        const shown = () => {
+          if (zonePlays) zonePlays.showing(zone.id, playToken, Date.now());
+        };
+        const tickLone = () => {
+          zoneTimers[zone.id] = setTimeout(() => {
+            if (!zonePlays) return;
+            zonePlays.restart(zone.id, Date.now());
+            if (zonePlays.active(zone.id)) tickLone();
+          }, dur);
+        };
+
         // Render based on what the ASSIGNMENT is (widget_id), not the zone's type:
         // a widget can be placed in a 'content' zone, and gating on zone_type==='widget'
         // left those zones blank (mime_type is null -> no video/image match). Matches the
@@ -2956,10 +3022,15 @@
           iframe.setAttribute("sandbox", "allow-scripts");
           div.appendChild(iframe);
           if (PREVIEW_MODE && a.widget_type === "webpage") addWebpageNote(div); // #104
+          // No reliable on-screen signal from inside an iframe: counts from here.
+          shown();
           if (multi) zoneTimers[zone.id] = setTimeout(advance, dur);
+          else tickLone();
         } else if (isYoutube) {
           createYoutubeEmbed(src, a, div);
+          shown();
           if (multi) zoneTimers[zone.id] = setTimeout(advance, dur);
+          else tickLone();
         } else if (isVideo) {
           const video = document.createElement("video");
           video.src = src;
@@ -2969,13 +3040,34 @@
           video.playsInline = true;
           video.style.cssText = `width:100%;height:100%;object-fit:${zone.fit_mode || "cover"}`;
           if (multi) video.onended = advance;
+          // On screen once it actually plays; a decode/load error ends the play as not
+          // completed (or logs nothing if it never showed).
+          video.addEventListener("playing", shown);
+          video.onerror = () => {
+            if (zonePlays && video.parentNode === div) zonePlays.end(zone.id, Date.now(), false);
+          };
+          if (!multi) {
+            // A lone looping video: each loop is one play (currentTime jumps back).
+            let lastTime = 0;
+            video.addEventListener("timeupdate", () => {
+              if (video.currentTime + 0.5 < lastTime && zonePlays && video.parentNode === div)
+                zonePlays.restart(zone.id, Date.now());
+              lastTime = video.currentTime;
+            });
+          }
           div.appendChild(video);
         } else {
           const img = document.createElement("img");
+          // An image counts once it has loaded; one that can't be loaded logs no play.
+          img.onload = shown;
+          img.onerror = () => {
+            if (zonePlays && img.parentNode === div) zonePlays.end(zone.id, Date.now(), false);
+          };
           img.src = src;
           img.style.cssText = `width:100%;height:100%;object-fit:${zone.fit_mode || "cover"}`;
           div.appendChild(img);
           if (multi) zoneTimers[zone.id] = setTimeout(advance, dur);
+          else tickLone();
         }
       }
 
