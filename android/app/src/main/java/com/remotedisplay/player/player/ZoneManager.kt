@@ -58,16 +58,33 @@ object ZoneSig {
             .sortedWith(compareBy({ if (it.isNull("zone_id")) "" else it.optString("zone_id", "") }, { it.optInt("sort_order", 0) }))
             .joinToString("|") { of(it) }
 
-    fun of(a: JSONObject): String = item(
+    /** Like [of] without the file: equal shapes + different sigs = only a file was replaced. */
+    fun shapeOf(a: JSONObject): String = of(a, withFile = false)
+
+    fun of(a: JSONObject, withFile: Boolean = true): String = item(
         contentId = if (a.isNull("content_id")) "" else a.optString("content_id", ""),
         zoneId = if (a.isNull("zone_id")) "" else a.optString("zone_id", ""),
         widgetId = if (a.isNull("widget_id")) "" else a.optString("widget_id", ""),
         durationSec = a.optInt("duration_sec", 10),
         muted = a.optInt("muted", 0) == 1,
         schedules = a.optJSONArray("schedules")?.toString() ?: "",
-        filepath = if (a.isNull("filepath")) "" else a.optString("filepath", ""),
+        filepath = if (!withFile || a.isNull("filepath")) "" else a.optString("filepath", ""),
         remoteUrl = if (a.isNull("remote_url")) "" else a.optString("remote_url", "")
     )
+}
+
+/**
+ * Ref 38 (PR D): which local file a zone plays for an item. The current file if stored;
+ * else an older stored copy (a replaced file still downloading, or the server can't be
+ * reached) - never a blank zone when there is something to show; else null (stream it).
+ */
+object ZoneSource {
+    enum class Kind { STORED, OLD_COPY, STREAM }
+    fun pick(current: File?, anyCopy: File?): Pair<File?, Kind> = when {
+        current != null -> current to Kind.STORED
+        anyCopy != null -> anyCopy to Kind.OLD_COPY
+        else -> null to Kind.STREAM
+    }
 }
 
 class ZoneManager(
@@ -96,6 +113,13 @@ class ZoneManager(
     private val zonePlayTicks = mutableMapOf<String, Runnable>()
     // What each zone is showing (ZoneSig per assignment): unchanged zones are not restarted.
     private val zoneSigs = mutableMapOf<String, String>()
+    // Ref 38 (PR D): per zone, its items (updated in place when only a file is replaced),
+    // their sig without files, its layout params, and what it shows now.
+    private val zoneShapes = mutableMapOf<String, String>()
+    private val zoneLists = mutableMapOf<String, MutableList<JSONObject>>()
+    private val zoneParams = mutableMapOf<String, FrameLayout.LayoutParams>()
+    private data class Showing(val index: Int, val contentId: String?, val kind: ZoneSource.Kind)
+    private val zoneShowing = mutableMapOf<String, Showing>()
     private val plays = ZonePlayTracker(
         onStart = { p -> try { onZonePlayStart?.invoke(p) } catch (t: Throwable) { Log.w(TAG, "zone play_start: ${t.message}") } },
         onEnd = { p, at -> try { onZonePlayEnd?.invoke(p, at) } catch (t: Throwable) { Log.w(TAG, "zone play_end: ${t.message}") } }
@@ -183,12 +207,31 @@ class ZoneManager(
                 continue
             }
             val sig = ZoneSig.zone(zoneAssignments.map { ZoneSig.of(it) })
-            if (zoneSigs[zone.id] == sig && (zoneViews.containsKey(zone.id) || zoneRotators.containsKey(zone.id))) {
+            val shape = ZoneSig.zone(zoneAssignments.map { ZoneSig.shapeOf(it) })
+            val running = zoneViews.containsKey(zone.id) || zoneRotators.containsKey(zone.id)
+            if (zoneSigs[zone.id] == sig && running) {
                 com.remotedisplay.player.util.DebugLog.i("Zone", "Zone '${zone.name}' unchanged, kept playing")
+                continue
+            }
+            val list = zoneLists[zone.id]
+            if (running && zoneShapes[zone.id] == shape && list != null && list.size == zoneAssignments.size) {
+                // Only a file was replaced: keep playing what is on screen and switch once the
+                // new file is stored (onFileStored). Later rotations already use the new items.
+                // What is on screen now is the old file: mark it, so onFileStored() switches it.
+                zoneShowing[zone.id]?.let { s ->
+                    val was = list.getOrNull(s.index)?.optString("filepath", "")
+                    val now = zoneAssignments.getOrNull(s.index)?.optString("filepath", "")
+                    if (s.kind == ZoneSource.Kind.STORED && was != now) zoneShowing[zone.id] = s.copy(kind = ZoneSource.Kind.OLD_COPY)
+                }
+                for (i in list.indices) list[i] = zoneAssignments[i]
+                zoneSigs[zone.id] = sig
+                com.remotedisplay.player.util.DebugLog.i("Zone", "Zone '${zone.name}' file replaced, playing on until the new file is stored")
+                switchIfStored(zone.id)
                 continue
             }
             teardownZone(zone.id)
             zoneSigs[zone.id] = sig
+            zoneShapes[zone.id] = shape
 
             val x = (zone.xPercent / 100f * containerWidth).toInt()
             val y = (zone.yPercent / 100f * containerHeight).toInt()
@@ -197,7 +240,10 @@ class ZoneManager(
             val params = FrameLayout.LayoutParams(w, h).apply { leftMargin = x; topMargin = y }
 
             com.remotedisplay.player.util.DebugLog.i("Zone", "Zone '${zone.name}' (${zone.widthPercent.toInt()}x${zone.heightPercent.toInt()}%) -> ${zoneAssignments.size} item(s)")
-            showZoneItem(zone, zoneAssignments, 0, params)
+            val items = ArrayList(zoneAssignments)
+            zoneLists[zone.id] = items
+            zoneParams[zone.id] = params
+            showZoneItem(zone, items, 0, params)
         }
         Log.i(TAG, "Rendered ${zoneViews.size} zone views")
     }
@@ -243,6 +289,7 @@ class ZoneManager(
         // and re-check shortly (a daypart may open) if none are active.
         val activeIdx = zoneNextActive(assignments, index)
         if (activeIdx < 0) {
+            zoneShowing.remove(zone.id)
             plays.end(zone.id, System.currentTimeMillis())
             scheduleZoneAdvance(zone.id, 30_000L) { showZoneItem(zone, assignments, 0, params) }
             return
@@ -259,6 +306,12 @@ class ZoneManager(
         val filepath = a.optString("filepath", "")
         val isMuted = a.optInt("muted", 0) == 1
         val durationMs = a.optInt("duration_sec", 10).coerceAtLeast(3) * 1000L
+        val fileSize = a.optLong("file_size", 0)
+        // Local file for this item (Ref 38, PR D): current file, else an older stored copy.
+        val (localFile, sourceKind) = if (contentId != null && remoteUrl.isNullOrEmpty())
+            ZoneSource.pick(renderCache?.getCachedFile(contentId, filepath, fileSize), renderCache?.getStoredCopy(contentId))
+        else null to ZoneSource.Kind.STREAM
+        zoneShowing[zone.id] = Showing(activeIdx, contentId, if (remoteUrl.isNullOrEmpty()) sourceKind else ZoneSource.Kind.STORED)
 
         // Per-zone content switch log (fires on initial render AND each rotation), so
         // the live debug panel shows each zone advancing on its own interval.
@@ -299,9 +352,10 @@ class ZoneManager(
             // Video
             mimeType.startsWith("video/") -> {
                 val src = if (!remoteUrl.isNullOrEmpty()) remoteUrl
-                          else if (contentId != null) renderCache?.getCachedFile(contentId)?.let { Uri.fromFile(it).toString() }
+                          else if (contentId != null) localFile?.let { Uri.fromFile(it).toString() }
                                ?: "$renderServerUrl/uploads/content/$filepath"
                           else { plays.end(zone.id, System.currentTimeMillis()); if (multi) scheduleZoneAdvance(zone.id, durationMs, advance); return }
+                if (remoteUrl.isNullOrEmpty()) logSource(zone, label, sourceKind)
                 startPlay()
                 val playerView = (android.view.LayoutInflater.from(context)
                     .inflate(com.remotedisplay.player.R.layout.zone_player, null) as PlayerView).apply {
@@ -322,8 +376,14 @@ class ZoneManager(
                     volume = if (isMuted) 0f else 1f
                     // Ref 38 (PR 1): passive playback measurement per zone. No behaviour change.
                     addAnalyticsListener(com.remotedisplay.player.player.stats.VideoStatsTracker("zone:'${zone.name}'", this))
+                    val self = this
+                    // Events from a player this zone has already replaced are ignored: on a slow
+                    // device, releasing the previous player can time out, and Media3 reports that
+                    // as an error on the OLD player - which used to skip the item now on screen.
+                    val current = { zoneExoPlayers[zone.id] === self }
                     addListener(object : Player.Listener {
                         override fun onPlaybackStateChanged(state: Int) {
+                            if (!current()) return
                             if (state == Player.STATE_ENDED && multi) handler.post { advance() }
                             if (state == Player.STATE_READY) zoneFailureCounts.remove(zone.id)
                             // A live stream (RTSP, live HLS) never ends: in a rotating zone,
@@ -340,6 +400,7 @@ class ZoneManager(
                         }
 
                         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                            if (!current()) return
                             // A lone video looped (REPEAT_MODE_ALL): that was one play, the next begins.
                             if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION && !multi) {
                                 plays.restart(zone.id, System.currentTimeMillis())
@@ -347,6 +408,7 @@ class ZoneManager(
                         }
 
                         override fun onPlayerError(error: PlaybackException) {
+                            if (!current()) { Log.w(TAG, "Zone '${zone.name}': error from a replaced player ignored: ${error.message}"); return }
                             if (multi) {
                                 Log.e(TAG, "Zone '${zone.name}' player error, skipping to next item: ${error.message}", error)
                                 handler.post { advance() }
@@ -392,7 +454,8 @@ class ZoneManager(
                 }
                 val targetW = if (params.width > 0) params.width else com.remotedisplay.player.util.ImageLoader.screenWidth(context)
                 val targetH = if (params.height > 0) params.height else com.remotedisplay.player.util.ImageLoader.screenHeight(context)
-                val file = contentId?.let { renderCache?.getCachedFile(it) }
+                val file = localFile
+                if (contentId != null && remoteUrl.isNullOrEmpty()) logSource(zone, label, sourceKind)
                 if (file != null) {
                     val bitmap = com.remotedisplay.player.util.ImageLoader.decodeFile(file, targetW, targetH)
                     if (bitmap != null) {
@@ -429,6 +492,44 @@ class ZoneManager(
         }
     }
 
+    private fun logSource(zone: Zone, label: String, kind: ZoneSource.Kind) {
+        val how = when (kind) {
+            ZoneSource.Kind.STORED -> "from storage"
+            ZoneSource.Kind.OLD_COPY -> "from the stored old copy (new file not stored yet)"
+            ZoneSource.Kind.STREAM -> "streaming from the server (not stored yet)"
+        }
+        com.remotedisplay.player.util.DebugLog.i("Zone", "'${zone.name}' $label $how")
+    }
+
+    /**
+     * Ref 38 (PR D): a file was fully stored. Every zone showing that content from an older
+     * copy or a stream switches to the stored file now (a lone looping item would otherwise
+     * never switch).
+     */
+    fun onFileStored(contentId: String, filepath: String?) {
+        for ((zoneId, s) in zoneShowing.toMap()) {
+            if (s.contentId != contentId || s.kind == ZoneSource.Kind.STORED) continue
+            val item = zoneLists[zoneId]?.getOrNull(s.index) ?: continue
+            val want = if (item.isNull("filepath")) "" else item.optString("filepath", "")
+            if (filepath != null && want.isNotEmpty() && want != filepath) continue // an older replacement
+            switchIfStored(zoneId)
+        }
+    }
+
+    // Re-show the zone's current item if its current file is stored and it isn't playing it.
+    private fun switchIfStored(zoneId: String) {
+        val s = zoneShowing[zoneId] ?: return
+        if (s.kind == ZoneSource.Kind.STORED || s.contentId == null) return
+        val list = zoneLists[zoneId] ?: return
+        val item = list.getOrNull(s.index) ?: return
+        val path = if (item.isNull("filepath")) null else item.optString("filepath", "").ifEmpty { null }
+        if (renderCache?.getCachedFile(s.contentId, path, item.optLong("file_size", 0)) == null) return
+        val zone = zones.firstOrNull { it.id == zoneId } ?: return
+        val params = zoneParams[zoneId] ?: return
+        com.remotedisplay.player.util.DebugLog.i("Zone", "Zone '${zone.name}' new file stored, switching to it")
+        showZoneItem(zone, list, s.index, params)
+    }
+
     private fun scheduleZoneAdvance(zoneId: String, delayMs: Long, advance: () -> Unit) {
         val r = Runnable { advance() }
         zoneRotators[zoneId] = r
@@ -462,6 +563,7 @@ class ZoneManager(
 
     // Stop one zone: timers, view, player, and close its open play.
     private fun teardownZone(zoneId: String) {
+        zoneShowing.remove(zoneId)
         cancelZoneRotation(zoneId)
         zoneViews.remove(zoneId)?.let { container.removeView(it) }
         zoneExoPlayers.remove(zoneId)?.release()
@@ -483,6 +585,7 @@ class ZoneManager(
         cancelAllRotations()
         plays.endAll(System.currentTimeMillis())
         zoneSigs.clear()
+        zoneShapes.clear(); zoneLists.clear(); zoneParams.clear(); zoneShowing.clear()
         releaseExoPlayers()
         // Remove ONLY the views we added for zones; the activity's static views live
         // in this same container and must NOT be removed (else single-zone/fullscreen

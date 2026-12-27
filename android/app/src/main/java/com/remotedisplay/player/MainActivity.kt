@@ -68,6 +68,10 @@ class MainActivity : AppCompatActivity() {
     // messages via hideStatus() every ~45-60s; without this flag it also wiped a legitimate
     // long-running download status, revealing the frozen last video frame behind it.
     private var showingDownloadStatus = false
+    // Ref 38 (PR D): full screen is playing an older stored copy of this content id while
+    // its new file downloads; onFileStored() restarts the item once the new file is in.
+    private var staleContentId: String? = null
+    private val backgroundFetches = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private lateinit var rootView: View
     private lateinit var pipLayout: FrameLayout       // #109: reparented above rootView (see onCreate)
     private lateinit var captureRoot: View            // window content; capture source (includes pipLayout)
@@ -143,6 +147,7 @@ class MainActivity : AppCompatActivity() {
         // Ref 39: optional field override for the cache free-space floor (MB). 0/absent -> default (500 MB).
         val minFreeMb = prefs.getInt("content_cache_min_free_mb", 0)
         contentCache = if (minFreeMb > 0) ContentCache(this, minFreeMb.toLong() * 1024 * 1024) else ContentCache(this)
+        contentCache.onStored = { id, path -> handler.post { onFileStored(id, path) } }
         screenshotCapture = ScreenshotCapture()
         touchInjector = TouchInjector()
         // Constructed here (not just in WebSocketService) so a play event that happens before
@@ -247,7 +252,8 @@ class MainActivity : AppCompatActivity() {
             // Phase 2 Stage B: forward device-side events to the server audit trail.
             // wsService is null until bound and sendDeviceEvent no-ops on a dead
             // socket, so this is a pure side effect — never blocks playback.
-            onReportEvent = { eventType, message -> wsService?.sendDeviceEvent(eventType, message) }
+            onReportEvent = { eventType, message -> wsService?.sendDeviceEvent(eventType, message) },
+            onCurrentFileChanged = { item -> handler.post { onCurrentFileChanged(item) } }
         )
 
         // Setup media player
@@ -591,11 +597,15 @@ class MainActivity : AppCompatActivity() {
                         continue
                     }
 
-                    if (!contentCache.isContentCached(contentId)) {
+                    // Ref 38 (PR D): pass the file the playlist names, so a replaced file
+                    // (same content id, new filepath) is fetched again.
+                    val filepath = if (item.isNull("filepath")) null else item.optString("filepath", "").ifEmpty { null }
+                    val fileSize = item.optLong("file_size", 0)
+                    if (!contentCache.isContentCached(contentId, filepath, fileSize)) {
                         Log.i("MainActivity", "Downloading content: $filename")
                         var downloaded = false
                         for (attempt in 1..3) {
-                            val file = contentCache.downloadContent(config.serverUrl, contentId, filename)
+                            val file = contentCache.downloadContent(config.serverUrl, contentId, filename, filepath, fileSize)
                             if (file != null) {
                                 wsService?.sendContentAck(contentId, "ready")
                                 downloaded = true
@@ -873,8 +883,20 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Local content - download if not cached
-        val file = contentCache.getCachedFile(item.contentId)
+        val itemPath = item.filepath.ifEmpty { null }
+        val file = contentCache.getCachedFile(item.contentId, itemPath, item.fileSize)
         if (file == null) {
+            // Ref 38 (PR D): a replaced file isn't stored yet. Play the copy we have (the old
+            // file) and fetch the new one in the background; onFileStored() switches to it.
+            // "Downloading" is only for an item with no stored copy at all.
+            val stored = contentCache.getStoredCopy(item.contentId)
+            if (stored != null) {
+                Log.i("MainActivity", "Playing the stored copy of ${item.filename} until its new file is stored")
+                staleContentId = item.contentId
+                fetchInBackground(item)
+                playFile(item, stored)
+                return
+            }
             Log.w("MainActivity", "Content not cached: ${item.contentId}, downloading...")
             // Stop any prior video so the frozen last frame doesn't sit behind the overlay,
             // and keep the status pinned through the periodic re-register (see the flag).
@@ -882,7 +904,7 @@ class MainActivity : AppCompatActivity() {
             showingDownloadStatus = true
             showStatus("Downloading ${item.filename}...")
             thread {
-                val downloaded = contentCache.downloadContent(config.serverUrl, item.contentId, item.filename)
+                val downloaded = contentCache.downloadContent(config.serverUrl, item.contentId, item.filename, itemPath, item.fileSize)
                 handler.post {
                     showingDownloadStatus = false
                     // Zones took the screen while this downloaded: don't play it behind them.
@@ -899,7 +921,44 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        if (staleContentId == item.contentId) staleContentId = null
         playFile(item, file)
+    }
+
+    // Ref 38 (PR D): fetch an item's current file without touching the screen (the prefetch
+    // loop may already be on it; ContentCache serializes per content id).
+    private fun fetchInBackground(item: PlaylistItem) {
+        if (item.contentId.isEmpty() || item.isRemote) return
+        if (!backgroundFetches.add(item.contentId)) return // one at a time per item (each replay asks)
+        thread {
+            try { contentCache.downloadContent(config.serverUrl, item.contentId, item.filename, item.filepath.ifEmpty { null }, item.fileSize) }
+            finally { backgroundFetches.remove(item.contentId) }
+        }
+    }
+
+    // The file of the item on screen was replaced: switch now if the new file is already
+    // stored, else keep playing and switch when it is (onFileStored).
+    private fun onCurrentFileChanged(item: PlaylistItem) {
+        if (contentCache.isContentCached(item.contentId, item.filepath.ifEmpty { null }, item.fileSize)) {
+            staleContentId = null
+            playlistController.restartCurrentItem()
+        } else {
+            staleContentId = item.contentId
+            fetchInBackground(item)
+        }
+    }
+
+    // A file was fully stored. If full screen is showing an older copy of it, switch to it;
+    // zones showing an older copy (or streaming it) switch too.
+    private fun onFileStored(contentId: String, filepath: String?) {
+        val cur = playlistController.currentItem
+        if (staleContentId == contentId && cur != null && cur.contentId == contentId &&
+            (filepath == null || cur.filepath.isEmpty() || cur.filepath == filepath)) {
+            Log.i("MainActivity", "New file of ${cur.filename} stored, switching to it")
+            staleContentId = null
+            playlistController.restartCurrentItem()
+        }
+        zoneManager?.onFileStored(contentId, filepath)
     }
 
     private fun playFile(item: PlaylistItem, file: java.io.File) {
