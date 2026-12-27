@@ -1,4 +1,4 @@
-# When the Android player counts a play
+# When the Android and web players count a play
 
 Status: built and unit-tested. Not tested on an emulator or a device.
 
@@ -37,7 +37,18 @@ All of them read the `play_logs` table. No server code changed. The numbers chan
 | Campaign delivery: actual vs planned plays (`lib/campaign-delivery.js`, campaign detail) | `COUNT(*)` of plays of the campaign's content | Actual plays go down where content failed. Delivery percentages can fall. |
 | Custom report builder, proof-of-play fields (`lib/report-fields.js`, `pop_*`) | play rows and the "Completed" field | Same as the play log. |
 
-Not affected: uptime, runtime and SLA reports (they read device status, not plays). Devices on older builds and the web player keep the old counting until they are updated. The web player is covered by a separate pull request.
+Not affected: uptime, runtime and SLA reports (they read device status, not plays). Devices on older Android builds keep the old counting until they are updated.
+
+## Web player
+
+The web player (`server/player/index.html`) follows the same rule, for full screen and zones (`server/lib/player-zone-plays.js`):
+
+- A video counts from its `playing` event, an image once it has loaded, a YouTube video from its "playing" state, and a widget once it is loaded.
+- An item that fails before it shows logs nothing. A video, image or YouTube error mid-play ends the play as not completed.
+- A play that is cut short ends as not completed: the playlist re-anchors, the surface is re-attached, the playlist is emptied, or zones are torn down.
+- A lone looping video logs one play per loop.
+- A video error in a rotating zone moves on to the next item after 3 s.
+- Zone plays carry their zone. No full-screen play is logged while a multi-zone layout fills the screen.
 
 ## Not tested
 
