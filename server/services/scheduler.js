@@ -1,5 +1,6 @@
 const { db } = require('../db/database');
 const { _localParts } = require('../lib/schedule-eval');
+const { displayZone } = require('../lib/schedule-window');
 
 let io = null;
 
@@ -74,9 +75,9 @@ async function evaluateSchedules() {
 // are stored as device-local wall-clock datetimes, so we compare them to a device-local
 // "now". tz === null (no override AND no reported zone) falls back to the server clock,
 // preserving the pre-existing behaviour for un-migrated / non-reporting devices.
+// Same rule as the one-off "already ended" check on create (lib/schedule-window.js).
 function deviceTz(device) {
-  const override = (device.timezone && device.timezone !== 'UTC') ? device.timezone : null;
-  return override || device.reported_timezone || null;
+  return displayZone(device);
 }
 
 function localStamp(parts) {

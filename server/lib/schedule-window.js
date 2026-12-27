@@ -56,4 +56,43 @@ function itemBlockWindowError({ start, end, start_date, end_date }) {
   return null;
 }
 
-module.exports = { scheduleWindowError, itemBlockWindowError };
+// The time zone a display's schedules run in: its timezone override (anything but 'UTC'),
+// else the zone it reports, else null (the server clock). services/scheduler.js uses this
+// same rule to evaluate schedules.
+function displayZone(device) {
+  if (!device) return null;
+  const override = (device.timezone && device.timezone !== 'UTC') ? device.timezone : null;
+  return override || device.reported_timezone || null;
+}
+
+// "YYYY-MM-DDTHH:MM" for `now` in `tz` (null = the server's own clock).
+function localStamp(now, tz) {
+  const { _localParts } = require('./schedule-eval');
+  const L = _localParts(now, tz);
+  const p2 = (n) => (n < 10 ? '0' : '') + n;
+  return `${L.y}-${p2(L.mo)}-${p2(L.day)}T${p2(Math.floor(L.min / 60))}:${p2(L.min % 60)}`;
+}
+
+// A NEW one-off schedule (no recurrence) that has already ended. Schedule times are the
+// display's local wall-clock time and every display judges them in its own zone, so the
+// schedule has ended only when its end is past on EVERY display it targets: a group with
+// displays in different zones is accepted while the end is still ahead in any of them
+// (the displays where it has ended simply never show it). zones = the target displays'
+// zones (displayZone); null or no displays = the server clock. Repeating schedules are not
+// checked here. Returns null or { error, code } for a 400.
+function oneOffEndedError({ end_time, recurrence }, zones, now = new Date()) {
+  if (recurrence) return null;
+  const e = STAMP_RE.exec(String(end_time ?? ''));
+  if (!e) return null;
+  const end = `${e[1]}T${e[2]}`;
+  const list = Array.isArray(zones) && zones.length ? zones : [null];
+  if (list.some((tz) => localStamp(now, tz) <= end)) return null;
+  return {
+    code: 'SCHEDULE_ALREADY_ENDED',
+    error: list.length > 1
+      ? "This one-off schedule has already ended on every display in the group (times are each display's local time). Pick a later date or time."
+      : "This one-off schedule has already ended (times are the display's local time). Pick a later date or time.",
+  };
+}
+
+module.exports = { scheduleWindowError, itemBlockWindowError, oneOffEndedError, displayZone, localStamp };

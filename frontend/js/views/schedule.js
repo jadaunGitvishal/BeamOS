@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { initialDate, dayToSave } from '../components/schedule-date.js';
 import { showToast } from '../components/toast.js';
 import { t } from '../i18n.js';
 
@@ -117,6 +118,10 @@ export async function render(container) {
             <div class="form-group" style="flex:1"><label>${t('schedule.end_time')}</label><input type="time" id="schedEnd" class="input" value="17:00"></div>
           </div>
           <p id="schedTimeError" role="alert" style="display:none;color:var(--danger);font-size:12px;margin:-6px 0 12px"></p>
+          <div class="form-group" id="schedDateGroup"><label for="schedDate">${t('schedule.date')}</label>
+            <input type="date" id="schedDate" class="input">
+            <span style="color:var(--text-muted);font-size:11px">${t('schedule.date_hint')}</span>
+          </div>
           <div class="form-group"><label>${t('schedule.repeat')}</label>
             <select id="schedRepeat" class="input" style="background:var(--bg-input)">
               <option value="">${t('schedule.repeat_none')}</option>
@@ -224,6 +229,12 @@ export async function render(container) {
     });
   }
 
+  // The date field is for "No repeat" schedules only (a repeating one runs every day or week).
+  function updateDateVisibility() {
+    document.getElementById('schedDateGroup').style.display = document.getElementById('schedRepeat').value ? 'none' : '';
+  }
+  document.getElementById('schedRepeat').addEventListener('change', updateDateVisibility);
+
   function editSchedule(ev) {
     editingId = ev.id;
     document.getElementById('schedModalTitle').textContent = t('schedule.edit_schedule');
@@ -236,6 +247,9 @@ export async function render(container) {
     document.getElementById('schedStart').value = `${String(start.getHours()).padStart(2,'0')}:${String(start.getMinutes()).padStart(2,'0')}`;
     document.getElementById('schedEnd').value = `${String(end.getHours()).padStart(2,'0')}:${String(end.getMinutes()).padStart(2,'0')}`;
     document.getElementById('schedRepeat').value = ev.recurrence || '';
+    // Keep the schedule's saved date unless the user changes it.
+    document.getElementById('schedDate').value = initialDate(ev.start_time);
+    updateDateVisibility();
     document.getElementById('schedPriority').value = ev.priority || 0;
     document.getElementById('schedColor').value = ev.color || '#3B82F6';
 
@@ -260,6 +274,9 @@ export async function render(container) {
     document.getElementById('schedPlaylist').value = '';
     document.getElementById('schedLayout').value = '';
     document.getElementById('schedContent').value = '';
+    // A new schedule starts on today's local date (never the UTC date).
+    document.getElementById('schedDate').value = initialDate(null);
+    updateDateVisibility();
     deviceRadio.checked = true;
     deviceSelect.value = document.getElementById('schedDevice').value;
     updateTargetVisibility();
@@ -273,7 +290,7 @@ export async function render(container) {
     el.textContent = msg;
     el.style.display = msg ? '' : 'none';
   }
-  ['schedStart', 'schedEnd', 'schedRepeat'].forEach((id) => {
+  ['schedStart', 'schedEnd', 'schedRepeat', 'schedDate'].forEach((id) => {
     document.getElementById(id).addEventListener('input', () => showTimeError(''));
   });
 
@@ -312,15 +329,21 @@ export async function render(container) {
     const playlistId = document.getElementById('schedPlaylist').value;
     const layoutId = document.getElementById('schedLayout').value;
 
-    const today = new Date().toISOString().split('T')[0];
+    const repeat = document.getElementById('schedRepeat').value || null;
+    const day = dayToSave({ repeat, dateField: document.getElementById('schedDate').value });
+    if (!day) {
+      showTimeError(t('schedule.error.date_required'));
+      document.getElementById('schedDate').focus();
+      return;
+    }
     const data = {
       content_id: contentId || null,
       playlist_id: playlistId || null,
       layout_id: layoutId || null,
       title: document.getElementById('schedTitle').value,
-      start_time: `${today}T${startTime}:00`,
-      end_time: `${today}T${endTime}:00`,
-      recurrence: document.getElementById('schedRepeat').value || null,
+      start_time: `${day}T${startTime}:00`,
+      end_time: `${day}T${endTime}:00`,
+      recurrence: repeat,
       priority: parseInt(document.getElementById('schedPriority').value) || 0,
       color: document.getElementById('schedColor').value,
     };

@@ -1357,7 +1357,7 @@ paths:
     post:
       tags: [schedules]
       summary: Create a schedule (targets one device OR one group)
-      description: 'Requires scope: write. The end must be after the start; a repeating schedule cannot run past midnight.'
+      description: "Requires scope: write. The end must be after the start; a repeating schedule cannot run past midnight. start_time/end_time are each display's local wall-clock time. A new one-off schedule (no recurrence) whose end has already passed on every target display, in each display's own time zone, is refused with 400 SCHEDULE_ALREADY_ENDED; a group is accepted while the end is still ahead on any of its displays."
       x-required-scope: write
       requestBody:
         required: true

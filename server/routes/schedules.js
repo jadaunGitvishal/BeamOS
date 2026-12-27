@@ -12,7 +12,7 @@ const { accessContext } = require('../lib/tenancy');
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
 const { requirePermission } = require('../lib/permissions');
 const { toCsvRow } = require('../lib/csv');
-const { scheduleWindowError } = require('../lib/schedule-window');
+const { scheduleWindowError, oneOffEndedError, displayZone } = require('../lib/schedule-window');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
 
 function formatTimestamp(epochSeconds) {
@@ -279,6 +279,17 @@ router.post('/', asyncHandler(async (req, res) => {
   if (!ctx) return res.status(403).json({ error: 'Access denied' });
   if (!can(ctx, 'schedules.edit')) {
     return res.status(403).json({ error: 'Read-only access' });
+  }
+
+  // A new one-off schedule that has already ended on every target display is refused
+  // (each display runs schedules in its own zone - see lib/schedule-window.js).
+  if (!recurrence) {
+    const displays = device_id
+      ? await db.prepare('SELECT timezone, reported_timezone FROM devices WHERE id = ?').all(device_id)
+      : await db.prepare(`SELECT d.timezone, d.reported_timezone FROM devices d
+                          JOIN device_group_members m ON m.device_id = d.id WHERE m.group_id = ?`).all(group_id);
+    const endedErr = oneOffEndedError({ end_time, recurrence }, displays.map(displayZone));
+    if (endedErr) return res.status(400).json(endedErr);
   }
 
   // Payload refs must live in the same workspace. Platform templates

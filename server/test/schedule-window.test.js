@@ -13,7 +13,7 @@ const { db } = require('../db/database');
 const { generateToken } = require('../middleware/auth');
 const { startInProcessApp } = require('./helpers/inprocess-app');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
-const { scheduleWindowError, itemBlockWindowError } = require('../lib/schedule-window');
+const { scheduleWindowError, itemBlockWindowError, oneOffEndedError, displayZone, localStamp } = require('../lib/schedule-window');
 const { _isScheduleActiveNow } = require('../services/scheduler');
 const { isItemActiveNow } = require('../lib/schedule-eval');
 
@@ -107,10 +107,52 @@ test('item block rule agrees with the player evaluator, minute by minute', () =>
   }
 });
 
+// ---- a new one-off schedule that has already ended (display time zones) --------
+
+// 02:00 IST on 28 Dec 2026 = 20:30 UTC on 27 Dec.
+const AT_0200_IST = new Date(Date.UTC(2026, 11, 27, 20, 30));
+
+test('ended rule: the clock at 02:00 IST, a display in India', () => {
+  assert.equal(localStamp(AT_0200_IST, 'Asia/Kolkata'), '2026-12-28T02:00');
+  // Later today (IST): accepted, although the UTC date is still the 27th.
+  assert.equal(oneOffEndedError({ end_time: '2026-12-28T10:00:00' }, ['Asia/Kolkata'], AT_0200_IST), null);
+  // Yesterday evening (IST): ended.
+  assert.equal(oneOffEndedError({ end_time: '2026-12-27T23:00:00' }, ['Asia/Kolkata'], AT_0200_IST).code, 'SCHEDULE_ALREADY_ENDED');
+  // Ending exactly now still runs this minute (the scheduler's check is inclusive).
+  assert.equal(oneOffEndedError({ end_time: '2026-12-28T02:00:00' }, ['Asia/Kolkata'], AT_0200_IST), null);
+});
+
+test('ended rule: a display in another time zone judges in its own zone', () => {
+  // 27 Dec 23:00 has passed in India (02:00 on the 28th) but not in New York (15:30 on the 27th).
+  assert.equal(localStamp(AT_0200_IST, 'America/New_York'), '2026-12-27T15:30');
+  assert.equal(oneOffEndedError({ end_time: '2026-12-27T23:00:00' }, ['America/New_York'], AT_0200_IST), null);
+  // A group: accepted while the end is still ahead on ANY of its displays...
+  assert.equal(oneOffEndedError({ end_time: '2026-12-27T23:00:00' }, ['Asia/Kolkata', 'America/New_York'], AT_0200_IST), null);
+  // ...refused when it has passed on all of them (Tokyo is already at 05:30 on the 28th).
+  const both = oneOffEndedError({ end_time: '2026-12-27T23:00:00' }, ['Asia/Kolkata', 'Asia/Tokyo'], AT_0200_IST);
+  assert.equal(both.code, 'SCHEDULE_ALREADY_ENDED');
+  assert.match(both.error, /every display in the group/);
+});
+
+test('ended rule: repeating schedules are never refused; no displays = the server clock', () => {
+  assert.equal(oneOffEndedError({ end_time: '2020-01-01T10:00:00', recurrence: 'FREQ=DAILY' }, ['Asia/Kolkata'], AT_0200_IST), null);
+  const serverNow = localStamp(AT_0200_IST, null);
+  assert.equal(oneOffEndedError({ end_time: serverNow }, [], AT_0200_IST), null);
+  assert.equal(oneOffEndedError({ end_time: '2020-01-01T10:00:00' }, [], AT_0200_IST).code, 'SCHEDULE_ALREADY_ENDED');
+});
+
+test('displayZone: the same rule the scheduler uses', () => {
+  assert.equal(displayZone({ timezone: 'Asia/Kolkata', reported_timezone: 'Europe/London' }), 'Asia/Kolkata');
+  assert.equal(displayZone({ timezone: 'UTC', reported_timezone: 'Europe/London' }), 'Europe/London');
+  assert.equal(displayZone({ timezone: null, reported_timezone: null }), null);
+  assert.equal(displayZone(null), null);
+});
+
 // ---- the routes ---------------------------------------------------------------
 
 const P = `sw-${randTag()}`;
-const ID = { user: `${P}-user`, org: `${P}-org`, ws: `${P}-ws`, device: `${P}-device`, legacy: `${P}-legacy`, content: `${P}-content` };
+const ID = { user: `${P}-user`, org: `${P}-org`, ws: `${P}-ws`, device: `${P}-device`, legacy: `${P}-legacy`, content: `${P}-content`,
+  dIndia: `${P}-d-in`, dNY: `${P}-d-ny`, dTokyo: `${P}-d-tk`, gMixed: `${P}-g-mixed`, gEast: `${P}-g-east` };
 let app;
 let base;
 let tok;
@@ -128,11 +170,23 @@ test.before(async () => {
   await run("INSERT INTO schedules (id, user_id, workspace_id, device_id, title, start_time, end_time) VALUES (?, ?, ?, ?, 'legacy', '2026-03-02T09:30:00', '2026-03-02T05:45:00')",
     ID.legacy, ID.user, ID.ws, ID.device);
   await run("INSERT INTO content (id, user_id, workspace_id, filename, filepath, mime_type, file_size) VALUES (?, ?, ?, 'sw.png', 'sw.png', 'image/png', 1)", ID.content, ID.user, ID.ws);
+  // Displays in three zones (India by override, New York reported, Tokyo by override) and two groups.
+  await run("INSERT INTO devices (id, workspace_id, name, timezone) VALUES (?, ?, 'India', 'Asia/Kolkata')", ID.dIndia, ID.ws);
+  await run("INSERT INTO devices (id, workspace_id, name, reported_timezone) VALUES (?, ?, 'NY', 'America/New_York')", ID.dNY, ID.ws);
+  await run("INSERT INTO devices (id, workspace_id, name, timezone) VALUES (?, ?, 'Tokyo', 'Asia/Tokyo')", ID.dTokyo, ID.ws);
+  for (const [g, members] of [[ID.gMixed, [ID.dIndia, ID.dNY]], [ID.gEast, [ID.dIndia, ID.dTokyo]]]) {
+    await run('INSERT INTO device_groups (id, user_id, workspace_id, name) VALUES (?, ?, ?, ?)', g, ID.user, ID.ws, g);
+    for (const d of members) await run('INSERT INTO device_group_members (device_id, group_id) VALUES (?, ?)', d, g);
+  }
   tok = generateToken({ id: ID.user, email: `${P}@example.test`, role: 'user' }, ID.ws);
 });
 
 test.after(async () => {
   try {
+    if (app) {
+      await db.prepare('DELETE FROM schedules WHERE workspace_id = ?').run(ID.ws);
+      await db.prepare('DELETE FROM device_groups WHERE id IN (?, ?)').run(ID.gMixed, ID.gEast);
+    }
     if (app) await cleanupUsers(db, [ID.user]);
   } finally {
     if (app) await app.stop(); else await db.close();
@@ -175,11 +229,12 @@ test('POST accepts a valid window', async () => {
 });
 
 test('PUT checks the combined window: a change to one side, or to the recurrence alone', async () => {
-  const created = await call('POST', '', { device_id: ID.device, start_time: '2026-03-02T22:00:00', end_time: '2026-03-03T02:00:00' });
+  // A future date: a new one-off that has already ended is refused (tested below).
+  const created = await call('POST', '', { device_id: ID.device, start_time: '2036-03-02T22:00:00', end_time: '2036-03-03T02:00:00' });
   assert.equal(created.status, 201, 'one-off overnight is accepted');
   const id = created.body.id;
 
-  let r = await call('PUT', `/${id}`, { end_time: '2026-03-02T21:00:00' }); // only the end, now before the stored start
+  let r = await call('PUT', `/${id}`, { end_time: '2036-03-02T21:00:00' }); // only the end, now before the stored start
   assert.equal(r.status, 400);
   assert.equal(r.body.code, 'SCHEDULE_END_NOT_AFTER_START');
 
@@ -188,11 +243,11 @@ test('PUT checks the combined window: a change to one side, or to the recurrence
   assert.match(r.body.error, /midnight/);
 
   const unchanged = await row(id);
-  assert.deepEqual([unchanged.start_time, unchanged.end_time, unchanged.recurrence], ['2026-03-02T22:00:00', '2026-03-03T02:00:00', null]);
+  assert.deepEqual([unchanged.start_time, unchanged.end_time, unchanged.recurrence], ['2036-03-02T22:00:00', '2036-03-03T02:00:00', null]);
 
-  r = await call('PUT', `/${id}`, { start_time: '2026-03-02T20:00:00', end_time: '2026-03-02T23:00:00', recurrence: 'FREQ=DAILY' });
+  r = await call('PUT', `/${id}`, { start_time: '2036-03-02T20:00:00', end_time: '2036-03-02T23:00:00', recurrence: 'FREQ=DAILY' });
   assert.equal(r.status, 200);
-  assert.equal(r.body.end_time, '2026-03-02T23:00:00');
+  assert.equal(r.body.end_time, '2036-03-02T23:00:00');
 });
 
 test('PUT on an existing bad row: other fields still save, the times must be fixed to change them', async () => {
@@ -233,4 +288,36 @@ test('PUT item blocks: refuses start = end and reversed dates with a clear messa
   assert.match(r.body.error, /^Block 1: /);
 
   assert.equal(await stored(), 2, 'refused saves leave the stored blocks as they were');
+});
+
+// One hour ago on an India display's clock: past in India and Tokyo, still ahead in New York.
+function anHourAgoInIndia() {
+  const s = localStamp(new Date(Date.now() - 60 * 60 * 1000), 'Asia/Kolkata');
+  return { start_time: `${s.slice(0, 10)}T00:00:00`, end_time: `${s}:00` };
+}
+
+test('POST refuses a new one-off that has already ended on the display, in its zone', async () => {
+  const w = anHourAgoInIndia();
+  if (w.end_time.slice(11, 16) === '00:00') return; // just after midnight IST: no same-day window to test
+  const before = await count();
+  const r = await call('POST', '', { device_id: ID.dIndia, title: 'ended', ...w });
+  assert.equal(r.status, 400);
+  assert.equal(r.body.code, 'SCHEDULE_ALREADY_ENDED');
+  assert.equal(await count(), before, 'nothing saved');
+  // The same local times on the New York display are still ahead there: accepted.
+  const ny = await call('POST', '', { device_id: ID.dNY, title: 'ny', ...w });
+  assert.equal(ny.status, 201);
+});
+
+test('POST for a group: accepted while any display is still ahead, refused when ended on all', async () => {
+  const w = anHourAgoInIndia();
+  if (w.end_time.slice(11, 16) === '00:00') return;
+  const mixed = await call('POST', '', { group_id: ID.gMixed, title: 'mixed', ...w });
+  assert.equal(mixed.status, 201, 'India + New York: still ahead in New York');
+  const east = await call('POST', '', { group_id: ID.gEast, title: 'east', ...w });
+  assert.equal(east.status, 400, 'India + Tokyo: ended on both');
+  assert.equal(east.body.code, 'SCHEDULE_ALREADY_ENDED');
+  // Repeating schedules behave as before: the same past window, repeating, is accepted.
+  const rep = await call('POST', '', { group_id: ID.gEast, title: 'daily', ...w, recurrence: 'FREQ=DAILY' });
+  assert.equal(rep.status, 201);
 });
