@@ -320,6 +320,13 @@ class ZoneManager(
         return renderCache?.getCachedFile(cid, path, a.optLong("file_size", 0)) ?: renderCache?.getStoredCopy(cid)
     }
 
+    // The server filepath the stored copy came from (part of the probe cache key).
+    private fun storedPathFor(a: JSONObject): String? {
+        if (a.isNull("content_id")) return null
+        val cid = a.optString("content_id", "").ifEmpty { null } ?: return null
+        return renderCache?.storedFilepath(cid)
+    }
+
     /** Always true in legacy. In auto: false for a video over the decoder limit or one this device can't decode. */
     private fun decodable(zone: Zone, a: JSONObject): Boolean {
         if (!RenderSettings.auto || !isNativeVideo(a)) return true
@@ -330,7 +337,7 @@ class ZoneManager(
             report(cid, "$label in zone '${zone.name}': skipped, decoder limit reached")
             return false
         }
-        val r = PlaybackGate.check(localFileFor(a), label)
+        val r = PlaybackGate.check(localFileFor(a), storedPathFor(a), label)
         if (r is GateResult.Skip) { report(cid, "$label in zone '${zone.name}': ${r.reason}"); return false }
         return true
     }
@@ -352,13 +359,33 @@ class ZoneManager(
         }
         zoneSurface.clear()
         zoneSurface.putAll(RenderPolicy.zones(RenderMode.AUTO, android.os.Build.VERSION.SDK_INT, StatsRegistry.screen, RenderSettings.fallback.tripped, boxes))
-        val largest = per.values.flatten().filter { isNativeVideo(it) }
-            .mapNotNull { a -> localFileFor(a)?.let { VideoProbe.probe(it) } }
-            .maxByOrNull { it.width.toLong() * it.height }
-        val limit = PlaybackGate.videoZoneLimit(largest)
-        videoZonesAllowed = DecoderBudget.allowedVideoZones(boxes, limit)
+        // Each zone is judged by its own heaviest video, from cached probes only (this runs on
+        // the main thread). Unprobed videos count as unknown (they play) and are probed in the
+        // background; when they are done the plan is made again once.
+        var waiting = false
+        val demand = per.mapValues { (_, items) ->
+            items.filter { isNativeVideo(it) }.mapNotNull { a ->
+                val file = localFileFor(a) ?: return@mapNotNull null
+                val path = storedPathFor(a)
+                val r = VideoProbe.cached(file, path)
+                if (r == null) { waiting = true; VideoProbe.request(file, path) { replanAfterProbe() } }
+                r?.format
+            }.maxByOrNull { DecoderBudget.load(it) ?: 0.0 }
+        }
+        videoZonesAllowed = PlaybackGate.allowedVideoZones(boxes, demand)
         com.remotedisplay.player.util.DebugLog.i("Zone", "render plan: " + zones.joinToString(" ") { "'${it.name}'=${zoneSurface[it.id]?.label}" } +
-            " videoZoneLimit=${limit ?: "none"}")
+            " videoZones=${videoZonesAllowed?.size ?: "all"}" + (if (waiting) " (probing)" else ""))
+    }
+
+    // A background probe finished: plan again (once per burst of probes). Zones whose plan
+    // didn't change keep playing (the plan is part of their signature).
+    private var replanPosted = false
+    private fun replanAfterProbe() {
+        handler.post {
+            if (replanPosted) return@post
+            replanPosted = true
+            handler.postDelayed({ replanPosted = false; if (RenderSettings.auto) refreshRenderTargets() }, 500L)
+        }
     }
 
     /** Rebuild every zone at the container's current size (after a display configuration change). */

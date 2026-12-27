@@ -80,17 +80,29 @@ and compares them with the device's decoders:
 | A hardware decoder supports the size, not the frame rate | Play on hardware and log a warning (device ratings are often too low) |
 | Above 1080p and only a software decoder supports it | Skip |
 | No decoder supports the size | Skip |
-| Not stored yet (streamed), codec outside H.264/H.265/VP9/AV1, decoder scan not finished | Play (nothing to judge by) |
+| Not stored yet (streamed), not probed yet, codec outside H.264/H.265/VP9/AV1, decoder scan not finished | Play (nothing to judge by) |
 
 "Unknown" hardware status (Android 9 and older, decoders not recognised by name) counts
 as hardware. A skipped video is never started, so it is never logged as played. The app
 sends one `content_unsupported` device event per content item per day with the reason
 (retried later if the device was offline).
 
-Zones also respect the decoder limit: the lower of the decoder's maximum instances
-(Android 6+) and what its performance points cover (Android 10+). The largest video
-zones keep their video; smaller zones over the limit skip their video items, while their
-images and widgets keep rotating.
+A stored video's format is read (MediaExtractor) on a background thread only, never on
+the main thread. Until it has been read, the video plays and is judged from its next
+play. Results are kept in a cache of at most 256 files, keyed by the file's path, size and
+the server filepath it was stored from (not its modified time, which the content cache
+updates on every use).
+
+Zones also respect the decoder's capacity. Each zone counts its own heaviest video
+(width × height × frame rate; frame rate unknown = 30), and the loads are added up per
+codec, largest zone first. The capacity is what the hardware decoder covers: its
+performance points (Android 10+), otherwise its declared size and rate limits. A zone
+skips its video items only when adding it puts the total clearly over the capacity
+(more than 1.25 times), or when there are more video zones than decoder instances
+(Android 6+). The largest video zone always keeps its video. A zone whose video is not
+probed yet, or whose size or the capacity is unknown, plays. A skipped zone's images and
+widgets keep rotating. When background probes finish, the zone plan is made again once;
+zones whose plan didn't change keep playing.
 
 ### When nothing can play
 

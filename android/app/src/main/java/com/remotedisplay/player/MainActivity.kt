@@ -1204,7 +1204,8 @@ class MainActivity : AppCompatActivity() {
         if (item.contentId.isEmpty()) return null
         val file = contentCache.getCachedFile(item.contentId, item.filepath.ifEmpty { null }, item.fileSize)
             ?: contentCache.getStoredCopy(item.contentId) ?: return null
-        val r = com.remotedisplay.player.player.render.PlaybackGate.check(file, item.filename)
+        // Main thread: only a cached probe is used; an unprobed file plays and is probed in the background.
+        val r = com.remotedisplay.player.player.render.PlaybackGate.check(file, contentCache.storedFilepath(item.contentId), item.filename)
         val reason = (r as? com.remotedisplay.player.player.render.GateResult.Skip)?.reason ?: return null
         com.remotedisplay.player.player.render.PlaybackGate.reportOnce(item.contentId, "${item.filename}: $reason") { t, m ->
             wsService?.trySendDeviceEvent(t, m) == true
@@ -1227,7 +1228,7 @@ class MainActivity : AppCompatActivity() {
                 val cid = a.optString("content_id", "").ifEmpty { null } ?: continue
                 val path = if (a.isNull("filepath")) null else a.optString("filepath", "").ifEmpty { null }
                 val file = contentCache.getCachedFile(cid, path, a.optLong("file_size", 0)) ?: contentCache.getStoredCopy(cid) ?: continue
-                val f = com.remotedisplay.player.player.render.VideoProbe.probe(file) ?: continue
+                val f = com.remotedisplay.player.player.render.VideoProbe.probe(file, contentCache.storedFilepath(cid)) ?: continue
                 videos.add(com.remotedisplay.player.player.render.VideoInfo(f.width, f.height, f.fps, a.optInt("duration_sec", 10)))
             }
             handler.post { controller.apply(videos) }

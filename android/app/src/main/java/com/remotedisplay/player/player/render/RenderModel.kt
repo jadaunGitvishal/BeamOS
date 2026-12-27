@@ -206,14 +206,81 @@ object DecodeGate {
  * null = unknown, no limit. The largest zones keep their video; the smallest over the
  * limit skip their video items (images and widgets keep rotating).
  */
+/**
+ * Which video zones may decode at once. Each zone is judged by ITS OWN video (the heaviest
+ * of the videos it rotates through), not by the largest video on screen: the decode loads
+ * (width x height x frame rate) of the zones are added up per codec, largest zone first,
+ * and a zone is only left out when adding it puts the total CLEARLY over what the device's
+ * hardware decoder can do ([CLEAR_MARGIN]), or when there are more video zones than the
+ * decoder has instances. Unknown format or unknown capacity: the zone plays.
+ */
 object DecoderBudget {
-    fun limit(maxInstances: Int?, performanceStreams: Int?): Int? =
-        listOfNotNull(maxInstances, performanceStreams).minOrNull()?.coerceAtLeast(1)
+    /** "Clearly over": the known total must exceed the capacity by this factor. */
+    const val CLEAR_MARGIN = 1.25
 
-    fun allowedVideoZones(zones: List<ZoneBox>, limit: Int?): Set<String> {
-        val video = zones.filter { it.hasVideo }.sortedByDescending { it.area }
-        return (if (limit == null) video else video.take(limit)).map { it.id }.toSet()
+    /** Pixels per second to decode; frame rate unknown = 30. null when the size is unknown. */
+    fun load(f: VideoFormat?): Double? {
+        if (f == null || f.width <= 0 || f.height <= 0) return null
+        val fps = if (f.fps > 0f) f.fps.toDouble() else 30.0
+        return f.width.toDouble() * f.height * fps
     }
+
+    /**
+     * @param demand per zone id, its heaviest video's format (null = not probed yet / unknown)
+     * @param capacity per codec mime, the hardware decoder's pixels per second (null = unknown)
+     * @param maxInstances per codec mime, how many decoders can run at once (null = unknown)
+     */
+    fun allowedVideoZones(
+        zones: List<ZoneBox>,
+        demand: Map<String, VideoFormat?>,
+        capacity: (String) -> Double?,
+        maxInstances: (String) -> Int? = { null }
+    ): Set<String> {
+        val allowed = LinkedHashSet<String>()
+        val used = HashMap<String, Double>()   // known load per mime
+        val count = HashMap<String, Int>()     // zones per mime
+        var unknownCount = 0
+        for (z in zones.filter { it.hasVideo }.sortedByDescending { it.area }) {
+            val f = demand[z.id]
+            val mime = f?.mime?.lowercase(Locale.US)
+            if (mime == null) { allowed += z.id; unknownCount++; continue }
+            val n = (count[mime] ?: 0) + 1
+            val instances = maxInstances(mime)
+            if (instances != null && instances > 0 && n > instances) continue
+            val l = load(f)
+            val cap = capacity(mime)
+            if (l != null && cap != null && cap > 0.0) {
+                val total = (used[mime] ?: 0.0) + l
+                // The largest zone always gets its turn (the gate judges a single video).
+                if (allowed.isNotEmpty() && total > cap * CLEAR_MARGIN) continue
+                used[mime] = total
+            }
+            count[mime] = n
+            allowed += z.id
+        }
+        return allowed
+    }
+}
+
+/**
+ * The cache key for a stored video's probe and gate result: its path, its size and the
+ * server filepath it was stored from. Never the file's modified time: ContentCache bumps
+ * it on every cache hit (eviction order), so a key with it never matched twice.
+ */
+fun probeKey(path: String, size: Long, serverFilepath: String?): String =
+    "$path|$size|${serverFilepath.orEmpty()}"
+
+/** A size-limited map that drops its least recently used entry. Thread-safe. */
+class BoundedCache<K, V>(private val maxEntries: Int) {
+    private val map = object : LinkedHashMap<K, V>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean = size > maxEntries
+    }
+
+    @Synchronized fun get(key: K): V? = map[key]
+    @Synchronized fun put(key: K, value: V) { map[key] = value }
+    @Synchronized fun containsKey(key: K): Boolean = map.containsKey(key)
+    @Synchronized fun remove(key: K) { map.remove(key) }
+    val size: Int @Synchronized get() = map.size
 }
 
 /** True once per key per day: unsupported videos are reported at most daily. */

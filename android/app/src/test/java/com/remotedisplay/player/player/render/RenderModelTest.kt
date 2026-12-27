@@ -5,6 +5,7 @@ import com.remotedisplay.player.player.stats.DisplayModeInfo
 import com.remotedisplay.player.player.stats.HwStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -230,17 +231,72 @@ class RenderModelTest {
 
     // ---- DecoderBudget / once per day / fallback / screenshots ------------------------
 
-    @Test fun decoderBudgetKeepsTheLargestZones() {
-        assertEquals(2, DecoderBudget.limit(4, 2))
-        assertEquals(3, DecoderBudget.limit(3, null))
-        assertNull(DecoderBudget.limit(null, null))
-        assertEquals(1, DecoderBudget.limit(0, null))
-        val zones = listOf(
-            ZoneBox("small", 0f, 0f, 10f, 10f, true), ZoneBox("big", 10f, 0f, 60f, 60f, true),
-            ZoneBox("mid", 70f, 0f, 30f, 30f, true), ZoneBox("img", 0f, 60f, 100f, 40f, false)
-        )
-        assertEquals(setOf("big", "mid"), DecoderBudget.allowedVideoZones(zones, 2))
-        assertEquals(setOf("big", "mid", "small"), DecoderBudget.allowedVideoZones(zones, null))
+    private val budgetZones = listOf(
+        ZoneBox("small", 0f, 0f, 10f, 10f, true), ZoneBox("big", 10f, 0f, 60f, 60f, true),
+        ZoneBox("mid", 70f, 0f, 30f, 30f, true), ZoneBox("img", 0f, 60f, 100f, 40f, false)
+    )
+    private val avc4k60 = VideoFormat("video/avc", 3840, 2160, 60f)
+    private val avc1080p30 = VideoFormat("video/avc", 1920, 1080, 30f)
+    private val avc720p30 = VideoFormat("video/avc", 1280, 720, 30f)
+    private val cap4k60 = 3840.0 * 2160 * 60   // a decoder that does one 4K60 stream
+
+    @Test fun budgetJudgesEachZoneByItsOwnVideo_notTheLargestOnScreen() {
+        // One 4K60 zone plus two small 1080p30/720p30 zones: well within a 4K60 decoder's
+        // load in total (the old rule judged every zone as 4K60 and kept only one).
+        val demand = mapOf("big" to avc4k60, "mid" to avc1080p30, "small" to avc720p30)
+        val total = DecoderBudget.load(avc4k60)!! + DecoderBudget.load(avc1080p30)!! + DecoderBudget.load(avc720p30)!!
+        assertTrue(total <= cap4k60 * DecoderBudget.CLEAR_MARGIN)
+        assertEquals(setOf("big", "mid", "small"), DecoderBudget.allowedVideoZones(budgetZones, demand, { cap4k60 }))
+    }
+
+    @Test fun budgetSkipsOnlyWhenTheTotalIsClearlyOver_smallestZonesFirst() {
+        val demand = mapOf("big" to avc4k60, "mid" to avc4k60, "small" to avc4k60)
+        // Three 4K60 streams on a one-4K60 decoder: the largest zone plays, the others don't.
+        assertEquals(setOf("big"), DecoderBudget.allowedVideoZones(budgetZones, demand, { cap4k60 }))
+        // Slightly over (within the margin) is not "clearly over": both play.
+        val two = mapOf("big" to avc4k60, "mid" to VideoFormat("video/avc", 1280, 720, 24f))
+        assertEquals(setOf("big", "mid"), DecoderBudget.allowedVideoZones(budgetZones.filter { it.id != "small" }, two, { cap4k60 * 0.9 }))
+    }
+
+    @Test fun budgetPlaysWhenUnsure() {
+        // Unknown format (not probed yet), unknown size, unknown capacity: play.
+        val demand = mapOf("big" to avc4k60, "mid" to null, "small" to VideoFormat("video/avc", -1, -1, 30f))
+        assertEquals(setOf("big", "mid", "small"), DecoderBudget.allowedVideoZones(budgetZones, demand, { cap4k60 }))
+        val all4k = mapOf("big" to avc4k60, "mid" to avc4k60, "small" to avc4k60)
+        assertEquals(setOf("big", "mid", "small"), DecoderBudget.allowedVideoZones(budgetZones, all4k, { null }))
+        // Unknown frame rate counts as 30.
+        assertEquals(3840.0 * 2160 * 30, DecoderBudget.load(VideoFormat("video/avc", 3840, 2160, -1f))!!, 0.0)
+        assertNull(DecoderBudget.load(null))
+    }
+
+    @Test fun budgetAddsUpPerCodec_andRespectsInstanceCount() {
+        val demand = mapOf("big" to avc4k60, "mid" to VideoFormat("video/hevc", 3840, 2160, 60f), "small" to avc720p30)
+        // Separate decoders per codec: a 4K60 AVC and a 4K60 HEVC both fit.
+        assertEquals(setOf("big", "mid", "small"), DecoderBudget.allowedVideoZones(budgetZones, demand, { cap4k60 }))
+        // Two AVC decoder instances only: the third AVC zone (the smallest) is left out.
+        val avcOnly = mapOf("big" to avc720p30, "mid" to avc720p30, "small" to avc720p30)
+        assertEquals(setOf("big", "mid"), DecoderBudget.allowedVideoZones(budgetZones, avcOnly, { cap4k60 }, { 2 }))
+    }
+
+    @Test fun probeKeyIgnoresModifiedTime_andChangesWithSizeOrServerFile() {
+        val k = probeKey("/cache/c1.mp4", 1000L, "uploads/a.mp4")
+        assertEquals(k, probeKey("/cache/c1.mp4", 1000L, "uploads/a.mp4")) // a cache hit (new mtime) still matches
+        assertNotEquals(k, probeKey("/cache/c1.mp4", 2000L, "uploads/a.mp4"))
+        assertNotEquals(k, probeKey("/cache/c1.mp4", 1000L, "uploads/b.mp4")) // file replaced on the server
+        assertNotEquals(k, probeKey("/cache/c2.mp4", 1000L, "uploads/a.mp4"))
+        assertEquals(probeKey("/x", 1L, null), probeKey("/x", 1L, ""))
+    }
+
+    @Test fun boundedCacheDropsTheLeastRecentlyUsed() {
+        val c = BoundedCache<String, Int>(3)
+        c.put("a", 1); c.put("b", 2); c.put("c", 3)
+        assertEquals(1, c.get("a"))        // a is now the most recently used
+        c.put("d", 4)                      // over the limit: b (least recent) goes
+        assertEquals(3, c.size)
+        assertNull(c.get("b"))
+        assertEquals(1, c.get("a")); assertEquals(3, c.get("c")); assertEquals(4, c.get("d"))
+        repeat(1000) { c.put("k$it", it) } // never grows past the limit
+        assertEquals(3, c.size)
     }
 
     @Test fun reportOncePerContentPerDay() {
