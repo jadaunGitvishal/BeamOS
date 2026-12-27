@@ -305,13 +305,18 @@ class PlaylistController(
     }
 
     fun stop() {
+        // Close the play that was showing (e.g. a multi-zone layout takes over the
+        // screen): without this its play_logs row stayed open (no end) forever.
+        closeCurrentPlay(currentItem)
         isRunning = false
         cancelAdvance()
         cancelRetry()
     }
 
     fun next() {
-        if (items.isEmpty()) return
+        // Stopped (a multi-zone layout owns the screen): a late video end, error retry or
+        // download callback must not start a hidden full-screen chain that logs plays.
+        if (items.isEmpty() || !isRunning) return
         // Proof-of-play: report the item being left, before the index advances. Must read
         // currentSessionId/itemStartedAt before playCurrentItem() below overwrites them.
         if (!wallFollower) {
@@ -334,7 +339,8 @@ class PlaylistController(
      * showing. Wall followers never self-advance.
      */
     fun onLiveStreamStarted() {
-        if (wallFollower) return
+        // Stopped (zones took over): a stream that turns ready late must not re-arm the timer.
+        if (wallFollower || !isRunning) return
         val item = currentItem ?: return
         if (!item.mimeType.startsWith("video/")) return
         currentItem?.let { consecutiveFailures.remove(it.assignmentId) }
@@ -366,7 +372,7 @@ class PlaylistController(
     fun onVideoComplete() {
         // Called when a video finishes naturally. Wall followers don't self-advance —
         // they hold (and loop) the leader's item until a wall:sync changes the index.
-        if (wallFollower) return
+        if (wallFollower || !isRunning) return
         currentItem?.let { consecutiveFailures.remove(it.assignmentId) }
         next()
     }
@@ -383,7 +389,7 @@ class PlaylistController(
      * content-unavailable state if this is the only playable item.
      */
     fun onPlaybackError() {
-        if (wallFollower) return
+        if (wallFollower || !isRunning) return
         val item = currentItem ?: return
 
         val failures = (consecutiveFailures[item.assignmentId] ?: 0) + 1

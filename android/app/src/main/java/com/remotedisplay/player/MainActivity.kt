@@ -204,9 +204,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Setup zone manager for multi-zone layouts
-        zoneManager = ZoneManager(this, rootView as FrameLayout) {
-            playlistController.onVideoComplete()
-        }
+        zoneManager = ZoneManager(
+            this, rootView as FrameLayout,
+            onAllVideosComplete = { playlistController.onVideoComplete() },
+            // Zone proof-of-play: same durable queue as full screen, with the zone id.
+            onZonePlayStart = { p ->
+                playEventQueue.enqueuePlayStart(p.sessionId, p.contentId, p.name, p.durationSec, p.startedAtMs, p.zoneId)
+                wsService?.flushPendingPlayEvents()
+            },
+            onZonePlayEnd = { p, endedAtMs ->
+                playEventQueue.enqueuePlayEnd(p.sessionId, p.contentId, p.name, p.startedAtMs, endedAtMs, p.zoneId)
+                wsService?.flushPendingPlayEvents()
+            }
+        )
 
         // Setup playlist controller
         playlistController = PlaylistController(
@@ -516,11 +526,10 @@ class MainActivity : AppCompatActivity() {
                 val layoutId = layoutObj?.optString("id", "") ?: ""
                 val currentLayoutId = zoneManager?.currentLayoutId
 
-                // Build a signature of current assignments to detect content changes
-                val assignmentSig = (0 until assignments.length()).map { i ->
-                    val a = assignments.getJSONObject(i)
-                    "${a.optString("content_id")}:${a.optString("zone_id")}:${a.optString("widget_id")}"
-                }.sorted().joinToString("|")
+                // Signature of what the zones show: content, zone, widget, order, duration,
+                // mute, schedules and file/URL (ZoneSig), so any of those changes reaches the
+                // zones. ZoneManager then restarts only the zones whose items changed.
+                val assignmentSig = com.remotedisplay.player.player.ZoneSig.all(assignments)
                 val changed = assignmentSig != zoneManager?.lastAssignmentSig
 
                 com.remotedisplay.player.util.DebugLog.i("Player", "Layout: MULTI-ZONE (${layoutZones.length()} zones, layout=$layoutId), ${assignments.length()} assignments")
@@ -528,6 +537,9 @@ class MainActivity : AppCompatActivity() {
                     Log.i("MainActivity", "Multi-zone layout with ${layoutZones.length()} zones (layout=$layoutId, was=$currentLayoutId)")
                     handler.post {
                         hideStatus()
+                        // A video still in its intro would otherwise start behind the zones
+                        // when the intro ends, and its end would advance the stopped playlist.
+                        introScreen.cancel()
                         if (::mediaPlayer.isInitialized) mediaPlayer.stop()
                         playlistController.stop()
                         playerView.visibility = View.GONE
@@ -873,6 +885,8 @@ class MainActivity : AppCompatActivity() {
                 val downloaded = contentCache.downloadContent(config.serverUrl, item.contentId, item.filename)
                 handler.post {
                     showingDownloadStatus = false
+                    // Zones took the screen while this downloaded: don't play it behind them.
+                    if (!playlistController.isPlaying) { hideStatus(); return@post }
                     if (downloaded != null) {
                         hideStatus()
                         playFile(item, downloaded)

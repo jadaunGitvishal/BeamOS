@@ -773,6 +773,8 @@ class WebSocketService : Service() {
                 put("content_id", rec.contentId ?: JSONObject.NULL)
                 put("content_name", rec.contentName)
                 put("started_at", rec.startedAtMs)
+                // Multi-zone plays carry their zone; full-screen plays leave it out (null).
+                if (rec.zoneId != null) put("zone_id", rec.zoneId)
                 if (rec.eventType == "play_start") {
                     put("duration_sec", rec.durationSec ?: JSONObject.NULL)
                 } else {
