@@ -29,6 +29,17 @@ export function initialDate(editingStartTime, now = new Date()) {
 }
 
 /**
+ * The date to show when the user switches a schedule to "No repeat": a repeating
+ * schedule's saved date is usually long past, so a date before today (or no valid
+ * date) becomes today's local date; today or later is kept.
+ */
+export function dateForNoRepeat(dateField, now = new Date()) {
+  const today = localDateString(now);
+  const d = String(dateField ?? '');
+  return DAY_RE.test(d) && d >= today ? d : today;
+}
+
+/**
  * The date part to save start_time/end_time on.
  *  - No repeat: the date in the form (null when it isn't a valid date: the form says so).
  *  - Repeating: unchanged from before this field existed (the UTC date, as it was).
