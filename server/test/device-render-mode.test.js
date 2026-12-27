@@ -17,6 +17,10 @@ const { startInProcessApp } = require('./helpers/inprocess-app');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
 const { maxAuditId, waitForAuditRows } = require('./helpers/wait-for-audit');
 const commandQueue = require('../lib/command-queue');
+const { Server } = require('socket.io');
+const setupDeviceSocket = require('../ws/deviceSocket');
+
+let realIo; // only so ws/deviceSocket exports buildPlaylistPayload, as at server start
 
 let base, db, stop, app;
 const created = { userIds: [] };
@@ -35,9 +39,12 @@ const fakeIo = {
 
 before(async () => {
   ({ app, base, db, stop } = await startInProcessApp({ only: ['/api/auth', '/api/devices'] }));
+  realIo = new Server(require('node:http').createServer());
+  setupDeviceSocket(realIo);
   app.set('io', fakeIo);
 });
 after(async () => {
+  if (realIo) realIo.close();
   commandQueue._resetForTests();
   await cleanupUsers(db, created.userIds);
   await stop();
