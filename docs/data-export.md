@@ -27,11 +27,28 @@ for all four formats, because all four run the one underlying query.
 | `GET /api/schedules/export` | Schedules (content/widget/playlist/group names, start/end, device & group IDs, created) | `schedules` + name joins | Caller's active workspace; optional `device_id`/`group_id`/`start`/`end` filters |
 | `GET /api/walls/export` | Video walls (name, device count, grid dimensions, created) | `video_walls`, `video_wall_devices` | Caller's active workspace |
 | `GET /api/activity/export` | Activity log (user, action, device, details, IP, workspace, timestamp) | `activity_log` | `platform_admin`/operator → all; everyone else → their own entries. Optional `device_id`. Capped at 10 000 rows |
-| `GET /api/reports/export` | Proof-of-play — raw play events (device, content, started, ended, duration, completed) | `play_logs`, `devices` | Caller's workspace devices only; optional `device_id`/`start`/`end` |
+| `GET /api/reports/export` | Proof-of-play — raw play events (device, content, started, ended, duration, completed, zone) | `play_logs`, `devices`, `layout_zones` | Caller's workspace devices only; optional `device_id`/`start`/`end` |
 | `GET /api/dashboard/content/export` | Content-delivery rollup (plays, total hours, completion %) per content item | `play_logs` aggregated | Caller's workspace devices only; optional `start`/`end` |
 | `GET /api/dashboard/devices/export` | Device inventory + latest telemetry (status, heartbeat, battery, storage, RAM, Wi-Fi, uptime) | `devices`, `device_telemetry` | Caller's active workspace |
 | `GET /api/organizations/:id/members/export` | Org roster (name, email, role, joined, invited-by, user ID) | `organization_members`, `users` | Any member of org `:id` (`canAccessOrg`) |
 | `GET /api/workspaces/:id/members/export` | Workspace roster (name, email, role, direct/via-org, joined, user ID) | `workspace_members` (+ org-inherited) | Any member of workspace `:id` (`canAccessWorkspace`) |
+
+### Proof-of-play columns
+
+`GET /api/reports/export` returns these columns, in this order, in every format:
+
+| # | Column | Value |
+|---|---|---|
+| 1 | Device | Device name |
+| 2 | Content | Content name as logged by the player |
+| 3 | Started | ISO-8601 UTC |
+| 4 | Ended | ISO-8601 UTC; empty while the play is still open |
+| 5 | Duration (sec) | Seconds; empty when not recorded |
+| 6 | Completed | `Yes` / `No` |
+| 7 | Zone | The layout zone's name for a play in a multi-zone layout; empty for a full-screen play; `Deleted zone` when the zone has since been deleted |
+
+Zone was added as the last column, so existing readers that use columns 1–6 by
+position are unaffected.
 
 The two `members/export` routes are gated per-request by a URL parameter
 (`canAccessOrg` / `canAccessWorkspace` in

@@ -1617,6 +1617,10 @@ paths:
         Requires scope: read. `format` accepts csv (default), xlsx, pdf, json - see
         docs/data-export.md for the shared column/row convention.
 
+        Columns, in order: Device, Content, Started, Ended, Duration (sec), Completed,
+        Zone. Zone is the layout zone's name for a zone play, empty for a full-screen
+        play, and `Deleted zone` when the zone no longer exists.
+
         Ref 73: pagination is OPT-IN via `limit`/`offset`. Omitting BOTH returns every
         row in the date range, unbounded — the pre-existing, unchanged behavior the
         dashboard's own CSV/XLSX/PDF download relies on. Supplying either one caps the
