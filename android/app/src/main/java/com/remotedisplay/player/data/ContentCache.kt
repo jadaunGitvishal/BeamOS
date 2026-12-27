@@ -58,6 +58,9 @@ class ContentCache(
     private fun storedSrc(contentId: String): String? =
         srcFile(contentId).takeIf { it.exists() }?.let { runCatching { it.readText() }.getOrNull() }
 
+    /** The server filepath the stored copy of [contentId] came from (null if unknown). */
+    fun storedFilepath(contentId: String): String? = storedSrc(contentId)
+
     /**
      * The cached copy of [contentId], or null if there is none - or, when [filepath] is
      * given, if the copy is of a different file than the playlist names now ("Replace

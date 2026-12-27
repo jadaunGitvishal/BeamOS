@@ -721,6 +721,13 @@ class WebSocketService : Service() {
     // (device:report-event -> device_events). Fire-and-forget and fully guarded
     // like every other emitter here — a not-connected socket or a JSON hiccup
     // must never disturb the playback / update logic that calls this.
+    /** Ref 38: like [sendDeviceEvent], but says whether it could go out (false when offline). */
+    fun trySendDeviceEvent(eventType: String, message: String? = null): Boolean {
+        if (eventType.isBlank() || socket?.connected() != true) return false
+        sendDeviceEvent(eventType, message)
+        return true
+    }
+
     fun sendDeviceEvent(eventType: String, message: String? = null) {
         if (eventType.isBlank()) return
         if (socket?.connected() != true) return

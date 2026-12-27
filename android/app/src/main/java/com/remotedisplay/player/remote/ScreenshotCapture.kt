@@ -19,10 +19,18 @@ class ScreenshotCapture {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /**
+     * Ref 38 (rendering): set only when render_mode is auto. Then captures go through
+     * FrameCapture (960 px, PixelCopy for SurfaceView, never a black video area). When
+     * null (legacy, the default) the capture below is exactly today's.
+     */
+    @Volatile var autoCapture: FrameCapture? = null
+
+    /**
      * Capture the entire view hierarchy including video content.
      * Thread-safe: marshals to main thread if needed.
      */
     fun captureView(view: View, quality: Int = 40): String? {
+        autoCapture?.let { return it.capture(view, quality) }
         return if (Looper.myLooper() == Looper.getMainLooper()) {
             captureOnMainThread(view, quality)
         } else {

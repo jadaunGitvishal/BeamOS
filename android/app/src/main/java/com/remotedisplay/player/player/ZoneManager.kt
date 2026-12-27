@@ -19,6 +19,17 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.remotedisplay.player.player.render.DecoderBudget
+import com.remotedisplay.player.player.render.GateResult
+import com.remotedisplay.player.player.render.PlaybackGate
+import com.remotedisplay.player.player.render.RenderMode
+import com.remotedisplay.player.player.render.RenderPolicy
+import com.remotedisplay.player.player.render.ReplanGuard
+import com.remotedisplay.player.player.render.RenderSettings
+import com.remotedisplay.player.player.render.SurfaceKind
+import com.remotedisplay.player.player.render.VideoProbe
+import com.remotedisplay.player.player.render.ZoneBox
+import com.remotedisplay.player.player.stats.StatsRegistry
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -129,6 +140,17 @@ class ZoneManager(
     private var renderServerUrl = ""
     private var renderCache: com.remotedisplay.player.data.ContentCache? = null
 
+    // Ref 38 (rendering, auto only; untouched in legacy): the view type per zone, the
+    // zones allowed to decode video (decoder limit; null = no limit), the last render
+    // inputs (to re-render after the session fallback), and the callbacks for
+    // unsupported videos (device:report-event) and SurfaceView player errors.
+    private val zoneSurface = mutableMapOf<String, SurfaceKind>()
+    private var videoZonesAllowed: Set<String>? = null
+    private var lastRender: Triple<JSONArray, String, com.remotedisplay.player.data.ContentCache>? = null
+    var onReportEvent: ((String, String) -> Boolean)? = null
+    var onSurfaceError: ((Int) -> Unit)? = null
+    var onSurfaceReady: (() -> Unit)? = null
+
     var currentLayoutId: String? = null
         private set
     var lastAssignmentSig: String? = null
@@ -159,15 +181,22 @@ class ZoneManager(
         Log.i(TAG, "Setup ${zones.size} zones")
     }
 
+    /** A playlist or layout update: render it (and allow one re-plan after background probes). */
     fun renderAssignments(assignments: JSONArray, serverUrl: String, contentCache: com.remotedisplay.player.data.ContentCache) {
+        replanGuard.onUpdate()
+        render(assignments, serverUrl, contentCache)
+    }
+
+    private fun render(assignments: JSONArray, serverUrl: String, contentCache: com.remotedisplay.player.data.ContentCache) {
         renderServerUrl = serverUrl
         renderCache = contentCache
+        lastRender = Triple(assignments, serverUrl, contentCache)
 
         val containerWidth = container.width
         val containerHeight = container.height
         if (containerWidth == 0 || containerHeight == 0) {
             // Container not laid out yet, retry after layout.
-            container.post { renderAssignments(assignments, serverUrl, contentCache) }
+            container.post { render(assignments, serverUrl, contentCache) }
             return
         }
         // Zones are compared one by one below: only a zone whose items changed is torn
@@ -197,6 +226,8 @@ class ZoneManager(
         }
         assignmentsByZone.values.forEach { list -> list.sortBy { it.optInt("sort_order", 0) } }
 
+        if (RenderSettings.auto) planRenderTargets(assignmentsByZone)
+
         // Unassigned content (zone_id=null) goes to the FIRST zone only.
         var unassignedUsed = false
         for (zone in zones.sortedBy { it.zIndex }) {
@@ -206,8 +237,10 @@ class ZoneManager(
                 if (zoneSigs.remove(zone.id) != null) teardownZone(zone.id)
                 continue
             }
-            val sig = ZoneSig.zone(zoneAssignments.map { ZoneSig.of(it) })
-            val shape = ZoneSig.zone(zoneAssignments.map { ZoneSig.shapeOf(it) })
+            // Ref 38 (auto): the zone's render plan is part of both, so a plan change rebuilds it.
+            val plan = if (RenderSettings.auto) "\n#render=${zoneSurface[zone.id]?.label}/${videoZonesAllowed?.contains(zone.id)}" else ""
+            val sig = ZoneSig.zone(zoneAssignments.map { ZoneSig.of(it) }) + plan
+            val shape = ZoneSig.zone(zoneAssignments.map { ZoneSig.shapeOf(it) }) + plan
             val running = zoneViews.containsKey(zone.id) || zoneRotators.containsKey(zone.id)
             if (zoneSigs[zone.id] == sig && running) {
                 com.remotedisplay.player.util.DebugLog.i("Zone", "Zone '${zone.name}' unchanged, kept playing")
@@ -269,12 +302,116 @@ class ZoneManager(
         return ScheduleEval.isItemActiveNow(blocks, System.currentTimeMillis(), effectiveTimezone)
     }
 
-    private fun zoneNextActive(assignments: List<JSONObject>, from: Int): Int {
+    private fun zoneNextActive(zone: Zone, assignments: List<JSONObject>, from: Int): Int {
         for (i in assignments.indices) {
             val idx = (from + i) % assignments.size
-            if (assignmentAllows(assignments[idx])) return idx
+            if (assignmentAllows(assignments[idx]) && decodable(zone, assignments[idx])) return idx
         }
         return -1
+    }
+
+    // ---- Ref 38 (rendering, auto only) ----------------------------------------------
+
+    private fun isNativeVideo(a: JSONObject): Boolean {
+        val mime = a.optString("mime_type", "")
+        val widget = !a.isNull("widget_type") && a.optString("widget_type", "").isNotEmpty()
+        return mime.startsWith("video/") && mime != "video/youtube" && !widget
+    }
+
+    // The stored file a zone item would play (current file, else an older copy).
+    private fun localFileFor(a: JSONObject): File? {
+        if (a.isNull("content_id")) return null
+        val cid = a.optString("content_id", "").ifEmpty { null } ?: return null
+        if (!a.isNull("remote_url") && a.optString("remote_url", "").isNotEmpty()) return null
+        val path = if (a.isNull("filepath")) null else a.optString("filepath", "").ifEmpty { null }
+        return renderCache?.getCachedFile(cid, path, a.optLong("file_size", 0)) ?: renderCache?.getStoredCopy(cid)
+    }
+
+    // The server filepath the stored copy came from (part of the probe cache key).
+    private fun storedPathFor(a: JSONObject): String? {
+        if (a.isNull("content_id")) return null
+        val cid = a.optString("content_id", "").ifEmpty { null } ?: return null
+        return renderCache?.storedFilepath(cid)
+    }
+
+    /** Always true in legacy. In auto: false for a video over the decoder limit or one this device can't decode. */
+    private fun decodable(zone: Zone, a: JSONObject): Boolean {
+        if (!RenderSettings.auto || !isNativeVideo(a)) return true
+        val label = a.optString("filename", "").ifEmpty { "video" }
+        val cid = if (a.isNull("content_id")) "" else a.optString("content_id", "")
+        if (videoZonesAllowed?.contains(zone.id) == false) {
+            Log.i(TAG, "'${zone.name}' $label skipped: decoder limit reached (larger zones keep their video)")
+            report(cid, "$label in zone '${zone.name}': skipped, decoder limit reached")
+            return false
+        }
+        val r = PlaybackGate.check(localFileFor(a), storedPathFor(a), label)
+        if (r is GateResult.Skip) { report(cid, "$label in zone '${zone.name}': ${r.reason}"); return false }
+        return true
+    }
+
+    private fun report(contentId: String, message: String) {
+        if (contentId.isEmpty()) return
+        val send = onReportEvent ?: return
+        PlaybackGate.reportOnce(contentId, message, send)
+    }
+
+    // Per zone: SurfaceView or TextureView (RenderPolicy), and which zones may decode video.
+    private fun planRenderTargets(byZone: Map<String?, List<JSONObject>>) {
+        var used = false
+        val per = zones.sortedBy { it.zIndex }.associate { z ->
+            z.id to (byZone[z.id] ?: if (!used) { used = true; byZone[null] ?: emptyList() } else emptyList())
+        }
+        val boxes = zones.sortedBy { it.zIndex }.map { z ->
+            ZoneBox(z.id, z.xPercent, z.yPercent, z.widthPercent, z.heightPercent, per[z.id].orEmpty().any { isNativeVideo(it) })
+        }
+        zoneSurface.clear()
+        zoneSurface.putAll(RenderPolicy.zones(RenderMode.AUTO, android.os.Build.VERSION.SDK_INT, StatsRegistry.screen, RenderSettings.fallback.tripped, boxes))
+        // Each zone is judged by its own heaviest video, from cached probes only (this runs on
+        // the main thread). Unprobed videos count as unknown (they play) and are probed in the
+        // background; when they are done the plan is made again once.
+        var waiting = false
+        val demand = per.mapValues { (_, items) ->
+            items.filter { isNativeVideo(it) }.mapNotNull { a ->
+                val file = localFileFor(a) ?: return@mapNotNull null
+                val path = storedPathFor(a)
+                val r = VideoProbe.cached(file, path)
+                if (r == null) { waiting = true; VideoProbe.request(file, path) { replanAfterProbe() } }
+                r?.format
+            }.maxByOrNull { DecoderBudget.load(it) ?: 0.0 }
+        }
+        videoZonesAllowed = PlaybackGate.allowedVideoZones(boxes, demand)
+        com.remotedisplay.player.util.DebugLog.i("Zone", "render plan: " + zones.joinToString(" ") { "'${it.name}'=${zoneSurface[it.id]?.label}" } +
+            " videoZones=${videoZonesAllowed?.size ?: "all"}" + (if (waiting) " (probing)" else ""))
+    }
+
+    // A background probe finished: plan again, once per burst of probes and at most once
+    // per playlist or layout update (ReplanGuard). Zones whose plan didn't change keep
+    // playing (the plan is part of their signature).
+    private val replanGuard = ReplanGuard()
+    private var replanPosted = false
+    private fun replanAfterProbe() {
+        handler.post {
+            if (replanPosted) return@post
+            replanPosted = true
+            handler.postDelayed({
+                replanPosted = false
+                if (RenderSettings.auto && replanGuard.tryReplan()) refreshRenderTargets()
+            }, 500L)
+        }
+    }
+
+    /** Rebuild every zone at the container's current size (after a display configuration change). */
+    fun relayout() {
+        if (zones.isEmpty()) return
+        zoneSigs.clear(); zoneShapes.clear()
+        refreshRenderTargets()
+    }
+
+    /** Re-render with the current render plan (e.g. after the session fell back to TextureView). */
+    fun refreshRenderTargets() {
+        val r = lastRender ?: return
+        if (zones.isEmpty()) return
+        render(r.first, r.second, r.third)
     }
 
     // Render assignment[index] in a zone, replacing its current view. If the zone
@@ -289,10 +426,24 @@ class ZoneManager(
 
         // #74/#75: skip items whose schedule excludes them now; blank-idle the zone
         // and re-check shortly (a daypart may open) if none are active.
-        val activeIdx = zoneNextActive(assignments, index)
+        val activeIdx = zoneNextActive(zone, assignments, index)
         if (activeIdx < 0) {
             zoneShowing.remove(zone.id)
             plays.end(zone.id, System.currentTimeMillis(), prevCompleted)
+            if (RenderSettings.auto && assignments.any { assignmentAllows(it) }) {
+                // Ref 38: scheduled items exist but none can play here. Say so in the zone
+                // and re-check slowly - never a blank zone or a fast loop.
+                val msg = android.widget.TextView(context).apply {
+                    text = "This content can't play on this display"
+                    setTextColor(0xFF94A3B8.toInt())
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    gravity = android.view.Gravity.CENTER
+                    layoutParams = params
+                }
+                container.addView(msg); zoneViews[zone.id] = msg
+                scheduleZoneAdvance(zone.id, 60_000L) { showZoneItem(zone, assignments, 0, params) }
+                return
+            }
             scheduleZoneAdvance(zone.id, 30_000L) { showZoneItem(zone, assignments, 0, params) }
             return
         }
@@ -364,8 +515,12 @@ class ZoneManager(
                           else { plays.end(zone.id, System.currentTimeMillis(), prevCompleted); if (multi) scheduleZoneAdvance(zone.id, durationMs, advance); return }
                 if (remoteUrl.isNullOrEmpty()) logSource(zone, label, sourceKind)
                 startPlay()
+                // Ref 38: SurfaceView only for the zone RenderPolicy chose (auto); legacy = zone_player.
+                val onSurface = RenderSettings.auto && zoneSurface[zone.id] == SurfaceKind.SURFACE
+                val layoutRes = if (onSurface) com.remotedisplay.player.R.layout.zone_player_surface else com.remotedisplay.player.R.layout.zone_player
+                if (RenderSettings.auto) StatsRegistry.renderPaths["zone:'${zone.name}'"] = if (onSurface) SurfaceKind.SURFACE.label else SurfaceKind.TEXTURE.label
                 val playerView = (android.view.LayoutInflater.from(context)
-                    .inflate(com.remotedisplay.player.R.layout.zone_player, null) as PlayerView).apply {
+                    .inflate(layoutRes, null) as PlayerView).apply {
                     useController = false
                     layoutParams = params
                     // zone_player.xml hardcodes resize_mode="fit" - override per-zone so
@@ -393,6 +548,7 @@ class ZoneManager(
                             if (!current()) return
                             if (state == Player.STATE_ENDED && multi) handler.post { advance() }
                             if (state == Player.STATE_READY) zoneFailureCounts.remove(zone.id)
+                            if (state == Player.STATE_READY && onSurface) onSurfaceReady?.invoke()
                             // A live stream (RTSP, live HLS) never ends: in a rotating zone,
                             // give way after the item's duration from when it started showing;
                             // a lone one keeps running and logs one play per duration.
@@ -423,6 +579,7 @@ class ZoneManager(
                             if (!current()) { Log.w(TAG, "Zone '${zone.name}': error from a replaced player ignored: ${error.message}"); return }
                             // The play failed partway (or never showed): close it as not completed.
                             plays.end(zone.id, System.currentTimeMillis(), completed = false)
+                            if (onSurface) onSurfaceError?.invoke(error.errorCode)
                             if (multi) {
                                 Log.e(TAG, "Zone '${zone.name}' player error, skipping to next item: ${error.message}", error)
                                 handler.post { advance() }
