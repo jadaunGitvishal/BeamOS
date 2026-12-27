@@ -16,6 +16,7 @@ const commandQueue = require('../lib/command-queue');
 const config = require('../config');
 const { auditOrWarn, getClientIp } = require('../services/activity');
 const { signScreenshotUrl } = require('../lib/screenshot-url');
+const { assignDevice } = require('../lib/schedule-overrides'); // saved under a running schedule
 
 // Signed <img> URL for the device's screenshot route (lib/screenshot-url.js), standing
 // for the caller's session (set by requireAuth). Session callers only: an API token or
@@ -250,12 +251,13 @@ router.put('/:id', asyncHandler(async (req, res) => {
       const layout = await db.prepare('SELECT id FROM layouts WHERE id = ? AND (is_template = 1 OR workspace_id = ?)').get(layout_id, device.workspace_id);
       if (!layout) return res.status(400).json({ error: 'layout_id not found in this workspace' });
     }
-    updates.push('layout_id = ?'); values.push(layout_id || null);
   }
   if (updates.length > 0) {
     values.push(req.params.id);
     await db.prepare(`UPDATE devices SET ${updates.join(', ')}, updated_at = UNIX_TIMESTAMP() WHERE id = ?`).run(...values);
   }
+  // Under a running schedule this becomes the layout to return to (lib/schedule-overrides.js).
+  if (layout_id !== undefined) await assignDevice(req.params.id, { layout_id: layout_id || null });
 
   const updated = await db.prepare('SELECT * FROM devices WHERE id = ?').get(req.params.id);
   res.json(stripDeviceSecrets(updated));

@@ -13,6 +13,7 @@ const { requirePermission } = require('../lib/permissions');
 const { toCsvRow } = require('../lib/csv');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
 const { itemBlockWindowError } = require('../lib/schedule-window');
+const { assignDevice } = require('../lib/schedule-overrides'); // saved under a running schedule
 
 function formatTimestamp(epochSeconds) {
   if (epochSeconds === null || epochSeconds === undefined) return '';
@@ -727,7 +728,9 @@ router.post('/:id/assign', requirePlaylistWrite('devices.assign'), asyncHandler(
     return res.status(403).json({ error: 'Device is not in this playlist\'s workspace' });
   }
 
-  await db.prepare('UPDATE devices SET playlist_id = ? WHERE id = ?').run(req.params.id, device_id);
+  // Under a running schedule this becomes the playlist to return to; the schedule
+  // keeps playing until it ends (held_by_schedule lists what it kept).
+  const { held } = await assignDevice(device_id, { playlist_id: req.params.id });
 
   // Push update to device
   try {
@@ -739,7 +742,7 @@ router.post('/:id/assign', requirePlaylistWrite('devices.assign'), asyncHandler(
     }
   } catch (e) { /* silent */ }
 
-  res.json({ success: true });
+  res.json({ success: true, held_by_schedule: held });
 }));
 
 module.exports = router;

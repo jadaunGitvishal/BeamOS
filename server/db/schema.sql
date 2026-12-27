@@ -638,6 +638,25 @@ CREATE TABLE IF NOT EXISTS schedules (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE INDEX idx_schedules_device ON schedules(device_id, enabled);
+
+-- A display under a schedule: the playlist and layout to return to (original_*) and what
+-- the schedule put on it (applied_*, NULL = not overridden). Written in the transaction
+-- that applies the schedule, deleted in the one that reverts it (services/scheduler.js,
+-- lib/schedule-overrides.js), so a restart mid-schedule still reverts the display.
+-- No FK on the playlist/layout/schedule ids: a deleted original is detected when reverting
+-- (the display returns to none), and a deleted schedule must still be reverted.
+CREATE TABLE IF NOT EXISTS schedule_overrides (
+    device_id            VARCHAR(64) PRIMARY KEY,
+    schedule_id          VARCHAR(64),
+    original_playlist_id VARCHAR(64),
+    original_layout_id   VARCHAR(64),
+    applied_playlist_id  VARCHAR(64),
+    applied_layout_id    VARCHAR(64),
+    created_at           BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+    updated_at           BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+    INDEX idx_schedule_overrides_schedule (schedule_id),
+    FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE INDEX idx_schedules_group ON schedules(group_id, enabled);
 CREATE INDEX idx_schedules_workspace ON schedules(workspace_id);
 
