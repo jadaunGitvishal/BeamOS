@@ -101,7 +101,7 @@ skips its video items only when adding it puts the total clearly over the capaci
 (more than 1.25 times), or when there are more video zones than decoder instances
 (Android 6+). The largest video zone always keeps its video. A zone whose video is not
 probed yet, or whose size or the capacity is unknown, plays. A skipped zone's images and
-widgets keep rotating. When background probes finish, the zone plan is made again once;
+widgets keep rotating. When background probes finish, the zone plan is made again, at most once per playlist or layout update;
 zones whose plan didn't change keep playing.
 
 ### When nothing can play

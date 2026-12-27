@@ -24,6 +24,7 @@ import com.remotedisplay.player.player.render.GateResult
 import com.remotedisplay.player.player.render.PlaybackGate
 import com.remotedisplay.player.player.render.RenderMode
 import com.remotedisplay.player.player.render.RenderPolicy
+import com.remotedisplay.player.player.render.ReplanGuard
 import com.remotedisplay.player.player.render.RenderSettings
 import com.remotedisplay.player.player.render.SurfaceKind
 import com.remotedisplay.player.player.render.VideoProbe
@@ -180,7 +181,13 @@ class ZoneManager(
         Log.i(TAG, "Setup ${zones.size} zones")
     }
 
+    /** A playlist or layout update: render it (and allow one re-plan after background probes). */
     fun renderAssignments(assignments: JSONArray, serverUrl: String, contentCache: com.remotedisplay.player.data.ContentCache) {
+        replanGuard.onUpdate()
+        render(assignments, serverUrl, contentCache)
+    }
+
+    private fun render(assignments: JSONArray, serverUrl: String, contentCache: com.remotedisplay.player.data.ContentCache) {
         renderServerUrl = serverUrl
         renderCache = contentCache
         lastRender = Triple(assignments, serverUrl, contentCache)
@@ -189,7 +196,7 @@ class ZoneManager(
         val containerHeight = container.height
         if (containerWidth == 0 || containerHeight == 0) {
             // Container not laid out yet, retry after layout.
-            container.post { renderAssignments(assignments, serverUrl, contentCache) }
+            container.post { render(assignments, serverUrl, contentCache) }
             return
         }
         // Zones are compared one by one below: only a zone whose items changed is torn
@@ -377,14 +384,19 @@ class ZoneManager(
             " videoZones=${videoZonesAllowed?.size ?: "all"}" + (if (waiting) " (probing)" else ""))
     }
 
-    // A background probe finished: plan again (once per burst of probes). Zones whose plan
-    // didn't change keep playing (the plan is part of their signature).
+    // A background probe finished: plan again, once per burst of probes and at most once
+    // per playlist or layout update (ReplanGuard). Zones whose plan didn't change keep
+    // playing (the plan is part of their signature).
+    private val replanGuard = ReplanGuard()
     private var replanPosted = false
     private fun replanAfterProbe() {
         handler.post {
             if (replanPosted) return@post
             replanPosted = true
-            handler.postDelayed({ replanPosted = false; if (RenderSettings.auto) refreshRenderTargets() }, 500L)
+            handler.postDelayed({
+                replanPosted = false
+                if (RenderSettings.auto && replanGuard.tryReplan()) refreshRenderTargets()
+            }, 500L)
         }
     }
 
@@ -399,7 +411,7 @@ class ZoneManager(
     fun refreshRenderTargets() {
         val r = lastRender ?: return
         if (zones.isEmpty()) return
-        renderAssignments(r.first, r.second, r.third)
+        render(r.first, r.second, r.third)
     }
 
     // Render assignment[index] in a zone, replacing its current view. If the zone

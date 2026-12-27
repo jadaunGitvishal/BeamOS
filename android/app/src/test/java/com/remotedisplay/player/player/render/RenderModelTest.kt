@@ -287,6 +287,44 @@ class RenderModelTest {
         assertEquals(probeKey("/x", 1L, null), probeKey("/x", 1L, ""))
     }
 
+    @Test fun replanGuardAllowsOneReplanPerUpdate() {
+        val g = ReplanGuard()
+        assertTrue(g.tryReplan())
+        assertFalse(g.tryReplan())
+        assertFalse(g.tryReplan())
+        g.onUpdate()                      // a playlist or layout update
+        assertTrue(g.tryReplan())
+        assertFalse(g.tryReplan())
+    }
+
+    @Test fun moreZoneVideosThanTheProbeCacheHolds_doNotReplanForever() {
+        // 300 videos, a 256-entry cache: every plan pass finds videos missing (evicted by the
+        // previous pass's probes) and asks for a re-plan. Without the guard that never ends.
+        val cache = BoundedCache<String, Int>(256)
+        val videos = (1..300).map { "v$it" }
+        val guard = ReplanGuard()
+        var replans = 0
+        fun planPass(): Boolean {           // true = some video was missing -> wants a re-plan
+            var missing = false
+            for (v in videos) if (cache.get(v) == null) { missing = true; cache.put(v, 1) }
+            return missing
+        }
+        guard.onUpdate()
+        var wants = planPass()
+        var passes = 0
+        while (wants && passes < 1000) {
+            passes++
+            if (!guard.tryReplan()) break
+            replans++
+            wants = planPass()
+        }
+        assertTrue("the cache really does evict here", wants)
+        assertEquals(1, replans)
+        // The next playlist update allows exactly one more.
+        guard.onUpdate()
+        assertTrue(guard.tryReplan()); assertFalse(guard.tryReplan())
+    }
+
     @Test fun boundedCacheDropsTheLeastRecentlyUsed() {
         val c = BoundedCache<String, Int>(3)
         c.put("a", 1); c.put("b", 2); c.put("c", 3)

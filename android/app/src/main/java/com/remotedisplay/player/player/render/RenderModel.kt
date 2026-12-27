@@ -270,6 +270,25 @@ object DecoderBudget {
 fun probeKey(path: String, size: Long, serverFilepath: String?): String =
     "$path|$size|${serverFilepath.orEmpty()}"
 
+/**
+ * Zones re-plan after background probes finish at most once per playlist or layout update.
+ * Without the cap, more videos than the probe cache holds would evict each other, every
+ * re-plan would queue new probes, and the zones would re-plan forever.
+ */
+class ReplanGuard {
+    private var used = false
+
+    /** A playlist or layout update arrived: one re-plan is allowed again. */
+    @Synchronized fun onUpdate() { used = false }
+
+    /** True for the first re-plan request since the last update, false after that. */
+    @Synchronized fun tryReplan(): Boolean {
+        if (used) return false
+        used = true
+        return true
+    }
+}
+
 /** A size-limited map that drops its least recently used entry. Thread-safe. */
 class BoundedCache<K, V>(private val maxEntries: Int) {
     private val map = object : LinkedHashMap<K, V>(16, 0.75f, true) {
