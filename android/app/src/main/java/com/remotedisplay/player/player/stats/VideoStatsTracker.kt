@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
@@ -63,6 +64,7 @@ class VideoStatsTracker(val label: String, private val player: ExoPlayer) : Anal
     private var surfaceH = -1
     private var support: String? = null
     private var active = false
+    private val itemLabel = ItemLabel()
 
     // Observed fps: sampled between overlay refreshes / live logs.
     private var lastSampleAt = 0L
@@ -84,8 +86,20 @@ class VideoStatsTracker(val label: String, private val player: ExoPlayer) : Anal
         player.currentMediaItem?.localConfiguration?.uri?.let { it.lastPathSegment ?: it.toString() }
     } catch (_: Throwable) { null }
 
+    /** The item the event belongs to, from the event's own timeline position. */
+    private fun itemNameAt(eventTime: AnalyticsListener.EventTime): String? = try {
+        if (eventTime.timeline.isEmpty) null
+        else eventTime.timeline.getWindow(eventTime.windowIndex, Timeline.Window())
+            .mediaItem.localConfiguration?.uri?.let { it.lastPathSegment ?: it.toString() }
+    } catch (_: Throwable) { null }
+
     /** Current state; also advances the observed-fps sample. Main thread. */
-    fun snapshot(): VideoSnapshot {
+    fun snapshot(): VideoSnapshot = snapshot(itemLabel.forLine(itemName()))
+
+    /** End line: named after the video that ended, then back to the current item. */
+    private fun endLine(): String = snapshot(itemLabel.ended(itemName())).summaryLine("end")
+
+    private fun snapshot(item: String?): VideoSnapshot {
         val c = counts()
         val now = SystemClock.elapsedRealtime()
         if (lastSampleAt > 0 && now - lastSampleAt >= 500) {
@@ -100,7 +114,7 @@ class VideoStatsTracker(val label: String, private val player: ExoPlayer) : Anal
         val f = format
         return VideoSnapshot(
             label = label,
-            item = itemName(),
+            item = item,
             decoder = decoder,
             hw = hw,
             mime = f?.sampleMimeType,
@@ -132,11 +146,12 @@ class VideoStatsTracker(val label: String, private val player: ExoPlayer) : Anal
         active = true
         lastSampleAt = 0L; lastSampleRendered = 0; lastFps = 0.0
         lastLiveLogAt = SystemClock.elapsedRealtime()
+        itemLabel.started(itemNameAt(eventTime), itemName())
     }
 
     override fun onVideoDisabled(eventTime: AnalyticsListener.EventTime, decoderCounters: DecoderCounters) {
         counters = decoderCounters
-        if (active) DebugLog.i(TAG, snapshot().summaryLine("end"))
+        if (active) DebugLog.i(TAG, endLine())
         active = false
     }
 
@@ -189,7 +204,7 @@ class VideoStatsTracker(val label: String, private val player: ExoPlayer) : Anal
     }
 
     override fun onPlayerReleased(eventTime: AnalyticsListener.EventTime) {
-        if (active) DebugLog.i(TAG, snapshot().summaryLine("end"))
+        if (active) DebugLog.i(TAG, endLine())
         active = false
         StatsRegistry.trackers.remove(this)
     }
