@@ -537,6 +537,9 @@ class MainActivity : AppCompatActivity() {
                     Log.i("MainActivity", "Multi-zone layout with ${layoutZones.length()} zones (layout=$layoutId, was=$currentLayoutId)")
                     handler.post {
                         hideStatus()
+                        // A video still in its intro would otherwise start behind the zones
+                        // when the intro ends, and its end would advance the stopped playlist.
+                        introScreen.cancel()
                         if (::mediaPlayer.isInitialized) mediaPlayer.stop()
                         playlistController.stop()
                         playerView.visibility = View.GONE
@@ -882,6 +885,8 @@ class MainActivity : AppCompatActivity() {
                 val downloaded = contentCache.downloadContent(config.serverUrl, item.contentId, item.filename)
                 handler.post {
                     showingDownloadStatus = false
+                    // Zones took the screen while this downloaded: don't play it behind them.
+                    if (!playlistController.isPlaying) { hideStatus(); return@post }
                     if (downloaded != null) {
                         hideStatus()
                         playFile(item, downloaded)

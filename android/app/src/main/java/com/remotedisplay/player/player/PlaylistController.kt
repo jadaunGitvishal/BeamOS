@@ -314,7 +314,9 @@ class PlaylistController(
     }
 
     fun next() {
-        if (items.isEmpty()) return
+        // Stopped (a multi-zone layout owns the screen): a late video end, error retry or
+        // download callback must not start a hidden full-screen chain that logs plays.
+        if (items.isEmpty() || !isRunning) return
         // Proof-of-play: report the item being left, before the index advances. Must read
         // currentSessionId/itemStartedAt before playCurrentItem() below overwrites them.
         if (!wallFollower) {
@@ -369,7 +371,7 @@ class PlaylistController(
     fun onVideoComplete() {
         // Called when a video finishes naturally. Wall followers don't self-advance —
         // they hold (and loop) the leader's item until a wall:sync changes the index.
-        if (wallFollower) return
+        if (wallFollower || !isRunning) return
         currentItem?.let { consecutiveFailures.remove(it.assignmentId) }
         next()
     }
@@ -386,7 +388,7 @@ class PlaylistController(
      * content-unavailable state if this is the only playable item.
      */
     fun onPlaybackError() {
-        if (wallFollower) return
+        if (wallFollower || !isRunning) return
         val item = currentItem ?: return
 
         val failures = (consecutiveFailures[item.assignmentId] ?: 0) + 1
