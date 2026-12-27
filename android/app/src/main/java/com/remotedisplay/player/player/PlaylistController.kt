@@ -339,7 +339,8 @@ class PlaylistController(
      * showing. Wall followers never self-advance.
      */
     fun onLiveStreamStarted() {
-        if (wallFollower) return
+        // Stopped (zones took over): a stream that turns ready late must not re-arm the timer.
+        if (wallFollower || !isRunning) return
         val item = currentItem ?: return
         if (!item.mimeType.startsWith("video/")) return
         currentItem?.let { consecutiveFailures.remove(it.assignmentId) }
