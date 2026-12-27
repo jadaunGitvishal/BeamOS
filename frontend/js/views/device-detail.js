@@ -182,6 +182,12 @@ async function loadDevice(deviceId, activeTab = null) {
     const canAdminDeviceWs = (storedUser.accessible_workspaces || []).some(
       (w) => w.id === device.workspace_id && canInWorkspace(w, "devices.lockdown"),
     );
+    // Ref 38: the rendering switch, for Android screens and users who may change it.
+    const isAndroid = !!device.android_version && !device.android_version.startsWith("Web/");
+    const canSetRenderMode = isAndroid && (storedUser.accessible_workspaces || []).some(
+      (w) => w.id === device.workspace_id && canInWorkspace(w, "devices.render_mode"),
+    );
+    const renderMode = device.render_mode === "auto" ? "auto" : "legacy";
 
     contentEl.innerHTML = `
       <div class="device-header">
@@ -492,6 +498,19 @@ async function loadDevice(deviceId, activeTab = null) {
             </svg>
             ${t("device.lockdown.disable")}
           </button>
+          `
+              : ""
+          }
+          ${
+            canSetRenderMode
+              ? `
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--text-secondary)" title="${esc(t("device.render.hint"))}">
+            ${t("device.render.label")}
+            <select id="renderModeSelect" class="input" style="background:var(--bg-input);width:auto;padding:4px 8px;font-size:13px">
+              <option value="legacy"${renderMode === "legacy" ? " selected" : ""}>${t("device.render.legacy")}</option>
+              <option value="auto"${renderMode === "auto" ? " selected" : ""}>${t("device.render.auto")}</option>
+            </select>
+          </label>
           `
               : ""
           }
@@ -1136,6 +1155,30 @@ async function setupActions(device) {
   });
   document.getElementById("disableLockdownBtn")?.addEventListener("click", () => {
     sendLockdown("disable_kiosk_lockdown", t("device.lockdown.disable"), "device.lockdown.disable_sent");
+  });
+
+  // Ref 38: rendering mode - REST route (server requires workspace admin, audited).
+  const renderSelect = document.getElementById("renderModeSelect");
+  renderSelect?.addEventListener("change", async () => {
+    const mode = renderSelect.value;
+    const previous = device.render_mode === "auto" ? "auto" : "legacy";
+    if (mode === previous) return;
+    if (!confirm(t(mode === "auto" ? "device.render.confirm_auto" : "device.render.confirm_legacy"))) {
+      renderSelect.value = previous;
+      return;
+    }
+    renderSelect.disabled = true;
+    try {
+      const r = await api.setDeviceRenderMode(device.id, mode);
+      device.render_mode = r.render_mode;
+      const label = t(mode === "auto" ? "device.render.auto" : "device.render.legacy");
+      showToast(t(r.delivered ? "device.render.saved_online" : "device.render.saved_offline", { mode: label }), "success");
+    } catch (err) {
+      renderSelect.value = previous;
+      showToast(t("device.render.failed", { error: err.message }), "error");
+    } finally {
+      renderSelect.disabled = false;
+    }
   });
 
   // Launch Player

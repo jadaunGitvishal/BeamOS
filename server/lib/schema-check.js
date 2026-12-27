@@ -228,6 +228,9 @@ const REQUIRED_COLUMNS = [
   // visit-completion update that includes it until repaired. Nullable - NULL =
   // not yet recorded by a technician.
   ['devices', 'warranty_expiry_date', "ALTER TABLE devices ADD COLUMN warranty_expiry_date VARCHAR(10) NULL"],
+  // Ref 38: Android rendering mode ('legacy' | 'auto'). buildPlaylistPayload reads it
+  // on every playlist push, so an un-migrated DB would fail every push until repaired.
+  ['devices', 'render_mode', "ALTER TABLE devices ADD COLUMN render_mode VARCHAR(16) NOT NULL DEFAULT 'legacy'"],
 ];
 
 // Audit-chain fix (Refs 17/20): activity_log rows must keep user_id /
