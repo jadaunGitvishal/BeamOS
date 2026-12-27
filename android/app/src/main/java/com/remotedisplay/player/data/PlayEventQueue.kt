@@ -67,8 +67,9 @@ class PlayEventQueue(context: Context) :
         insert(sessionId, "play_start", contentId, contentName, durationSec.takeIf { it > 0 }, null, startedAtMs, null, zoneId)
     }
 
-    fun enqueuePlayEnd(sessionId: String, contentId: String?, contentName: String, startedAtMs: Long, endedAtMs: Long, zoneId: String? = null) {
-        insert(sessionId, "play_end", contentId, contentName, null, true, startedAtMs, endedAtMs, zoneId)
+    // completed = false: the play failed partway or was cut short (not counted as completed).
+    fun enqueuePlayEnd(sessionId: String, contentId: String?, contentName: String, startedAtMs: Long, endedAtMs: Long, zoneId: String? = null, completed: Boolean = true) {
+        insert(sessionId, "play_end", contentId, contentName, null, completed, startedAtMs, endedAtMs, zoneId)
     }
 
     private fun insert(

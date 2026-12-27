@@ -69,7 +69,10 @@ class PlaylistController(
     // ms timestamps let the server report the play's actual time even if this is sent much later
     // from an offline queue instead of "now".
     private val onPlayStart: ((PlaylistItem, sessionId: String, startedAtMs: Long) -> Unit)? = null,
-    private val onPlayEnd: ((PlaylistItem, sessionId: String, startedAtMs: Long, endedAtMs: Long) -> Unit)? = null,
+    // A play is only logged once its item is really on screen (onItemShowing(): first video
+    // frame drawn, image bitmap set, widget/YouTube loaded); an item that fails before it shows
+    // logs nothing. completed is false when the play failed partway or was cut short.
+    private val onPlayEnd: ((PlaylistItem, sessionId: String, startedAtMs: Long, endedAtMs: Long, completed: Boolean) -> Unit)? = null,
     // Fired when an item has failed to play MAX_CONSECUTIVE_FAILURES times in a row and
     // there is nothing else schedule-active to skip to. Falls back to onNothingScheduled/
     // onPlaylistEmpty if not supplied.
@@ -112,6 +115,9 @@ class PlaylistController(
     private var itemStartedAt = 0L
     // Proof-of-play: id shared by the play_start/play_end pair for the current item.
     private var currentSessionId: String? = null
+    // Proof-of-play: whether the current item's play_start was logged (it is on screen), and when.
+    private var playShowing = false
+    private var playStartedAt = 0L
 
     val isPlaying: Boolean get() = isRunning && currentIndex >= 0
 
@@ -261,7 +267,10 @@ class PlaylistController(
     }
 
     fun removeContent(contentId: String) {
-        val wasCurrentId = currentItem?.contentId
+        val wasCurrent = currentItem
+        val wasCurrentId = wasCurrent?.contentId
+        // The item on screen is being removed: its play is cut short.
+        if (wasCurrent != null && wasCurrentId == contentId) endPlay(wasCurrent, completed = false)
         items.removeAll { it.contentId == contentId }
 
         if (items.isEmpty()) {
@@ -275,6 +284,8 @@ class PlaylistController(
     }
 
     fun start() {
+        // Restarted while a play is on screen: that play is cut short.
+        currentItem?.let { endPlay(it, completed = false) }
         isRunning = true
         hasEverStarted = true
         if (items.isEmpty()) { onPlaylistEmpty(); return }
@@ -321,9 +332,28 @@ class PlaylistController(
     // Proof-of-play: end the open play of an item that is being replaced without next().
     private fun closeCurrentPlay(item: PlaylistItem?) {
         if (!isRunning || wallFollower || item == null) return
-        val sessionId = currentSessionId ?: return
-        onPlayEnd?.invoke(item, sessionId, itemStartedAt, System.currentTimeMillis())
+        endPlay(item, completed = false)
         currentSessionId = null
+    }
+
+    /**
+     * The current item is on screen (first video frame drawn, image set, widget/YouTube
+     * loaded): log its play_start now. Once per play; ignored on wall followers.
+     */
+    fun onItemShowing() {
+        if (wallFollower || !isRunning || playShowing) return
+        val item = currentItem ?: return
+        val sessionId = currentSessionId ?: return
+        playShowing = true
+        playStartedAt = System.currentTimeMillis()
+        onPlayStart?.invoke(item, sessionId, playStartedAt)
+    }
+
+    // Log the play_end of the current play, if its start was logged.
+    private fun endPlay(item: PlaylistItem, completed: Boolean) {
+        if (wallFollower || !playShowing) return
+        playShowing = false
+        onPlayEnd?.invoke(item, currentSessionId ?: UUID.randomUUID().toString(), playStartedAt, System.currentTimeMillis(), completed)
     }
 
     /** Close the current play and start the current item again (its new file is now stored). */
@@ -331,9 +361,7 @@ class PlaylistController(
         if (!isRunning) return
         val item = currentItem ?: return
         Log.i("PlaylistController", "Restarting ${item.filename} with its new file")
-        if (!wallFollower) {
-            onPlayEnd?.invoke(item, currentSessionId ?: UUID.randomUUID().toString(), itemStartedAt, System.currentTimeMillis())
-        }
+        endPlay(item, completed = false)
         playCurrentItem()
     }
 
@@ -350,13 +378,9 @@ class PlaylistController(
         // Stopped (a multi-zone layout owns the screen): a late video end, error retry or
         // download callback must not start a hidden full-screen chain that logs plays.
         if (items.isEmpty() || !isRunning) return
-        // Proof-of-play: report the item being left, before the index advances. Must read
-        // currentSessionId/itemStartedAt before playCurrentItem() below overwrites them.
-        if (!wallFollower) {
-            val sessionId = currentSessionId
-            val startedAt = itemStartedAt
-            currentItem?.let { onPlayEnd?.invoke(it, sessionId ?: UUID.randomUUID().toString(), startedAt, System.currentTimeMillis()) }
-        }
+        // Proof-of-play: report the item being left, before the index advances (it ran its
+        // course; an item that never showed, e.g. an unloadable image, logs nothing).
+        currentItem?.let { endPlay(it, completed = true) }
         // Request a playlist refresh between plays so new content gets picked up
         onRequestRefresh?.invoke()
         // #74/#75: advance to the next item the schedule allows now; idle if none.
@@ -393,12 +417,13 @@ class PlaylistController(
         if (idx != currentIndex) { next(); return }
         val item = currentItem ?: return
         val now = System.currentTimeMillis()
-        onPlayEnd?.invoke(item, currentSessionId ?: UUID.randomUUID().toString(), itemStartedAt, now)
+        val wasShowing = playShowing
+        endPlay(item, completed = true)
         onRequestRefresh?.invoke()
         itemStartedAt = now
-        val sessionId = UUID.randomUUID().toString()
-        currentSessionId = sessionId
-        onPlayStart?.invoke(item, sessionId, now)
+        currentSessionId = UUID.randomUUID().toString()
+        // The stream is still on screen: its next play starts now.
+        if (wasShowing) onItemShowing()
         onLiveStreamStarted()
     }
 
@@ -428,13 +453,9 @@ class PlaylistController(
         val failures = (consecutiveFailures[item.assignmentId] ?: 0) + 1
         consecutiveFailures[item.assignmentId] = failures
 
-        // Report the failed attempt's play_end before deciding what happens next -
-        // mirrors next()'s pre-advance bookkeeping.
-        if (!wallFollower) {
-            val sessionId = currentSessionId
-            val startedAt = itemStartedAt
-            onPlayEnd?.invoke(item, sessionId ?: UUID.randomUUID().toString(), startedAt, System.currentTimeMillis())
-        }
+        // A play that failed partway is ended as not completed; one that failed before it
+        // showed was never logged.
+        endPlay(item, completed = false)
 
         cancelAdvance()
         cancelRetry()
@@ -465,10 +486,10 @@ class PlaylistController(
         cancelRetry()
         val item = currentItem ?: return
         itemStartedAt = System.currentTimeMillis()
-        val sessionId = UUID.randomUUID().toString()
-        currentSessionId = sessionId
+        currentSessionId = UUID.randomUUID().toString()
+        // play_start waits for onItemShowing() (after the intro, once the item is on screen).
+        playShowing = false
         Log.i("PlaylistController", "Playing: ${item.filename} (index $currentIndex)")
-        if (!wallFollower) onPlayStart?.invoke(item, sessionId, itemStartedAt)
         onItemChanged(item)
 
         // For images and widgets, auto-advance after duration. For videos, wait
