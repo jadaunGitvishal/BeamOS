@@ -1,5 +1,7 @@
 # Ref 38: switching a screen's rendering mode
 
+**Ref 38 status: Developed, not tested on hardware.**
+
 Each Android screen has a rendering mode:
 
 - **Legacy** (default): today's rendering.
