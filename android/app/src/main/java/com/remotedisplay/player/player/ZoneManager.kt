@@ -217,6 +217,12 @@ class ZoneManager(
             if (running && zoneShapes[zone.id] == shape && list != null && list.size == zoneAssignments.size) {
                 // Only a file was replaced: keep playing what is on screen and switch once the
                 // new file is stored (onFileStored). Later rotations already use the new items.
+                // What is on screen now is the old file: mark it, so onFileStored() switches it.
+                zoneShowing[zone.id]?.let { s ->
+                    val was = list.getOrNull(s.index)?.optString("filepath", "")
+                    val now = zoneAssignments.getOrNull(s.index)?.optString("filepath", "")
+                    if (s.kind == ZoneSource.Kind.STORED && was != now) zoneShowing[zone.id] = s.copy(kind = ZoneSource.Kind.OLD_COPY)
+                }
                 for (i in list.indices) list[i] = zoneAssignments[i]
                 zoneSigs[zone.id] = sig
                 com.remotedisplay.player.util.DebugLog.i("Zone", "Zone '${zone.name}' file replaced, playing on until the new file is stored")
