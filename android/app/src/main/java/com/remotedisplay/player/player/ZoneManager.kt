@@ -140,6 +140,12 @@ class ZoneManager(
     private var renderServerUrl = ""
     private var renderCache: com.remotedisplay.player.data.ContentCache? = null
     private var renderGen = 0
+    private val sizing = ZoneSizing()
+
+    init {
+        // After every layout of the container, but outside the layout pass (views are added).
+        container.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> container.post { onContainerLaidOut() } }
+    }
 
     // Ref 38 (rendering, auto only; untouched in legacy): the view type per zone, the
     // zones allowed to decode video (decoder limit; null = no limit), the last render
@@ -196,17 +202,12 @@ class ZoneManager(
 
         val containerWidth = container.width
         val containerHeight = container.height
-        if (containerWidth == 0 || containerHeight == 0) {
-            // Container not laid out yet, retry after layout (unless a newer update came in).
-            // This runs outside the caller's try/catch: a bad cached payload must not crash the app.
-            val gen = renderGen
-            container.post {
-                if (gen != renderGen) return@post
-                try { render(assignments, serverUrl, contentCache) }
-                catch (t: Throwable) { Log.e(TAG, "Zone render failed: ${t.message}", t) }
-            }
+        if (sizing.render(renderGen, container.isLayoutRequested, containerWidth, containerHeight) == ZoneSizing.Step.WAIT) {
+            Log.i(TAG, "Container layout pending, zones are rendered after it")
             return
         }
+        // Zones that stay as they are below still need the current size.
+        resizeZones(containerWidth, containerHeight)
         // Zones are compared one by one below: only a zone whose items changed is torn
         // down and restarted (ONLY our own views/timers - `container` is the activity
         // root and also holds the static playerView/imageView/youtubeWebView/statusOverlay).
@@ -274,11 +275,7 @@ class ZoneManager(
             zoneSigs[zone.id] = sig
             zoneShapes[zone.id] = shape
 
-            val x = (zone.xPercent / 100f * containerWidth).toInt()
-            val y = (zone.yPercent / 100f * containerHeight).toInt()
-            val w = (zone.widthPercent / 100f * containerWidth).toInt()
-            val h = (zone.heightPercent / 100f * containerHeight).toInt()
-            val params = FrameLayout.LayoutParams(w, h).apply { leftMargin = x; topMargin = y }
+            val params = FrameLayout.LayoutParams(0, 0).also { place(it, zone, containerWidth, containerHeight) }
 
             com.remotedisplay.player.util.DebugLog.i("Zone", "Zone '${zone.name}' (${zone.widthPercent.toInt()}x${zone.heightPercent.toInt()}%) -> ${zoneAssignments.size} item(s)")
             val items = ArrayList(zoneAssignments)
@@ -287,6 +284,38 @@ class ZoneManager(
             showZoneItem(zone, items, 0, params)
         }
         Log.i(TAG, "Rendered ${zoneViews.size} zone views")
+    }
+
+    // Render what waited for this layout (unless a newer update came in), or fit the zones to a
+    // new container size. This runs outside the caller's try/catch: a bad cached payload must
+    // not crash the app.
+    private fun onContainerLaidOut() {
+        try {
+            when (sizing.laidOut(renderGen, container.isLayoutRequested, container.width, container.height)) {
+                ZoneSizing.Step.RENDER -> refreshRenderTargets()
+                ZoneSizing.Step.RESIZE -> resizeZones(container.width, container.height)
+                else -> {}
+            }
+        } catch (t: Throwable) { Log.e(TAG, "Zone render failed: ${t.message}", t) }
+    }
+
+    // Playback goes on: only the views' size and position change. The params object of a zone
+    // is updated in place because its later items reuse it.
+    private fun resizeZones(w: Int, h: Int) {
+        for (zone in zones) {
+            val params = zoneParams[zone.id] ?: continue
+            if (!place(params, zone, w, h)) continue
+            Log.i(TAG, "Zone '${zone.name}' resized to ${params.width}x${params.height}")
+            zoneViews[zone.id]?.layoutParams = params
+        }
+    }
+
+    // True if anything changed.
+    private fun place(p: FrameLayout.LayoutParams, zone: Zone, w: Int, h: Int): Boolean {
+        val r = ZoneSizing.rect(zone, w, h)
+        if (p.leftMargin == r.x && p.topMargin == r.y && p.width == r.w && p.height == r.h) return false
+        p.leftMargin = r.x; p.topMargin = r.y; p.width = r.w; p.height = r.h
+        return true
     }
 
     // #74/#75 zone schedule helpers.
@@ -770,6 +799,7 @@ class ZoneManager(
 
     fun cleanup() {
         renderGen++ // drop a render still waiting for layout
+        sizing.clear()
         cancelAllRotations()
         plays.endAll(System.currentTimeMillis(), completed = false)
         zoneSigs.clear()

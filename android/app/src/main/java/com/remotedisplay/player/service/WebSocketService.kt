@@ -25,13 +25,16 @@ import java.net.URI
 
 class WebSocketService : Service() {
 
-    private var socket: Socket? = null
-    // #148 root-cause guard: the single-socket invariant. currentUrl + socketActive track the
+    // #148 root-cause guard: the single-socket invariant. SingleSocket holds the
     // ONE socket so connect() is idempotent across every entry point (boot, service start,
     // activity bind, foreground re-bind) — a re-bind can never open a duplicate. See
-    // ConnectionGuard. socketActive == "connected OR Socket.IO is auto-reconnecting it".
-    @Volatile private var socketActive = false
-    @Volatile private var currentUrl: String? = null
+    // ConnectionGuard. Listeners are removed before the disconnect, so closing a socket never
+    // looks like a lost connection.
+    private val sockets = SingleSocket<Socket>(close = { s ->
+        try { s.off() } catch (e: Throwable) { Log.w("WebSocketService", "off: ${e.message}") }
+        try { s.disconnect() } catch (e: Throwable) { Log.w("WebSocketService", "disconnect: ${e.message}") }
+    })
+    private val socket: Socket? get() = sockets.current
     private var reopenRunnable: Runnable? = null
     // Nothing but device:register is sent until device:registered arrives on this connection.
     private val gate = RegistrationGate()
@@ -142,7 +145,8 @@ class WebSocketService : Service() {
     // exception on the Socket.IO IO thread and crash the whole app.
     private fun Socket.safeOn(event: String, handler: (Array<Any?>) -> Unit): Socket {
         on(event) { args ->
-            try {
+            // A callback of a socket that was replaced meanwhile.
+            if (gate.isCurrent(this)) try {
                 @Suppress("UNCHECKED_CAST")
                 handler(args as Array<Any?>)
             } catch (e: Throwable) {
@@ -156,318 +160,314 @@ class WebSocketService : Service() {
      * Idempotent connect — the #148 root-cause guard. Safe to call from EVERY entry point
      * (service start, activity bind, foreground transition, reconnect). If we already hold a
      * live or self-healing socket to the same url, REUSE it; only ever open ONE socket per
-     * device. @Synchronized so racing entry points can't open two.
+     * device. SingleSocket is synchronized, so racing entry points can't open two.
+     *
+     * [registerAgain]: the setup screen's Connect or activation code. Always replaces the
+     * socket, so the display registers again even if the old one is still open after a
+     * rejection or removal.
      */
-    @Synchronized
-    fun connect(serverUrl: String? = null) {
+    fun connect(serverUrl: String? = null, registerAgain: Boolean = false) {
         val url = serverUrl ?: config.serverUrl
         if (url.isEmpty()) {
             Log.e("WebSocketService", "No server URL configured")
             return
         }
-        if (!ConnectionGuard.shouldOpenNewSocket(socket != null, currentUrl == url, socketActive)) {
-            Log.i("WebSocketService", "connect(): reusing existing socket to $url — no duplicate (#148)")
-            return
-        }
-        openSocket(url)
-    }
-
-    @Synchronized
-    private fun openSocket(url: String) {
-        disconnect()
-        currentUrl = url
-        socketActive = true
-
         try {
-            val options = IO.Options().apply {
-                forceNew = true
-                reconnection = true
-                reconnectionAttempts = Integer.MAX_VALUE
-                // Exponential backoff: starts at 1s, doubles each attempt, capped at 60s,
-                // ±50% jitter so a fleet doesn't reconnect in lockstep after a server blip.
-                reconnectionDelay = 1000
-                reconnectionDelayMax = 60_000
-                randomizationFactor = 0.5
-                timeout = 20000
-            }
-
-            socket = IO.socket(URI.create("$url/device"), options).apply {
-                val conn: Any = this
-                gate.opening(conn)
-                safeOn(Socket.EVENT_CONNECT) {
-                    Log.i("WebSocketService", "Connected to server")
-                    gate.connected(conn)
-                    register()
-                }
-
-                safeOn(Socket.EVENT_DISCONNECT) { args ->
-                    val reason = args.firstOrNull()?.toString() ?: "unknown"
-                    Log.w("WebSocketService", "Disconnected from server: $reason")
-                    gate.lost(conn)
-                    handler.post { cancelRegisterRetry() }
-                    // Stop heartbeat while disconnected; player keeps showing cached content.
-                    stopHeartbeat()
-                    // A refresh in flight when the socket drops will never get its response —
-                    // don't leave requestPlaylistRefresh() wedged until the watchdog fires.
-                    clearRefreshInFlight()
-                    // #148 reconnect discipline: Socket.IO auto-reconnects the SAME socket on a
-                    // transport drop (reconnection=true) — leave socketActive true so connect()
-                    // keeps reusing it. But on a server- or client-initiated disconnect it does
-                    // NOT auto-reconnect, so mark the socket inert and bring up exactly ONE new
-                    // connection after a backoff — never a blind re-open that gets evicted again.
-                    if (reason == "io server disconnect" || reason == "io client disconnect") {
-                        socketActive = false
-                        scheduleReopen(RECONNECT_AFTER_EVICT_MS)
-                    }
-                }
-
-                safeOn(Socket.EVENT_CONNECT_ERROR) { args ->
-                    val msg = args.firstOrNull()?.toString() ?: "Unknown connection error"
-                    Log.e("WebSocketService", "Connection error: $msg")
-                    handler.post { try { onConnectionFailed?.invoke(msg) } catch (e: Throwable) { Log.e("WebSocketService", "onConnectionFailed cb: ${e.message}") } }
-                }
-
-                safeOn("device:registered") { args ->
-                    val data = args.firstOrNull() as? JSONObject ?: return@safeOn
-                    val newDeviceId = data.optString("device_id", "")
-                    if (newDeviceId.isEmpty()) {
-                        Log.w("WebSocketService", "device:registered missing device_id")
-                        return@safeOn
-                    }
-                    config.deviceId = newDeviceId
-                    // Persist device_token (issued on first register, or refreshed on reconnect)
-                    if (data.has("device_token")) {
-                        config.deviceToken = data.optString("device_token", "")
-                    }
-                    Log.i("WebSocketService", "Registered as: $newDeviceId")
-                    gate.registered(conn)
-                    handler.post { registerRetries = 0; cancelRegisterRetry() }
-                    handler.post { try { onRegistered?.invoke(newDeviceId) } catch (e: Throwable) { Log.e("WebSocketService", "onRegistered cb: ${e.message}") } }
-                    startHeartbeat()
-                    // Reconnect: drain any proof-of-play events queued while we were offline.
-                    flushPendingPlayEvents()
-                }
-
-                safeOn("device:unpaired") {
-                    Log.w("WebSocketService", "Device not found on server - clearing credentials")
-                    gate.lost(conn)
-                    stopHeartbeat()
-                    config.clearDeviceCredentials()
-                    handler.post { try { onUnpaired?.invoke() } catch (e: Throwable) { Log.e("WebSocketService", "onUnpaired cb: ${e.message}") } }
-                }
-
-                safeOn("device:auth-error") { args ->
-                    val data = args.firstOrNull() as? JSONObject
-                    val msg = data?.optString("error", "") ?: ""
-                    val code = data?.optString("code", "") ?: ""
-                    if (!AuthError.isRejection(code, msg)) {
-                        // Temporary: keep the credentials, keep playing, register again later.
-                        Log.w("WebSocketService", "Registration refused for now ($code): $msg")
-                        handler.post { scheduleRegisterRetry() }
-                        return@safeOn
-                    }
-                    gate.lost(conn)
-                    stopHeartbeat()
-                    Log.w("WebSocketService", "Device auth rejected: $msg — clearing credentials for re-pair")
-                    config.clearDeviceCredentials()
-                    handler.post { try { onUnpaired?.invoke() } catch (e: Throwable) { Log.e("WebSocketService", "onUnpaired cb: ${e.message}") } }
-                }
-
-                safeOn("device:paired") { args ->
-                    val data = args.firstOrNull() as? JSONObject ?: return@safeOn
-                    val id = data.optString("device_id", "")
-                    val name = data.optString("name", "Display")
-                    config.setPaired(true)
-                    config.deviceName = name
-                    Log.i("WebSocketService", "Paired as: $name")
-                    handler.post { try { onPaired?.invoke(id, name) } catch (e: Throwable) { Log.e("WebSocketService", "onPaired cb: ${e.message}") } }
-                }
-
-                safeOn("device:playlist-update") { args ->
-                    val data = args.firstOrNull() as? JSONObject ?: run {
-                        Log.w("WebSocketService", "playlist-update with non-JSONObject payload: ${args.firstOrNull()}")
-                        return@safeOn
-                    }
-                    // Any playlist-update, stale or not, means the request that's currently
-                    // marked in-flight has been resolved (or superseded) - unblock the next
-                    // requestPlaylistRefresh() regardless of what happens below.
-                    clearRefreshInFlight()
-
-                    // #<race fix>: only a direct response to our own requestPlaylistRefresh()
-                    // carries refresh_gen (unsolicited pushes - wall reassignment, queued-command
-                    // flush - never set it and always apply). The server has no per-device
-                    // serialization on device:register, so two overlapping refreshes can have
-                    // their responses arrive out of send order; drop anything older than the
-                    // newest one we've already applied instead of regressing playback state.
-                    if (data.has("refresh_gen")) {
-                        val gen = data.optLong("refresh_gen", -1)
-                        if (gen >= 0) {
-                            if (gen < lastAppliedGeneration) {
-                                Log.w("WebSocketService", "Dropping stale playlist-update (gen=$gen < lastApplied=$lastAppliedGeneration)")
-                                return@safeOn
-                            }
-                            lastAppliedGeneration = gen
-                        }
-                    }
-
-                    Log.i("WebSocketService", "Playlist update received, assignments=${data.optJSONArray("assignments")?.length() ?: "null"}")
-                    handler.post { try { onPlaylistUpdate?.invoke(data) } catch (e: Throwable) { Log.e("WebSocketService", "onPlaylistUpdate cb: ${e.message}") } }
-                }
-
-                // content-removed: Ref 39, sent to every display of the workspace when content is
-                // deleted. Its own name because older apps mishandle content-delete with zones.
-                for (event in listOf("device:content-delete", "device:content-removed")) safeOn(event) { args ->
-                    val data = args.firstOrNull() as? JSONObject ?: return@safeOn
-                    val contentId = data.optString("content_id", "")
-                    if (contentId.isNotEmpty()) {
-                        handler.post { try { onContentDelete?.invoke(contentId) } catch (e: Throwable) { Log.e("WebSocketService", "onContentDelete cb: ${e.message}") } }
-                    }
-                }
-
-                safeOn("device:screenshot-request") {
-                    captureAndSendScreenshot()
-                    handler.post { try { onScreenshotRequest?.invoke() } catch (e: Throwable) { Log.e("WebSocketService", "onScreenshotRequest cb: ${e.message}") } }
-                }
-
-                safeOn("device:remote-start") {
-                    startScreenshotStream()
-                    handler.post { try { onRemoteStart?.invoke() } catch (e: Throwable) { Log.e("WebSocketService", "onRemoteStart cb: ${e.message}") } }
-                }
-
-                safeOn("device:remote-stop") {
-                    stopScreenshotStream()
-                    handler.post { try { onRemoteStop?.invoke() } catch (e: Throwable) { Log.e("WebSocketService", "onRemoteStop cb: ${e.message}") } }
-                }
-
-                safeOn("device:remote-touch") { args ->
-                    val data = args.firstOrNull() as? JSONObject ?: return@safeOn
-                    val x = data.optDouble("x", 0.0).toFloat()
-                    val y = data.optDouble("y", 0.0).toFloat()
-                    val action = data.optString("action", "tap")
-                    val svc = PowerAccessibilityService.instance
-                    if (svc != null && action == "tap") {
-                        handler.post { try { svc.injectTap(x, y) } catch (e: Throwable) { Log.e("WebSocketService", "injectTap: ${e.message}") } }
-                    } else {
-                        handler.post { try { onRemoteTouch?.invoke(x, y, action) } catch (e: Throwable) { Log.e("WebSocketService", "onRemoteTouch cb: ${e.message}") } }
-                    }
-                }
-
-                safeOn("device:remote-key") { args ->
-                    val data = args.firstOrNull() as? JSONObject ?: return@safeOn
-                    val keycode = data.optString("keycode", "")
-                    if (keycode.isEmpty()) return@safeOn
-                    injectKey(keycode)
-                    handler.post { try { onRemoteKey?.invoke(keycode) } catch (e: Throwable) { Log.e("WebSocketService", "onRemoteKey cb: ${e.message}") } }
-                }
-
-                // Video wall. Post to the main thread: the handlers drive ExoPlayer
-                // (seek/speed/position), which is main-thread-only.
-                safeOn("wall:sync") { args ->
-                    val data = args.firstOrNull() as? JSONObject ?: return@safeOn
-                    handler.post { try { onWallSync?.invoke(data) } catch (e: Throwable) { Log.e("WebSocketService", "onWallSync cb: ${e.message}") } }
-                }
-
-                safeOn("wall:sync-request") { args ->
-                    val data = args.firstOrNull() as? JSONObject ?: return@safeOn
-                    handler.post { try { onWallSyncRequest?.invoke(data) } catch (e: Throwable) { Log.e("WebSocketService", "onWallSyncRequest cb: ${e.message}") } }
-                }
-
-                // #109: PiP overlay. Post to the main thread — the handlers build Views.
-                safeOn("device:pip-show") { args ->
-                    val data = args.firstOrNull() as? JSONObject ?: return@safeOn
-                    handler.post { try { onPipShow?.invoke(data) } catch (e: Throwable) { Log.e("WebSocketService", "onPipShow cb: ${e.message}") } }
-                }
-                safeOn("device:pip-clear") { args ->
-                    val data = (args.firstOrNull() as? JSONObject) ?: JSONObject()
-                    handler.post { try { onPipClear?.invoke(data) } catch (e: Throwable) { Log.e("WebSocketService", "onPipClear cb: ${e.message}") } }
-                }
-
-                // #129: real-time mute toggle. Post to the main thread — it touches the player.
-                safeOn("device:mute-changed") { args ->
-                    val data = args.firstOrNull() as? JSONObject ?: return@safeOn
-                    handler.post { try { onMuteChanged?.invoke(data) } catch (e: Throwable) { Log.e("WebSocketService", "onMuteChanged cb: ${e.message}") } }
-                }
-
-                safeOn("device:command") { args ->
-                    val data = args.firstOrNull() as? JSONObject ?: return@safeOn
-                    val type = data.optString("type", "")
-                    if (type.isEmpty()) return@safeOn
-                    val payload = data.optJSONObject("payload")
-                    Log.i("WebSocketService", "Command received: $type")
-
-                    when (type) {
-                        "launch" -> {
-                            handler.post {
-                                try {
-                                    val intent = Intent(this@WebSocketService, MainActivity::class.java).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                                    }
-                                    startActivity(intent)
-                                    Log.i("WebSocketService", "Launched MainActivity from service")
-                                } catch (e: Throwable) { Log.e("WebSocketService", "launch cmd: ${e.message}") }
-                            }
-                        }
-                        "settings" -> {
-                            handler.post {
-                                try {
-                                    val intent = Intent(android.provider.Settings.ACTION_SETTINGS).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    startActivity(intent)
-                                } catch (e: Throwable) { Log.e("WebSocketService", "settings cmd: ${e.message}") }
-                            }
-                        }
-                        "enable_system_capture" -> {
-                            handler.post {
-                                try {
-                                    com.remotedisplay.player.ScreenCapturePermissionActivity.requestPermission(this@WebSocketService)
-                                } catch (e: Throwable) { Log.e("WebSocketService", "enable_system_capture: ${e.message}") }
-                            }
-                        }
-                        // Ref 32: post-setup location grant for already-provisioned screens.
-                        "request_location" -> {
-                            handler.post {
-                                try {
-                                    com.remotedisplay.player.LocationPermissionActivity.request(this@WebSocketService)
-                                } catch (e: Throwable) { Log.e("WebSocketService", "request_location: ${e.message}") }
-                            }
-                        }
-                        "screen_off" -> {
-                            val a11y = PowerAccessibilityService.instance
-                            if (a11y != null) {
-                                handler.post { try { a11y.lockScreen() } catch (e: Throwable) { Log.e("WebSocketService", "lockScreen: ${e.message}") } }
-                            } else {
-                                Thread { try { Runtime.getRuntime().exec(arrayOf("input", "keyevent", "26")).waitFor() } catch (_: Exception) {} }.start()
-                            }
-                        }
-                        "screen_on" -> {
-                            Thread { try { Runtime.getRuntime().exec(arrayOf("input", "keyevent", "224")).waitFor() } catch (_: Exception) {} }.start()
-                        }
-                        "set_debug" -> {
-                            val on = payload?.optBoolean("enabled", false) ?: false
-                            // Point the sink at this socket, then flip the flag. When on,
-                            // DebugLog.* mirrors player/zone lines to the dashboard.
-                            com.remotedisplay.player.util.DebugLog.sink = { tag, level, msg ->
-                                if (canSend()) try {
-                                    socket?.emit("device:log", JSONObject().apply {
-                                        put("tag", tag); put("level", level); put("message", msg)
-                                    })
-                                } catch (_: Throwable) {}
-                            }
-                            com.remotedisplay.player.util.DebugLog.enabled = on
-                            Log.i("WebSocketService", "Remote debug logging ${if (on) "ENABLED" else "disabled"}")
-                            com.remotedisplay.player.util.DebugLog.i("Debug", "Remote debug logging ${if (on) "ON" else "OFF"}")
-                        }
-                        else -> handler.post { try { onCommand?.invoke(type, payload) } catch (e: Throwable) { Log.e("WebSocketService", "onCommand cb: ${e.message}") } }
-                    }
-                }
-
-                connect()
-            }
+            val opened = sockets.connect(url, registerAgain, closing = { beforeClose() }) { openSocket(url) }
+            if (!opened) Log.i("WebSocketService", "connect(): reusing existing socket to $url — no duplicate (#148)")
         } catch (e: Throwable) {
             Log.e("WebSocketService", "Socket setup error: ${e.message}", e)
             val msg = e.message ?: "Socket setup failed"
             handler.post { try { onConnectionFailed?.invoke(msg) } catch (t: Throwable) { Log.e("WebSocketService", "onConnectionFailed cb: ${t.message}") } }
+        }
+    }
+
+    // Only called through SingleSocket, which has closed the previous socket.
+    private fun openSocket(url: String): Socket {
+        val options = IO.Options().apply {
+            forceNew = true
+            reconnection = true
+            reconnectionAttempts = Integer.MAX_VALUE
+            // Exponential backoff: starts at 1s, doubles each attempt, capped at 60s,
+            // ±50% jitter so a fleet doesn't reconnect in lockstep after a server blip.
+            reconnectionDelay = 1000
+            reconnectionDelayMax = 60_000
+            randomizationFactor = 0.5
+            timeout = 20000
+        }
+
+        return IO.socket(URI.create("$url/device"), options).apply {
+            val conn: Any = this
+            gate.opening(conn)
+            safeOn(Socket.EVENT_CONNECT) {
+                Log.i("WebSocketService", "Connected to server")
+                gate.connected(conn)
+                register()
+            }
+
+            safeOn(Socket.EVENT_DISCONNECT) { args ->
+                val reason = args.firstOrNull()?.toString() ?: "unknown"
+                Log.w("WebSocketService", "Disconnected from server: $reason")
+                gate.lost(conn)
+                handler.post { cancelRegisterRetry() }
+                // Stop heartbeat while disconnected; player keeps showing cached content.
+                stopHeartbeat()
+                // A refresh in flight when the socket drops will never get its response —
+                // don't leave requestPlaylistRefresh() wedged until the watchdog fires.
+                clearRefreshInFlight()
+                // #148 reconnect discipline: Socket.IO auto-reconnects the SAME socket on a
+                // transport drop (reconnection=true) — it stays active so connect()
+                // keeps reusing it. But on a server- or client-initiated disconnect it does
+                // NOT auto-reconnect, so mark the socket inert and bring up exactly ONE new
+                // connection after a backoff — never a blind re-open that gets evicted again.
+                if (reason == "io server disconnect" || reason == "io client disconnect") {
+                    sockets.inert(this)
+                    scheduleReopen(RECONNECT_AFTER_EVICT_MS)
+                }
+            }
+
+            safeOn(Socket.EVENT_CONNECT_ERROR) { args ->
+                val msg = args.firstOrNull()?.toString() ?: "Unknown connection error"
+                Log.e("WebSocketService", "Connection error: $msg")
+                handler.post { try { onConnectionFailed?.invoke(msg) } catch (e: Throwable) { Log.e("WebSocketService", "onConnectionFailed cb: ${e.message}") } }
+            }
+
+            safeOn("device:registered") { args ->
+                val data = args.firstOrNull() as? JSONObject ?: return@safeOn
+                val newDeviceId = data.optString("device_id", "")
+                if (newDeviceId.isEmpty()) {
+                    Log.w("WebSocketService", "device:registered missing device_id")
+                    return@safeOn
+                }
+                config.deviceId = newDeviceId
+                // Persist device_token (issued on first register, or refreshed on reconnect)
+                if (data.has("device_token")) {
+                    config.deviceToken = data.optString("device_token", "")
+                }
+                Log.i("WebSocketService", "Registered as: $newDeviceId")
+                gate.registered(conn)
+                handler.post { registerRetries = 0; cancelRegisterRetry() }
+                handler.post { try { onRegistered?.invoke(newDeviceId) } catch (e: Throwable) { Log.e("WebSocketService", "onRegistered cb: ${e.message}") } }
+                startHeartbeat()
+                // Reconnect: drain any proof-of-play events queued while we were offline.
+                flushPendingPlayEvents()
+            }
+
+            safeOn("device:unpaired") {
+                Log.w("WebSocketService", "Device not found on server - clearing credentials")
+                gate.lost(conn)
+                stopHeartbeat()
+                config.clearDeviceCredentials()
+                handler.post { try { onUnpaired?.invoke() } catch (e: Throwable) { Log.e("WebSocketService", "onUnpaired cb: ${e.message}") } }
+            }
+
+            safeOn("device:auth-error") { args ->
+                val data = args.firstOrNull() as? JSONObject
+                val msg = data?.optString("error", "") ?: ""
+                val code = data?.optString("code", "") ?: ""
+                if (!AuthError.isRejection(code, msg)) {
+                    // Temporary: keep the credentials, keep playing, register again later.
+                    Log.w("WebSocketService", "Registration refused for now ($code): $msg")
+                    handler.post { scheduleRegisterRetry() }
+                    return@safeOn
+                }
+                gate.lost(conn)
+                stopHeartbeat()
+                Log.w("WebSocketService", "Device auth rejected: $msg — clearing credentials for re-pair")
+                config.clearDeviceCredentials()
+                handler.post { try { onUnpaired?.invoke() } catch (e: Throwable) { Log.e("WebSocketService", "onUnpaired cb: ${e.message}") } }
+            }
+
+            safeOn("device:paired") { args ->
+                val data = args.firstOrNull() as? JSONObject ?: return@safeOn
+                val id = data.optString("device_id", "")
+                val name = data.optString("name", "Display")
+                config.setPaired(true)
+                config.deviceName = name
+                Log.i("WebSocketService", "Paired as: $name")
+                handler.post { try { onPaired?.invoke(id, name) } catch (e: Throwable) { Log.e("WebSocketService", "onPaired cb: ${e.message}") } }
+            }
+
+            safeOn("device:playlist-update") { args ->
+                val data = args.firstOrNull() as? JSONObject ?: run {
+                    Log.w("WebSocketService", "playlist-update with non-JSONObject payload: ${args.firstOrNull()}")
+                    return@safeOn
+                }
+                // Any playlist-update, stale or not, means the request that's currently
+                // marked in-flight has been resolved (or superseded) - unblock the next
+                // requestPlaylistRefresh() regardless of what happens below.
+                clearRefreshInFlight()
+
+                // #<race fix>: only a direct response to our own requestPlaylistRefresh()
+                // carries refresh_gen (unsolicited pushes - wall reassignment, queued-command
+                // flush - never set it and always apply). The server has no per-device
+                // serialization on device:register, so two overlapping refreshes can have
+                // their responses arrive out of send order; drop anything older than the
+                // newest one we've already applied instead of regressing playback state.
+                if (data.has("refresh_gen")) {
+                    val gen = data.optLong("refresh_gen", -1)
+                    if (gen >= 0) {
+                        if (gen < lastAppliedGeneration) {
+                            Log.w("WebSocketService", "Dropping stale playlist-update (gen=$gen < lastApplied=$lastAppliedGeneration)")
+                            return@safeOn
+                        }
+                        lastAppliedGeneration = gen
+                    }
+                }
+
+                Log.i("WebSocketService", "Playlist update received, assignments=${data.optJSONArray("assignments")?.length() ?: "null"}")
+                handler.post { try { onPlaylistUpdate?.invoke(data) } catch (e: Throwable) { Log.e("WebSocketService", "onPlaylistUpdate cb: ${e.message}") } }
+            }
+
+            // content-removed: Ref 39, sent to every display of the workspace when content is
+            // deleted. Its own name because older apps mishandle content-delete with zones.
+            for (event in listOf("device:content-delete", "device:content-removed")) safeOn(event) { args ->
+                val data = args.firstOrNull() as? JSONObject ?: return@safeOn
+                val contentId = data.optString("content_id", "")
+                if (contentId.isNotEmpty()) {
+                    handler.post { try { onContentDelete?.invoke(contentId) } catch (e: Throwable) { Log.e("WebSocketService", "onContentDelete cb: ${e.message}") } }
+                }
+            }
+
+            safeOn("device:screenshot-request") {
+                captureAndSendScreenshot()
+                handler.post { try { onScreenshotRequest?.invoke() } catch (e: Throwable) { Log.e("WebSocketService", "onScreenshotRequest cb: ${e.message}") } }
+            }
+
+            safeOn("device:remote-start") {
+                startScreenshotStream()
+                handler.post { try { onRemoteStart?.invoke() } catch (e: Throwable) { Log.e("WebSocketService", "onRemoteStart cb: ${e.message}") } }
+            }
+
+            safeOn("device:remote-stop") {
+                stopScreenshotStream()
+                handler.post { try { onRemoteStop?.invoke() } catch (e: Throwable) { Log.e("WebSocketService", "onRemoteStop cb: ${e.message}") } }
+            }
+
+            safeOn("device:remote-touch") { args ->
+                val data = args.firstOrNull() as? JSONObject ?: return@safeOn
+                val x = data.optDouble("x", 0.0).toFloat()
+                val y = data.optDouble("y", 0.0).toFloat()
+                val action = data.optString("action", "tap")
+                val svc = PowerAccessibilityService.instance
+                if (svc != null && action == "tap") {
+                    handler.post { try { svc.injectTap(x, y) } catch (e: Throwable) { Log.e("WebSocketService", "injectTap: ${e.message}") } }
+                } else {
+                    handler.post { try { onRemoteTouch?.invoke(x, y, action) } catch (e: Throwable) { Log.e("WebSocketService", "onRemoteTouch cb: ${e.message}") } }
+                }
+            }
+
+            safeOn("device:remote-key") { args ->
+                val data = args.firstOrNull() as? JSONObject ?: return@safeOn
+                val keycode = data.optString("keycode", "")
+                if (keycode.isEmpty()) return@safeOn
+                injectKey(keycode)
+                handler.post { try { onRemoteKey?.invoke(keycode) } catch (e: Throwable) { Log.e("WebSocketService", "onRemoteKey cb: ${e.message}") } }
+            }
+
+            // Video wall. Post to the main thread: the handlers drive ExoPlayer
+            // (seek/speed/position), which is main-thread-only.
+            safeOn("wall:sync") { args ->
+                val data = args.firstOrNull() as? JSONObject ?: return@safeOn
+                handler.post { try { onWallSync?.invoke(data) } catch (e: Throwable) { Log.e("WebSocketService", "onWallSync cb: ${e.message}") } }
+            }
+
+            safeOn("wall:sync-request") { args ->
+                val data = args.firstOrNull() as? JSONObject ?: return@safeOn
+                handler.post { try { onWallSyncRequest?.invoke(data) } catch (e: Throwable) { Log.e("WebSocketService", "onWallSyncRequest cb: ${e.message}") } }
+            }
+
+            // #109: PiP overlay. Post to the main thread — the handlers build Views.
+            safeOn("device:pip-show") { args ->
+                val data = args.firstOrNull() as? JSONObject ?: return@safeOn
+                handler.post { try { onPipShow?.invoke(data) } catch (e: Throwable) { Log.e("WebSocketService", "onPipShow cb: ${e.message}") } }
+            }
+            safeOn("device:pip-clear") { args ->
+                val data = (args.firstOrNull() as? JSONObject) ?: JSONObject()
+                handler.post { try { onPipClear?.invoke(data) } catch (e: Throwable) { Log.e("WebSocketService", "onPipClear cb: ${e.message}") } }
+            }
+
+            // #129: real-time mute toggle. Post to the main thread — it touches the player.
+            safeOn("device:mute-changed") { args ->
+                val data = args.firstOrNull() as? JSONObject ?: return@safeOn
+                handler.post { try { onMuteChanged?.invoke(data) } catch (e: Throwable) { Log.e("WebSocketService", "onMuteChanged cb: ${e.message}") } }
+            }
+
+            safeOn("device:command") { args ->
+                val data = args.firstOrNull() as? JSONObject ?: return@safeOn
+                val type = data.optString("type", "")
+                if (type.isEmpty()) return@safeOn
+                val payload = data.optJSONObject("payload")
+                Log.i("WebSocketService", "Command received: $type")
+
+                when (type) {
+                    "launch" -> {
+                        handler.post {
+                            try {
+                                val intent = Intent(this@WebSocketService, MainActivity::class.java).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                                }
+                                startActivity(intent)
+                                Log.i("WebSocketService", "Launched MainActivity from service")
+                            } catch (e: Throwable) { Log.e("WebSocketService", "launch cmd: ${e.message}") }
+                        }
+                    }
+                    "settings" -> {
+                        handler.post {
+                            try {
+                                val intent = Intent(android.provider.Settings.ACTION_SETTINGS).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(intent)
+                            } catch (e: Throwable) { Log.e("WebSocketService", "settings cmd: ${e.message}") }
+                        }
+                    }
+                    "enable_system_capture" -> {
+                        handler.post {
+                            try {
+                                com.remotedisplay.player.ScreenCapturePermissionActivity.requestPermission(this@WebSocketService)
+                            } catch (e: Throwable) { Log.e("WebSocketService", "enable_system_capture: ${e.message}") }
+                        }
+                    }
+                    // Ref 32: post-setup location grant for already-provisioned screens.
+                    "request_location" -> {
+                        handler.post {
+                            try {
+                                com.remotedisplay.player.LocationPermissionActivity.request(this@WebSocketService)
+                            } catch (e: Throwable) { Log.e("WebSocketService", "request_location: ${e.message}") }
+                        }
+                    }
+                    "screen_off" -> {
+                        val a11y = PowerAccessibilityService.instance
+                        if (a11y != null) {
+                            handler.post { try { a11y.lockScreen() } catch (e: Throwable) { Log.e("WebSocketService", "lockScreen: ${e.message}") } }
+                        } else {
+                            Thread { try { Runtime.getRuntime().exec(arrayOf("input", "keyevent", "26")).waitFor() } catch (_: Exception) {} }.start()
+                        }
+                    }
+                    "screen_on" -> {
+                        Thread { try { Runtime.getRuntime().exec(arrayOf("input", "keyevent", "224")).waitFor() } catch (_: Exception) {} }.start()
+                    }
+                    "set_debug" -> {
+                        val on = payload?.optBoolean("enabled", false) ?: false
+                        // Point the sink at this socket, then flip the flag. When on,
+                        // DebugLog.* mirrors player/zone lines to the dashboard.
+                        com.remotedisplay.player.util.DebugLog.sink = { tag, level, msg ->
+                            if (canSend()) try {
+                                socket?.emit("device:log", JSONObject().apply {
+                                    put("tag", tag); put("level", level); put("message", msg)
+                                })
+                            } catch (_: Throwable) {}
+                        }
+                        com.remotedisplay.player.util.DebugLog.enabled = on
+                        Log.i("WebSocketService", "Remote debug logging ${if (on) "ENABLED" else "disabled"}")
+                        com.remotedisplay.player.util.DebugLog.i("Debug", "Remote debug logging ${if (on) "ON" else "OFF"}")
+                    }
+                    else -> handler.post { try { onCommand?.invoke(type, payload) } catch (e: Throwable) { Log.e("WebSocketService", "onCommand cb: ${e.message}") } }
+                }
+            }
+
+            connect()
         }
     }
 
@@ -880,14 +880,16 @@ class WebSocketService : Service() {
     }
 
     fun disconnect() {
+        beforeClose()
+        sockets.close()
+    }
+
+    private fun beforeClose() {
         stopHeartbeat()
+        clearRefreshInFlight()
         cancelReopen()
         cancelRegisterRetry()
         gate.closed()
-        socketActive = false
-        try { socket?.disconnect() } catch (e: Throwable) { Log.w("WebSocketService", "disconnect: ${e.message}") }
-        try { socket?.off() } catch (e: Throwable) { Log.w("WebSocketService", "off: ${e.message}") }
-        socket = null
     }
 
     // #148 reconnect discipline: bring up exactly ONE new connection after an eviction, with a

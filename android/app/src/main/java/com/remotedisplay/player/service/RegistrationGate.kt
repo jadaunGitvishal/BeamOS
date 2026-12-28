@@ -31,6 +31,9 @@ class RegistrationGate {
     /** Disconnected, rejected or removed from the server. */
     @Synchronized fun lost(conn: Any) { if (conn === current) open = false }
 
+    /** False for a socket that was replaced or closed: its late events must be ignored. */
+    @Synchronized fun isCurrent(conn: Any): Boolean = conn === current
+
     @Synchronized fun closed() { current = null; open = false }
 
     @Synchronized fun isOpen(conn: Any?): Boolean = open && conn != null && conn === current
