@@ -18,6 +18,7 @@
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -49,7 +50,7 @@ const savedSettings = new Map();
 
 async function addUser(key, extra = {}) {
   U[key] = id(`u-${key}`);
-  await db.prepare('INSERT INTO users (id, email, name) VALUES (?, ?, ?)').run(U[key], mailOf(key), `RR ${key}`);
+  await insertUser(db, { id: U[key], email: mailOf(key), name: `RR ${key}` });
   if (extra.deactivated) await db.prepare('UPDATE users SET deactivated_at = ? WHERE id = ?').run(T(2026, 8, 1), U[key]);
   if (extra.optOut) await db.prepare('UPDATE users SET email_alerts = 0 WHERE id = ?').run(U[key]);
 }

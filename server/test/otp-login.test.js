@@ -9,6 +9,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, updateUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -62,11 +63,7 @@ async function mkUser({ role = 'user', provider = 'local', verified = true, pass
   const phone = randPhone();
   otp.allowNumber(phone);
   const email = `${id}@otp-login.local`;
-  await run(
-    `INSERT INTO users (id, email, name, password_hash, auth_provider, role, plan_id, phone)
-     VALUES (?, ?, ?, ?, ?, ?, 'enterprise', ?)`,
-    id, email, name, password && provider === 'local' ? bcrypt.hashSync(PASSWORD, 4) : null, provider, role, phone,
-  );
+  await insertUser(app.db, { id, email, name, password_hash: password && provider === 'local' ? bcrypt.hashSync(PASSWORD, 4) : null, auth_provider: provider, role, plan_id: 'enterprise', phone });
   users.push(id);
   if (verified) await markVerified(app.db, id);
   return { id, email, phone };
@@ -282,7 +279,7 @@ test('codes: a changed number or sender voids a code already sent', async () => 
   const u = await mkUser();
   let id = await ask(u.phone);
   const next = randPhone();
-  await run('UPDATE users SET phone = ? WHERE id = ?', next, u.id);
+  await updateUser(app.db, u.id, { phone: next });
   assert.equal((await post('/api/auth/otp/verify', { request_id: id, code: CODE })).status, 401);
   otp.allowNumber(next);
   id = await ask(next);
@@ -370,9 +367,9 @@ test('verifying: someone else\'s request, a missing number, a number the dummy m
   assert.equal((await post('/api/auth/phone/verify', { request_id: sent.body.request_id, code: CODE }, tb)).status, 400);
   assert.equal((await row('SELECT phone_verified_at FROM users WHERE id = ?', b.id)).phone_verified_at, null);
 
-  await run('UPDATE users SET phone = NULL WHERE id = ?', b.id);
+  await updateUser(app.db, b.id, { phone: null });
   assert.equal((await post('/api/auth/phone/send-code', {}, tb)).body.code, 'PHONE_MISSING');
-  await run('UPDATE users SET phone = ? WHERE id = ?', randPhone(), b.id);
+  await updateUser(app.db, b.id, { phone: randPhone() });
   assert.equal((await post('/api/auth/phone/send-code', {}, tb)).body.code, 'OTP_NUMBER_NOT_ALLOWED');
 
   const { generateToken } = require('../middleware/auth');

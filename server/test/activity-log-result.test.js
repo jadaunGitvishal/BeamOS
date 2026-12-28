@@ -12,6 +12,7 @@
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const { db } = require('../db/database');
 const { logActivity, auditOrWarn } = require('../services/activity');
@@ -26,8 +27,7 @@ let orgId;
 before(async () => {
   userId = `${P}-user`;
   orgId = crypto.randomUUID();
-  await db.prepare("INSERT INTO users (id, email, name, password_hash, auth_provider, role) VALUES (?, ?, ?, 'x', 'local', 'user')")
-    .run(userId, `${P.toLowerCase()}@x.local`, P);
+  await insertUser(db, { id: userId, email: `${P.toLowerCase()}@x.local`, name: P, password_hash: 'x', auth_provider: 'local', role: 'user' });
   await db.prepare('INSERT INTO organizations (id, name, owner_user_id) VALUES (?, ?, ?)').run(orgId, `${P} Org`, userId);
 });
 

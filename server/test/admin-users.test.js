@@ -12,6 +12,7 @@
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, usersWhereEmail, emailCode } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
 
@@ -30,8 +31,7 @@ const tokens = {};
 
 async function seedUser(key, role = 'user') {
   const u = { id: id(`u-${key}`), email: email(key), role };
-  await db.prepare("INSERT INTO users (id, email, name, password_hash, auth_provider, role) VALUES (?, ?, ?, 'x', 'local', ?)")
-    .run(u.id, u.email, key, role);
+  await insertUser(db, { id: u.id, email: u.email, name: key, password_hash: 'x', auth_provider: 'local', role });
   return u;
 }
 const addWsMember = (wsId, userId, role) =>
@@ -51,7 +51,10 @@ async function waitForRow(sql, ...params) {
 // This file's rows: prefixed ids / emails / org names, and everything inside its orgs.
 const OWN_ORGS = `SELECT id FROM organizations WHERE id LIKE '${P}-%' OR name LIKE '${P} %'`;
 const OWN_WS = `SELECT id FROM workspaces WHERE id LIKE '${P}-%' OR organization_id IN (${OWN_ORGS})`;
-const OWN_USERS = `SELECT id FROM users WHERE id LIKE '${P}-%' OR email LIKE '${E}-%'`;
+// Accounts made through the API have ids of their own, and an encrypted email can't be found
+// with LIKE: withOwn() fills in their ids where a query says API_USERS.
+const OWN_USERS = `SELECT id FROM users WHERE id LIKE '${P}-%' OR id IN (API_USERS)`;
+const withOwn = async (sql) => sql.replaceAll('API_USERS', ["''", ...(await usersWhereEmail(db, (e) => e.startsWith(`${E}-`))).map((u) => `'${u.id}'`)].join(', '));
 // Row counts OUTSIDE this file's data, in every table these tests write or delete in.
 const OUTSIDE = {
   users: `SELECT COUNT(*) AS c FROM users WHERE id NOT IN (${OWN_USERS})`,
@@ -63,7 +66,7 @@ const OUTSIDE = {
 };
 async function outsideCounts() {
   const o = {};
-  for (const [t, sql] of Object.entries(OUTSIDE)) o[t] = await count(sql);
+  for (const [t, sql] of Object.entries(OUTSIDE)) o[t] = await count(await withOwn(sql));
   return o;
 }
 let outsideBefore;
@@ -115,9 +118,9 @@ test.after(async () => {
   try {
     if (app) {
       await db.prepare(`DELETE FROM organizations WHERE id IN (SELECT id FROM (${OWN_ORGS}) o)`).run();
-      await db.prepare(`DELETE FROM workspace_members WHERE user_id IN (SELECT id FROM (${OWN_USERS}) u)`).run();
-      await db.prepare(`DELETE FROM organization_members WHERE user_id IN (SELECT id FROM (${OWN_USERS}) u)`).run();
-      await db.prepare('DELETE FROM users WHERE id LIKE ? OR email LIKE ?').run(`${P}-%`, `${E}-%`);
+      await db.prepare(await withOwn(`DELETE FROM workspace_members WHERE user_id IN (SELECT id FROM (${OWN_USERS}) u)`)).run();
+      await db.prepare(await withOwn(`DELETE FROM organization_members WHERE user_id IN (SELECT id FROM (${OWN_USERS}) u)`)).run();
+      await db.prepare(await withOwn(`DELETE FROM users WHERE id LIKE '${P}-%' OR id IN (API_USERS)`)).run();
     }
   } finally {
     if (app) await app.stop(); else await db.close();
@@ -146,7 +149,7 @@ test('platform_admin can create a user (201); response omits password/hash; memb
   assert.ok(!('password' in body), 'response must not include password');
   assert.ok(!('password_hash' in body), 'response must not include hash');
 
-  const row = await db.prepare('SELECT * FROM users WHERE email = ?').get(email('created'));
+  const row = await db.prepare('SELECT * FROM users WHERE email_lookup = ?').get(emailCode(email('created')));
   assert.ok(row && row.password_hash && row.password_hash !== 'TempPass123', 'password is hashed, not plaintext');
   const mem = await db.prepare('SELECT * FROM workspace_members WHERE workspace_id = ? AND user_id = ?').get(WS_A, row.id);
   assert.equal(mem.role, 'workspace_editor');
@@ -163,20 +166,20 @@ test('duplicate email returns 409 and does not overwrite', async () => {
   const res = await post('/api/admin/users', tokens.admin, newUserBody({ password: 'Different999' }));
   assert.equal(res.status, 409);
   // original hash unchanged
-  const row = await db.prepare('SELECT password_hash FROM users WHERE email = ?').get(email('created'));
+  const row = await db.prepare('SELECT password_hash FROM users WHERE email_lookup = ?').get(emailCode(email('created')));
   assert.ok(bcrypt.compareSync('TempPass123', row.password_hash), 'existing password untouched');
 });
 
 test('non-admin user is denied (403)', async () => {
   const res = await post('/api/admin/users', tokens.regular, newUserBody({ email: email('x1') }));
   assert.equal(res.status, 403);
-  assert.equal(await count('SELECT COUNT(*) AS c FROM users WHERE email = ?', email('x1')), 0);
+  assert.equal(await count('SELECT COUNT(*) AS c FROM users WHERE email_lookup = ?', emailCode(email('x1'))), 0);
 });
 
 test('platform_operator is denied from Add User (403) - user mgmt is owner-only', async () => {
   const res = await post('/api/admin/users', tokens.operator, newUserBody({ email: email('x2') }));
   assert.equal(res.status, 403);
-  assert.equal(await count('SELECT COUNT(*) AS c FROM users WHERE email = ?', email('x2')), 0);
+  assert.equal(await count('SELECT COUNT(*) AS c FROM users WHERE email_lookup = ?', emailCode(email('x2'))), 0);
 });
 
 test('org_admin can create in their own org but NOT another org', async () => {
@@ -185,7 +188,7 @@ test('org_admin can create in their own org but NOT another org', async () => {
 
   const denied = await post('/api/admin/users', tokens.orgAdminA, newUserBody({ email: email('in-b'), workspaceId: WS_B }));
   assert.equal(denied.status, 403);
-  assert.equal(await count('SELECT COUNT(*) AS c FROM users WHERE email = ?', email('in-b')), 0);
+  assert.equal(await count('SELECT COUNT(*) AS c FROM users WHERE email_lookup = ?', emailCode(email('in-b'))), 0);
 });
 
 test('validation: bad email 400, bad role 400, short password 400, missing workspace 404', async () => {
@@ -211,7 +214,7 @@ test('must_change_password lifecycle: set on create, surfaced on login, cleared 
   assert.equal(meRes.status, 200);
   const meBody = await meRes.json();
   assert.equal(meBody.must_change_password, 0, '/me response shows the flag cleared');
-  const row = await db.prepare('SELECT must_change_password FROM users WHERE email = ?').get(email('created'));
+  const row = await db.prepare('SELECT must_change_password FROM users WHERE email_lookup = ?').get(emailCode(email('created')));
   assert.equal(row.must_change_password, 0, 'flag cleared in the DB');
 });
 

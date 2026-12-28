@@ -26,6 +26,7 @@ process.env.DATA_DIR = path.join(os.tmpdir(), 'st-do-qr-' + crypto.randomBytes(4
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const sharp = require('sharp');
 const jsQR = require('jsqr');
 const archiver = require('archiver');
@@ -85,9 +86,9 @@ function writeFixtureApk(apkPath) {
 test.before(async () => {
   app = await startInProcessApp({ only: ['/api/provisioning'] });
   const run = (sql, ...p) => app.db.prepare(sql).run(...p);
-  const user = "INSERT INTO users (id, email, name, password_hash, auth_provider, role) VALUES (?, ?, ?, NULL, 'local', 'user')";
-  await run(user, ID.admin, `${ID.admin}@t.test`, ID.admin);
-  await run(user, ID.viewer, `${ID.viewer}@t.test`, ID.viewer);
+  const user = (id, email, name) => insertUser(app.db, { id, email, name, auth_provider: 'local', role: 'user' });
+  await user(ID.admin, `${ID.admin}@t.test`, ID.admin);
+  await user(ID.viewer, `${ID.viewer}@t.test`, ID.viewer);
   await run("INSERT INTO organizations (id, name, owner_user_id, plan_id, subscription_status) VALUES (?, ?, ?, 'enterprise', 'active')", ID.orgA, `${P} Org A`, ID.admin);
   await run('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)', ID.wsA, ID.orgA, 'Workspace A');
   await run("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_admin')", ID.wsA, ID.admin);

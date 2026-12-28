@@ -6,6 +6,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 
 const { db, initDb } = require('../db/database');
@@ -17,8 +18,7 @@ const orgIds = [];
 
 async function mkUser(role = 'user') {
   const id = crypto.randomUUID();
-  await db.prepare('INSERT INTO users (id, email, name, role) VALUES (?, ?, ?, ?)')
-    .run(id, `ssopolicy-${randTag()}@policy.local`, 'policy test', role);
+  await insertUser(db, { id, email: `ssopolicy-${randTag()}@policy.local`, name: 'policy test', role });
   userIds.push(id);
   return { id, role };
 }

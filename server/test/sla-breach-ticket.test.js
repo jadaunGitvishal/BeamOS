@@ -17,6 +17,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, sqliteColumns } = require('./helpers/pii-rows');
 const Database = require('better-sqlite3');
 
 process.env.JWT_SECRET = 'test-secret-sla-breach-ticket';
@@ -24,7 +25,7 @@ process.env.JWT_SECRET = 'test-secret-sla-breach-ticket';
 const db = new Database(':memory:');
 db.function('UNIX_TIMESTAMP', () => Math.floor(Date.now() / 1000));
 db.exec(`
-  CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT DEFAULT '', role TEXT NOT NULL DEFAULT 'user');
+  CREATE TABLE users (id TEXT PRIMARY KEY, ${sqliteColumns('users')}, role TEXT NOT NULL DEFAULT 'user');
   CREATE TABLE organizations (id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_user_id TEXT NOT NULL);
   CREATE TABLE workspaces (id TEXT PRIMARY KEY, organization_id TEXT NOT NULL, name TEXT NOT NULL);
   CREATE TABLE workspace_members (
@@ -38,7 +39,7 @@ db.exec(`
   CREATE TABLE app_settings (\`key\` TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER DEFAULT 0);
   CREATE TABLE outage_escalations (
     id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
-    outage_start INTEGER NOT NULL, alerted_at INTEGER NOT NULL DEFAULT 0, recipient_email TEXT NOT NULL,
+    outage_start INTEGER NOT NULL, alerted_at INTEGER NOT NULL DEFAULT 0, recipient_email_enc TEXT NOT NULL,
     UNIQUE (device_id, outage_start)
   );
   CREATE TABLE tickets (
@@ -61,7 +62,7 @@ const { autoCreateBreachTickets } = require('../services/sla-breach-ticket');
 // --- fixtures ----------------------------------------------------------
 db.prepare("INSERT INTO organizations (id,name,owner_user_id) VALUES ('org','Org','u-a')").run();
 db.prepare("INSERT INTO workspaces (id,organization_id,name) VALUES ('ws','org','Lobby WS')").run();
-db.prepare("INSERT INTO users (id,email,name,role) VALUES ('u-a','a@corp.test','Amy','user')").run();
+insertUser(db, { id: 'u-a', email: 'a@corp.test', name: 'Amy', role: 'user' });
 db.prepare("INSERT INTO workspace_members (workspace_id,user_id,role) VALUES ('ws','u-a','workspace_admin')").run();
 db.prepare("INSERT INTO devices (id,workspace_id,name) VALUES ('dev1','ws','Front Lobby Screen')").run();
 db.prepare("INSERT INTO devices (id,workspace_id,name) VALUES ('dev-short','ws','Break Room')").run();

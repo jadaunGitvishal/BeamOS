@@ -33,6 +33,11 @@ class PiiCryptoError extends Error {
 const fail = (code, message) => { throw new PiiCryptoError(code, message); };
 const badSettings = (message) => fail('PII_BAD_SETTINGS', message);
 
+// Keys for tests and GitHub checks (test/helpers/pii-test-keys.js) are 32 bytes that start with
+// this text. They are public, so a production server refuses them.
+const TEST_ONLY = Buffer.from('TEST-ONLY-');
+const isTestOnly = (key) => key.subarray(0, TEST_ONLY.length).equals(TEST_ONLY);
+
 // 32 bytes as 64 hex characters, base64 or base64url. null when it is anything else.
 function parseKey(raw) {
   const s = String(raw).trim();
@@ -41,19 +46,25 @@ function parseKey(raw) {
   return Buffer.from(s, 'base64url');   // node accepts both alphabets
 }
 
-// Reads the three settings. null when none is set; throws when they are not usable.
+// Reads the three settings. Throws when one is missing or not usable.
 //   otherKeys: [{ name, key }] keys the server uses for something else.
-function parseSettings({ encryptionKeys, activeKeyId, lookupKey }, otherKeys = []) {
+//   production: refuse the test-only keys.
+function parseSettings({ encryptionKeys, activeKeyId, lookupKey }, otherKeys = [], { production = false } = {}) {
   const settings = { PII_ENCRYPTION_KEYS: encryptionKeys, PII_ACTIVE_KEY_ID: activeKeyId, PII_LOOKUP_KEY: lookupKey };
   const text = Object.fromEntries(Object.entries(settings).map(([name, v]) => [name, String(v || '').trim()]));
   const missing = Object.keys(text).filter((name) => !text[name]);
-  if (missing.length === 3) return null;
+  if (missing.length === 3) {
+    fail('PII_NOT_CONFIGURED', 'PII_ENCRYPTION_KEYS, PII_ACTIVE_KEY_ID and PII_LOOKUP_KEY are not set. They are required: BeamOS saves '
+      + 'names, emails and phone numbers only encrypted. If this database was used with keys before, set those. '
+      + 'For a first setup, "node scripts/generate-pii-keys.js <keyId>" in server/ makes them. See docs/encryption.md, section 4d');
+  }
   if (missing.length) badSettings(`${missing.join(' and ')} must be set too: the PII_* settings work only together`);
 
   // Entries are named by position: a mistyped entry could have the key where the ID belongs.
   const keys = new Map();
   const used = otherKeys.map(({ name, key }) => ({ name, key }));
   const claim = (name, key) => {
+    if (production && isTestOnly(key)) badSettings(`${name} is a public test-only key. Never use it in production: make your own with scripts/generate-pii-keys.js`);
     const same = used.find((u) => u.key.equals(key));
     if (same) badSettings(`${name} is the same key as ${same.name}: every key needs its own value`);
     used.push({ name, key });
@@ -84,9 +95,8 @@ const NORMALIZERS = {
   phone: (v) => (looksLikePhone(v) ? normalizePhone(v) : null),
 };
 
-// parsed: what parseSettings returned (null = not set up: every call with a value throws).
+// parsed: what parseSettings returned.
 function createPiiCrypto(parsed) {
-  const ready = () => parsed || fail('PII_NOT_CONFIGURED', 'PII encryption is not set up (PII_ENCRYPTION_KEYS, PII_ACTIVE_KEY_ID, PII_LOOKUP_KEY)');
   const checkContext = (context) => {
     if (typeof context !== 'string' || !CONTEXT.test(context)) fail('PII_BAD_INPUT', 'the context must be "table.column"');
   };
@@ -99,7 +109,7 @@ function createPiiCrypto(parsed) {
 
   function encryptWith(keyId, value, context) {
     const iv = crypto.randomBytes(IV_BYTES);
-    const cipher = crypto.createCipheriv('aes-256-gcm', ready().keys.get(keyId), iv, { authTagLength: TAG_BYTES });
+    const cipher = crypto.createCipheriv('aes-256-gcm', parsed.keys.get(keyId), iv, { authTagLength: TAG_BYTES });
     cipher.setAAD(aad(keyId, context));
     const data = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
     return `${VERSION}:${keyId}:${Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64url')}`;
@@ -109,13 +119,13 @@ function createPiiCrypto(parsed) {
     checkContext(context);
     if (value === null || value === undefined) return null;
     checkText(value);
-    return encryptWith(ready().activeKeyId, value, context);
+    return encryptWith(parsed.activeKeyId, value, context);
   }
 
   function decrypt(stored, context) {
     checkContext(context);
     if (stored === null || stored === undefined) return null;
-    const { keys } = ready();
+    const { keys } = parsed;
     const parts = typeof stored === 'string' ? stored.split(':') : [];
     const [version, keyId, data] = parts;
     if (parts.length !== 3 || version !== VERSION || !KEY_ID.test(keyId)) fail('PII_MALFORMED', `not an encrypted value (${context})`);
@@ -134,7 +144,7 @@ function createPiiCrypto(parsed) {
     }
   }
 
-  const code = (type, text) => crypto.createHmac('sha256', ready().lookupKey).update(`${VERSION}:${type}:${text}`, 'utf8').digest('hex');
+  const code = (type, text) => crypto.createHmac('sha256', parsed.lookupKey).update(`${VERSION}:${type}:${text}`, 'utf8').digest('hex');
 
   function lookup(value, type) {
     if (!Object.hasOwn(NORMALIZERS, type)) fail('PII_BAD_INPUT', `lookup type must be one of: ${Object.keys(NORMALIZERS).join(', ')}`);
@@ -150,16 +160,15 @@ function createPiiCrypto(parsed) {
     decrypt,
     lookup,
     // For lib/pii-key-check.js.
-    configured: !!parsed,
-    keyIds: parsed ? [...parsed.keys.keys()] : [],
-    activeKeyId: parsed ? parsed.activeKeyId : null,
+    keyIds: [...parsed.keys.keys()],
+    activeKeyId: parsed.activeKeyId,
     encryptWith,
     lookupCheck: () => code('key-check', 'beamos'),
   };
 }
 
 // The server's own instance, from the environment. Made on first use; lib/pii-key-check.js
-// makes it at startup, so bad settings stop the start.
+// makes it at startup, so missing or bad settings stop the start.
 let instance = null;
 function piiCrypto() {
   if (!instance) {
@@ -173,7 +182,7 @@ function piiCrypto() {
       encryptionKeys: config.piiEncryptionKeys,
       activeKeyId: config.piiActiveKeyId,
       lookupKey: config.piiLookupKey,
-    }, otherKeys));
+    }, otherKeys, { production: process.env.NODE_ENV === 'production' }));
   }
   return instance;
 }

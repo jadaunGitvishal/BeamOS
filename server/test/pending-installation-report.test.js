@@ -24,6 +24,7 @@
 const { test, describe, before, after } = require('node:test');
 const express = require('express');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -72,11 +73,12 @@ async function restoreSettings() {
 
 before(async () => {
   await captureSettings();
-  await db.prepare('INSERT INTO users (id, email, name) VALUES (?, ?, ?)').run(id('u-admin1'), email('admin1'), 'WS1 Admin');
-  await db.prepare('INSERT INTO users (id, email, name) VALUES (?, ?, ?)').run(id('u-admin2'), email('admin2'), 'WS2 Admin');
-  await db.prepare('INSERT INTO users (id, email, name) VALUES (?, ?, ?)').run(id('u-installer'), email('installer'), 'Field Installer');
-  await db.prepare('INSERT INTO users (id, email, name) VALUES (?, ?, ?)').run(id('u-viewer'), email('viewer'), 'WS1 Viewer');
-  await db.prepare('INSERT INTO users (id, email, name) VALUES (?, ?, ?)').run(id('u-noemail'), '', 'No Email Installer');
+  await insertUser(db, { id: id('u-admin1'), email: email('admin1'), name: 'WS1 Admin' });
+  await insertUser(db, { id: id('u-admin2'), email: email('admin2'), name: 'WS2 Admin' });
+  await insertUser(db, { id: id('u-installer'), email: email('installer'), name: 'Field Installer' });
+  await insertUser(db, { id: id('u-viewer'), email: email('viewer'), name: 'WS1 Viewer' });
+  await insertUser(db, { id: id('u-noemail'), email: email('noemail'), name: 'No Email Installer' });
+  await db.prepare("UPDATE users SET email_enc = 'damaged' WHERE id = ?").run(id('u-noemail')); // no email to send to
 
   await db.prepare('INSERT INTO organizations (id, name, owner_user_id) VALUES (?, ?, ?)').run(id('org'), `${RID} Org`, id('u-admin1'));
   await db.prepare('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)').run(id('ws1'), id('org'), `${RID} WS One`);
@@ -335,11 +337,11 @@ describe('Ref 48 Stage B — live pending-installations endpoint + admin cadence
   let base, server;
 
   before(async () => {
-    await db.prepare('INSERT INTO users (id, email, name, role) VALUES (?, ?, ?, ?)').run(id('u-viewer'), id('viewer') + '@t.test', 'WS1 Viewer', 'user');
-    await db.prepare('INSERT INTO users (id, email, name, role) VALUES (?, ?, ?, ?)').run(id('u-admin1'), id('admin1') + '@t.test', 'WS1 Admin', 'user');
-    await db.prepare('INSERT INTO users (id, email, name, role) VALUES (?, ?, ?, ?)').run(id('u-admin2'), id('admin2') + '@t.test', 'WS2 Admin', 'user');
-    await db.prepare('INSERT INTO users (id, email, name, role) VALUES (?, ?, ?, ?)').run(id('u-plat'), id('plat') + '@t.test', 'Platform Admin', 'platform_admin');
-    await db.prepare('INSERT INTO users (id, email, name, role) VALUES (?, ?, ?, ?)').run(id('u-nows'), id('nows') + '@t.test', 'No Workspace', 'user');
+    await insertUser(db, { id: id('u-viewer'), email: id('viewer') + '@t.test', name: 'WS1 Viewer', role: 'user' });
+    await insertUser(db, { id: id('u-admin1'), email: id('admin1') + '@t.test', name: 'WS1 Admin', role: 'user' });
+    await insertUser(db, { id: id('u-admin2'), email: id('admin2') + '@t.test', name: 'WS2 Admin', role: 'user' });
+    await insertUser(db, { id: id('u-plat'), email: id('plat') + '@t.test', name: 'Platform Admin', role: 'platform_admin' });
+    await insertUser(db, { id: id('u-nows'), email: id('nows') + '@t.test', name: 'No Workspace', role: 'user' });
 
     await db.prepare('INSERT INTO organizations (id, name, owner_user_id) VALUES (?, ?, ?)').run(id('org'), `${RID} Org`, id('u-admin1'));
     await db.prepare('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)').run(id('ws1'), id('org'), `${RID} WS One`);

@@ -138,9 +138,11 @@ code is concerned**. That includes:
 - proof-of-play
 - tickets
 - field-visit photos and locations
-- user names, emails and phones (also when encrypted copies exist next to them, §4d)
-- the audit log
-- backups
+- the audit log, and organization names
+- backups (apart from the values that are encrypted in the database)
+
+User names, emails and phone numbers **are** encrypted (§4d), but some also appear in the
+places above: see ["Personal data in other places"](#personal-data-in-other-places).
 
 Encrypting these at rest is the job of the layers underneath. Each deployment
 has to enable them:
@@ -359,8 +361,7 @@ Encrypting the database's files remains an infrastructure control (§2c).
   envelope-encryption scheme.
 - There is **one** data-encryption key, used by `lib/secretbox.js` for the
   three fields in §2a. It is resolved **once at start-up** and held in
-  process memory. Personal data has its own keys, prepared but not in use yet
-  (§4d).
+  process memory. Personal data has its own keys (§4d).
 
 It comes from one of two sources ([`lib/secretbox.js`](../server/lib/secretbox.js)).
 The boot log says which one is active (the label only, never the key):
@@ -454,12 +455,10 @@ so no plaintext was printed). The results were identical.
 
 ### 4d. Keys for personal data (`PII_*`)
 
-> **State today: the readable values still exist.** With the keys set, BeamOS stores an
-> encrypted copy next to each readable value, and reads **only the copies**: for sign-in,
-> search, screens, reports, exports and emails. The readable values are still written, but
-> nothing uses them. So this **doesn't protect personal data yet**: whoever can read the
-> database or a backup can still read it (§2c). Removing the readable values is the next
-> step.
+Names, emails and phone numbers are in the database **only encrypted**. The keys are
+required: without them the server and its scripts refuse to start. BeamOS never makes keys
+by itself, and has no default ones. An older database has to be converted once: see
+["Converting an existing database"](#converting-an-existing-database).
 
 These keys are separate from `DATA_ENCRYPTION_KEY`, which keeps its job and its values.
 
@@ -469,10 +468,13 @@ These keys are separate from `DATA_ENCRYPTION_KEY`, which keeps its job and its 
 | `PII_ACTIVE_KEY_ID` | The ID of the key used for new values |
 | `PII_LOOKUP_KEY` | A separate key for lookup codes |
 
-Each key is 32 bytes, as 64 hex characters or base64. Set all three or none. The server
+Each key is 32 bytes, as 64 hex characters or base64. All three are required. The server
 refuses to start on a malformed key, a repeated key ID, an unknown active ID, or a key used
 twice (also when it equals `DATA_ENCRYPTION_KEY` or the JWT secret). The message names the
 setting, never its value.
+
+The tests use fixed keys that are published in this repository and marked `test-only`. The
+server refuses them when `NODE_ENV` is `production`.
 
 **Format.** AES-256-GCM with a new random IV for every value, stored as
 `v1:<keyId>:<data>`. The version, the key ID and the column (`table.column`) are
@@ -485,48 +487,45 @@ decrypting everyone. Emails are trimmed and lowercased; phone numbers are put in
 international form, as at sign-in. A bare number gets the country code in
 `FIELD_AUTH_DEFAULT_CC`.
 
-With the keys set, users are found by this code. It differs from how MySQL compares the
-`email` columns, which is still used without keys (`utf8mb4_0900_ai_ci`):
+An older database compared the readable emails in MySQL (`utf8mb4_0900_ai_ci`). The codes
+differ from that:
 
-| Difference between two emails | Without keys (MySQL) | With keys (lookup code) |
+| Difference between two emails | Before (MySQL) | Now (lookup code) |
 |---|---|---|
 | Upper or lower case | same | same |
 | Accents (`jose` / `josé`), `ß` / `ss`, full-width letters, invisible characters | **same** | **different** |
 | Space at the start or end | **different** | **same** |
 
-#### What is copied
+#### What is encrypted
 
 The list is in [`lib/pii-fields.js`](../server/lib/pii-fields.js):
 
-| Table | Encrypted copy (`<column>_enc`) | Lookup code (`<column>_lookup`) |
+| Table | Encrypted (`<column>_enc`) | Lookup code (`<column>_lookup`) |
 |---|---|---|
 | `users` | `email`, `name`, `phone`, `scim_user_name`, `avatar_url` | `email`, `phone` (unique) |
 | `workspace_invites`, `team_invites` | `email` | `email` |
 | `workspaces` | `billing_contact_email`, `billing_notes` | |
 | `outage_escalations`, `ticket_escalations`, `warranty_alerts` | `recipient_email` | |
 
-Personal data in other places has no copy, for example emails in the audit log and names in
-an organization's name.
-
-- **Keys set:** every save writes the value and its copies in one SQL statement. If a value
-  can't be encrypted, the save fails. Clearing a value clears its copies.
-- **Keys not set:** the copy columns stay empty.
-- **Emails** are trimmed and lowercased whenever they are saved, with or without keys.
+- A save writes the encrypted value and its lookup code in one SQL statement. If a value
+  can't be encrypted, the save fails. Clearing a value clears both.
+- **Emails** are trimmed and lowercased whenever they are saved.
 - **Two spellings of one email or number:** the lookup codes are unique for users, so an
   email that differs from an existing one only by outer spaces, or a number that differs
   only in how it is written, is refused as already in use.
+- **Length:** MySQL can't check the length of an encrypted value, so BeamOS does. A value
+  that is too long gets `400 PII_TOO_LONG`. The limits are the ones the readable columns had.
 
-The columns are added when the server starts, without rebuilding the tables (needs MySQL
-8.0.12 or newer). They are never part of an API response or an export.
+The encrypted columns are never part of an API response or an export.
 
-#### How the copies are read
+#### How the values are read
 
 All reads go through [`lib/pii-read.js`](../server/lib/pii-read.js). API responses keep the
-same fields, values and permissions.
+same fields, values and permissions as before.
 
-- **A copy that is missing or can't be decrypted never falls back to the readable value.**
-  Lists show `[unavailable]` for that one value (no picture, for a picture's address). The
-  log names the table, column and row ID, once per value until the server restarts.
+- Lists show `[unavailable]` for a value that is missing or can't be decrypted (no picture,
+  for a picture's address). The log names the table, column and row ID, once per value until
+  the server restarts.
 - **A sign-in that needs the value fails** with `503 PII_UNAVAILABLE`. A session that is
   already open goes on.
 - `[unavailable]` is never saved: a form that sends it back gets `400 PII_UNAVAILABLE_TEXT`.
@@ -534,62 +533,99 @@ same fields, values and permissions.
 - The SCIM filter on `displayName` decrypts the names of the organization's members to
   compare them. All other searches use the lookup code.
 
-To repair a value, run `encrypt-existing-pii.js --apply` (below): while the readable value
-exists, it is made again from that.
+**To check a database**, run `node scripts/verify-pii-copies.js` in `server/`. It decrypts
+every value, works out every lookup code again, changes nothing, and prints counts and row
+IDs only. Exit code 0 means that everything is right.
 
-Reads of the readable columns that remain, with the keys set:
+**To repair a value**, enter it again in BeamOS, or take the row's `_enc` and `_lookup`
+columns from a backup made with the same keys. There is no readable value left to make it
+from.
 
-| Where | Why |
+#### Personal data in other places
+
+Encryption covers the columns above. Names, emails or phone numbers can also be in:
+
+| Where | What |
 |---|---|
-| `encrypt-existing-pii.js`, `verify-pii-copies.js` (`lib/pii-copies.js`) | They make and check the copies from the readable values |
-| The startup check (`countMissing`) | Only whether a value is there (`IS NOT NULL`), to count missing copies |
-| `SELECT *` on `users` and `workspace_invites` in `routes/auth.js` | The readable values come along, and are replaced before anything sees the row (`openRow`) |
-| `SELECT u.*` in `middleware/subscription.js`, `SELECT *` on `workspaces` | The readable values come along and are not used |
-| `scripts/migrate-multitenancy.js`, `parity-multitenancy.js`, and the source side of `migrate-sqlite-to-mysql.js` | They read an old SQLite file, which has no copies |
-| MySQL's own unique keys on `users.email` and `users.phone`, and database backups | They still contain the readable values |
+| `activity_log.details` | Emails of users who were invited, added, changed or signed in; masked phone numbers |
+| `organizations.name` | A new account's organization is named after the person |
+| Free text and names that people type | Tickets and their comments, field-visit notes, names of devices, locations, groups, tokens and content |
+| Content files, field-visit photos | Whatever they show |
+| Session tokens in browsers | The user's email |
+| Emails, CSV/Excel/PDF exports and scheduled reports that were sent or downloaded | Names and emails |
+| Google, Microsoft, the SCIM identity provider, Stripe, and the email and SMS providers | What a sign-in, a payment or a message needs |
+| Older database backups, dumps, snapshots, MySQL binary logs, replicas | Every readable value, from before the conversion |
+| SQLite files from before MySQL (`server/db/*.db` and copies) | Every readable value |
 
-#### Copies for existing data
+Server logs have row IDs and masked values, with one exception: when a contact form message
+can't be emailed, the log has the sender's address.
 
-**With the keys set, the server refuses to start while any value has no copy or no lookup
-code.** It shows counts only, records nothing, and names the script to run. So prepare an
-existing database **before** the first start with the keys:
+#### Converting an existing database
 
-1. **Stop the server and back up the database** ([`backup-restore.md`](backup-restore.md)).
-   A server that still runs without the keys saves values without copies.
-2. In `server/`, with the three `PII_*` settings in the environment:
+If the readable columns still exist, **the server refuses to start**, before it changes
+anything, and names the scripts below in this order. It never removes the columns by itself.
+
+You need MySQL's own `mysqldump`, and free disk space for a backup and for a second copy of
+the largest table. In `server/`, with the same settings as the server, including the three
+`PII_*` settings:
+
+1. **Stop every BeamOS server** that uses this database, and back up the database
+   ([`backup-restore.md`](backup-restore.md)).
+2. Encrypt, and check:
 
 ```bash
 node scripts/encrypt-existing-pii.js            # dry run: counts only, writes nothing
 node scripts/encrypt-existing-pii.js --apply
-node scripts/verify-pii-copies.js               # exit code 0 = every copy is right
+node scripts/verify-pii-copies.js               # exit code 0 = everything is right
 ```
 
-3. Start the server with the same settings.
+3. Remove the readable columns. This can't be undone, except from a backup:
 
-`--apply` first brings the tables up to date and records the keys, both exactly as a
-starting server does, including the check that they are the right keys. It locks one row at a
-time, can be stopped with Ctrl+C, and continues when it is run again. It doesn't change
-`updated_at` or any readable value. It is also safe while a server with the same keys runs.
-Both scripts print counts and row IDs only.
+```bash
+node scripts/remove-readable-pii.js             # dry run: counts only
+node scripts/remove-readable-pii.js --apply --database=<name>
+```
 
-Two things need a person. `--apply` lists the row IDs and ends with exit code 1:
+4. Start the server. Sign in, and check some users.
+5. **Delete what still has the readable values**, once you no longer need it: older backups
+   and dumps (also the one that step 3 makes), snapshots of the database or its disk, and
+   MySQL binary logs. The script doesn't delete any of them. Replicas remove their columns
+   when they replay the change, but their own binary logs and backups stay.
+
+`encrypt-existing-pii.js --apply` first brings the tables up to date and records the keys,
+as a starting server does. It can be stopped with Ctrl+C, and continues when it is run
+again. It doesn't change `updated_at` or any readable value. Two things need a person; it
+lists their row IDs and ends with exit code 1:
 
 - **Users with the same email or number as another user**, once spaces and number format
   are ignored. Correct one of the accounts.
 - **Values without a lookup code**, such as an old number that isn't a valid phone number.
   Correct the number.
 
-The first time, it stops there **before recording the keys**, so the server can still be
-started without the `PII_*` settings to correct them. Then stop it and run `--apply` again.
-Once the keys are recorded, the server doesn't start without them, so a value like this has
-to be corrected in the database.
+Correct them in the database (`users.email`, `users.phone`), then run it again. The first
+time, it stops there before it records the keys.
 
-If the server ran with an older version that didn't write the copies, run `--apply` again
-before starting this one: the readable value is the right one, and copies that differ from
-it are made again. The startup check finds missing copies, not old ones; `verify` finds both.
+`remove-readable-pii.js --apply` stops with nothing removed when:
 
-`scripts/create-platform-admin.js` and `server/scripts/migrate-sqlite-to-mysql.js` write
-copies too, so run them with the same settings.
+- `--database` isn't exactly the name of the database in the settings
+- the keys aren't the ones this database was encrypted with
+- anything else is connected to the database, such as a BeamOS server. MySQL shows a user
+  without the `PROCESS` privilege only its own connections, so a server that uses another
+  MySQL user has to be stopped by you
+- one value is missing, different or unreadable
+- the backup fails (`mysql-pre-pii-removal-<time>.sql.gz` in `BACKUP_DIR`, or in
+  `--backup-dir=<folder>`)
+
+It then locks one table at a time, checks it again, and rebuilds it into a new file, so
+that the old values don't stay in the table's file. The space of the old file is given back
+to the disk, but not overwritten: encrypt the disk (§2c). If it is interrupted, each table is
+either unchanged or done. Run it again: it continues with the rest.
+
+An older BeamOS version can't run on the converted database. To go back, restore the backup
+from step 1 or 3.
+
+`scripts/create-platform-admin.js` and `server/scripts/migrate-sqlite-to-mysql.js` save
+encrypted values too, and need the same settings.
 
 #### Creating the keys
 
@@ -649,10 +685,9 @@ code. It holds no key and no personal data. Before the server accepts any reques
 
 | Settings | Table | Result |
 |---|---|---|
-| None | Empty | Starts, with a warning that PII encryption is not set up |
+| None | Any | **Refuses to start** |
+| Valid | Any, with readable columns left | **Refuses to start**, changes nothing (see "Converting an existing database") |
 | Valid | Empty, or every check matches | Records keys seen for the first time, and starts |
-| Valid, but some values have no copy | Any | **Refuses to start**, records nothing (see "Copies for existing data") |
-| None | Has checks | **Refuses to start** |
 | A recorded key ID is missing | Has checks | **Refuses to start** |
 | A key is not the recorded one | Has checks | **Refuses to start** |
 
@@ -689,16 +724,16 @@ until they have been moved to it.
 
 **Tests.** [`pii-crypto.test.js`](../server/test/pii-crypto.test.js),
 [`pii-key-check.test.js`](../server/test/pii-key-check.test.js),
-[`pii-write-paths.test.js`](../server/test/pii-write-paths.test.js) (and
-[without keys](../server/test/pii-write-paths-no-keys.test.js)),
-[`pii-read-paths.test.js`](../server/test/pii-read-paths.test.js) (every readable value is wrong) and
-[`pii-existing-data.test.js`](../server/test/pii-existing-data.test.js).
+[`pii-write-paths.test.js`](../server/test/pii-write-paths.test.js),
+[`pii-read-paths.test.js`](../server/test/pii-read-paths.test.js) and
+[`pii-existing-data.test.js`](../server/test/pii-existing-data.test.js) (converting an older
+database). The last two also search a full `mysqldump` for every value that was saved.
 
 ---
 
 ## 5. Known gaps
 
-1. **No application-layer encryption of general data** (§2c). This depends on
+1. **No application-layer encryption of general data** (§2c), except personal data (§4d). This depends on
    the deployment's database and disk encryption.
 2. **No KMS/HSM API integration, and no envelope encryption.** The key is
    supplied from outside and held in memory (§4b).

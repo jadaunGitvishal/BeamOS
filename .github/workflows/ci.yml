@@ -148,6 +148,11 @@ jobs:
           MYSQL_USER: "beamos_user"
           MYSQL_PASSWORD: "ci_test_password"
           MYSQL_DATABASE: "beamos"
+          # TEST-ONLY keys, public (server/test/helpers/pii-test-keys.js). The server refuses
+          # them in production. Never use them for real data.
+          PII_ENCRYPTION_KEYS: "test-only:544553542d4f4e4c592d7069692d656e6372797074696f6e2d6b65792d303031"
+          PII_ACTIVE_KEY_ID: "test-only"
+          PII_LOOKUP_KEY: "544553542d4f4e4c592d7069692d6c6f6f6b75702d6b65792d30303030303031"
         run: |
           node server.js > "$RUNNER_TEMP/server.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/server.pid"

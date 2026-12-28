@@ -18,6 +18,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, userById } = require('./helpers/pii-rows');
 
 // A fake key so routes/stripe builds its (stubbed) client; read by config at load.
 process.env.STRIPE_SECRET_KEY = 'sk_test_fake_for_rbac_verification';
@@ -68,18 +69,18 @@ test.before(async () => {
   // org-a: owner u-orgowner (org_owner, no direct workspace_members row - acts
   // in via the org path, exactly how a real org_owner reaches a workspace they
   // didn't personally join). ws-a carries the workspace-tier roles under test.
-  const user = "INSERT INTO users (id, email, role, password_hash, auth_provider, stripe_customer_id) VALUES (?, ?, ?, NULL, 'local', ?)";
-  await run(user, U.plat, `${P}-plat@t.test`, 'platform_admin', null);
+  const user = (id, email, role, stripe_customer_id) => insertUser(app.db, { id, email, role, auth_provider: 'local', stripe_customer_id });
+  await user(U.plat, `${P}-plat@t.test`, 'platform_admin', null);
   // stripe_customer_id is set here deliberately, to demonstrate the separate
   // pre-existing bug documented on the /portal test below: requireAuth never
   // selects this column, so it's undefined on req.user regardless of what's
   // actually in this row.
-  await run(user, U.orgOwner, `${P}-orgowner@t.test`, 'user', 'cus_preexisting');
-  await run(user, U.wsAdmin, `${P}-wsadmin@t.test`, 'user', null);
-  await run(user, U.editor, `${P}-editor@t.test`, 'user', null);
-  await run(user, U.viewer, `${P}-viewer@t.test`, 'user', null);
-  await run(user, U.other, `${P}-other@t.test`, 'user', null); // ws-b admin, different org
-  await run(user, U.nobody, `${P}-nobody@t.test`, 'user', null); // no org, no workspace at all
+  await user(U.orgOwner, `${P}-orgowner@t.test`, 'user', 'cus_preexisting');
+  await user(U.wsAdmin, `${P}-wsadmin@t.test`, 'user', null);
+  await user(U.editor, `${P}-editor@t.test`, 'user', null);
+  await user(U.viewer, `${P}-viewer@t.test`, 'user', null);
+  await user(U.other, `${P}-other@t.test`, 'user', null); // ws-b admin, different org
+  await user(U.nobody, `${P}-nobody@t.test`, 'user', null); // no org, no workspace at all
 
   const org = "INSERT INTO organizations (id, name, owner_user_id, plan_id, subscription_status) VALUES (?, ?, ?, 'enterprise', 'active')";
   await run(org, ID.orgA, `${P} Org A`, U.orgOwner);
@@ -101,7 +102,7 @@ test.before(async () => {
   // workspace-switch actually mints (unlike some older RBAC test files here
   // that pass null) - org_owner's JWT points at ws-a even though they have no
   // workspace_members row there, exactly like acting-as in the live app.
-  const tok = async (uid, wsId) => generateToken(await db.prepare('SELECT id, email, role FROM users WHERE id = ?').get(uid), wsId || null);
+  const tok = async (uid, wsId) => generateToken(await userById(db, uid), wsId || null);
   T.plat = await tok(U.plat, null);
   T.orgOwner = await tok(U.orgOwner, ID.wsA);
   T.wsAdmin = await tok(U.wsAdmin, ID.wsA);

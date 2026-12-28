@@ -32,8 +32,8 @@
 // that already match, rather than erroring on duplicate keys (SQLite is treated as
 // the authoritative source on every column for every re-run).
 //
-// Emails are trimmed and lowercased, as everywhere else. With the PII_* keys set, the
-// encrypted copies are written with the values (lib/pii-fields.js). A user whose email or
+// Emails are trimmed and lowercased, as everywhere else. Personal data is saved only
+// encrypted (lib/pii-fields.js), so the PII_* keys are needed. A user whose email or
 // number belongs to another user ID stops the import before anything is written: ON
 // DUPLICATE KEY UPDATE would overwrite that other account.
 //
@@ -171,7 +171,7 @@ function clashingUserIds(source, target) {
   const owner = new Map(), clashes = new Set();
   for (const [rows, fromSource] of [[target, false], [source, true]]) {
     for (const row of rows) {
-      for (const [column, value] of [['email', normalEmail(row.email)], ['phone', row.phone]]) {
+      for (const [column, value] of [['email', row.email], ['phone', row.phone]]) {
         if (!value) continue;
         const key = `${column}:${value}`;
         if (fromSource && owner.has(key) && owner.get(key) !== row.id) clashes.add(row.id).add(owner.get(key));
@@ -188,19 +188,15 @@ async function checkUsers(sqliteDb, conn, pii) {
   if (!cols) return;
   const personal = ['email', 'phone'].filter((c) => cols.includes(c));
   const source = sqliteDb.prepare(`SELECT ${['id', ...personal].map((c) => `"${c}"`).join(', ')} FROM users`).all();
-  // With PII keys, by lookup code: the readable values in MySQL are not used.
+  // By lookup code: MySQL has no readable values.
   const code = (value, type) => {
     try { return pii.lookup(value, type); } catch (e) {
       if (e.code !== 'PII_BAD_INPUT') throw e;
       return null; // refused below, by personalData()
     }
   };
-  const [target] = await conn.query(pii.configured
-    ? 'SELECT id, email_lookup AS email, phone_lookup AS phone FROM users'
-    : 'SELECT id, email, phone FROM users');
-  const clashes = clashingUserIds(pii.configured
-    ? source.map((r) => ({ id: r.id, email: code(r.email, 'email'), phone: code(r.phone, 'phone') }))
-    : source, target);
+  const [target] = await conn.query('SELECT id, email_lookup AS email, phone_lookup AS phone FROM users');
+  const clashes = clashingUserIds(source.map((r) => ({ id: r.id, email: code(r.email, 'email'), phone: code(r.phone, 'phone') })), target);
   if (clashes.length) throw new Error(`these user IDs share an email or mobile number with another user ID: ${clashes.join(', ')}. Nothing was imported`);
   for (const row of source) personalData('users', row, personal, pii);
 }
@@ -219,8 +215,10 @@ async function migrateTable(sqliteDb, conn, tableName, { dryRun, pii = piiCrypto
 
   const mysqlColSet = new Set(mysqlCols);
   const sqliteColSet = new Set(sqliteCols);
-  const commonCols = mysqlCols.filter(c => mysqlColSet.has(c) && sqliteColSet.has(c));
-  const droppedCols = sqliteCols.filter(c => !mysqlColSet.has(c));
+  const personal = Object.keys(FIELDS[tableName] || {}).filter(c => sqliteColSet.has(c)); // saved encrypted
+  const plain = mysqlCols.filter(c => sqliteColSet.has(c));
+  const commonCols = [...plain, ...personal];
+  const droppedCols = sqliteCols.filter(c => !mysqlColSet.has(c) && !personal.includes(c));
   const copies = new Set(FIELDS[tableName] ? copyColumns(tableName).map(c => c.column) : []); // not from the source
   const defaultedCols = mysqlCols.filter(c => !sqliteColSet.has(c) && !copies.has(c));
 
@@ -232,8 +230,6 @@ async function migrateTable(sqliteDb, conn, tableName, { dryRun, pii = piiCrypto
 
   if (dryRun || rows.length === 0) return { table: tableName, sourceRows: rows.length, copied: 0 };
 
-  const personal = commonCols.filter(c => FIELDS[tableName] && FIELDS[tableName][c]);
-  const plain = commonCols.filter(c => !personal.includes(c));
   const written = personal.length ? [...plain, ...personalData(tableName, rows[0], personal, pii).columns.split(', ')] : plain;
   const colList = written.map(c => `\`${c}\``).join(', ');
   const updateClause = written.map(c => `\`${c}\` = VALUES(\`${c}\`)`).join(', ');
@@ -322,6 +318,8 @@ async function main() {
     }
   }
 
+  // Without the PII keys, stop before anything is changed.
+  piiCrypto();
   // Make sure the target schema exists/is current before copying any rows.
   await initDb();
 

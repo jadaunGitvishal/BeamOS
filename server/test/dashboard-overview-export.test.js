@@ -20,6 +20,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -68,10 +69,10 @@ test.before(async () => {
   app = await startInProcessApp({ only: ['/api/dashboard/overview'] });
   base = app.base;
   const run = (sql, ...p) => app.db.prepare(sql).run(...p);
-  const user = "INSERT INTO users (id, email, role, password_hash, auth_provider) VALUES (?, ?, ?, NULL, 'local')";
-  await run(user, ID.userA, `${P}-a@tenant-a.test`, 'user');
-  await run(user, ID.userB, `${P}-b@tenant-b.test`, 'user');
-  await run(user, ID.admin, `${P}-admin@platform.test`, 'superadmin');
+  const user = (id, email, role) => insertUser(app.db, { id, email, role, auth_provider: 'local' });
+  await user(ID.userA, `${P}-a@tenant-a.test`, 'user');
+  await user(ID.userB, `${P}-b@tenant-b.test`, 'user');
+  await user(ID.admin, `${P}-admin@platform.test`, 'superadmin');
   const org = "INSERT INTO organizations (id, name, owner_user_id, plan_id, subscription_status) VALUES (?, ?, ?, 'enterprise', 'active')";
   await run(org, ID.orgA, `${P} Org A`, ID.userA);
   await run(org, ID.orgB, `${P} Org B`, ID.userB);

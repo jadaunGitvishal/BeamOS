@@ -1,22 +1,21 @@
 #!/usr/bin/env node
-// Writes the encrypted copies of personal data for rows saved before the PII_* keys were
-// set (docs/encryption.md, section 4d). The readable values are not changed.
+// Fills the encrypted columns of an older database from its readable ones (docs/encryption.md,
+// section 4d). The readable values are not changed; scripts/remove-readable-pii.js removes them.
 //
 //   node scripts/encrypt-existing-pii.js           Dry run: counts only, writes nothing.
-//   node scripts/encrypt-existing-pii.js --apply   Writes the missing copies.
+//   node scripts/encrypt-existing-pii.js --apply   Writes what is missing or wrong.
 //
-// Run it BEFORE the server's first start with the keys: that start is refused while copies are
-// missing. --apply first brings the tables up to date and records the keys, both as a
-// starting server does. Nothing is recorded while some values need correcting by hand, so
-// the server can still be started without the keys to correct them.
+// The server refuses to start on such a database. --apply first brings the tables up to date
+// and records the keys, both as a starting server does. Nothing is recorded while some
+// values need correcting by hand.
 //
-// Safe while a server with the same keys runs, to stop (Ctrl+C) and to run again:
-// each row is locked while it is updated, and rows whose copies are right are left alone.
+// Safe to stop (Ctrl+C) and to run again: each row is locked while it is updated, and rows
+// that are right are left alone.
 //
 // Users whose email or mobile number means the same as another user's are listed by ID and
 // never changed. Prints counts and IDs only. Exit code 0: done, nothing is missing.
 
-const { encryptExisting } = require('../lib/pii-copies');
+const { encryptExisting, readableColumns } = require('../lib/pii-copies');
 const { loggable } = require('../lib/pii-fields');
 
 function listByHand({ clashes, noCode }) {
@@ -40,13 +39,17 @@ async function main(argv) {
     const { pii, recorded } = await requireVerifiedKeys(db, { orNone: true });
     console.log(`Database: ${config.mysqlDatabase}`);
     console.log(apply ? 'Mode: APPLY\n' : 'Mode: dry run, nothing is written\n');
+    if (!Object.keys(await readableColumns(db)).length) {
+      console.log('There are no readable personal data columns. Nothing to do.');
+      return 0;
+    }
     if (apply) {
-      await initDb();
+      await initDb({ preparing: true });
       if (!recorded) {
         const { clashes, noCode } = await encryptExisting(db, pii, { stopped: () => stop });
         if (clashes.size || noCode.length) {
           listByHand({ clashes, noCode });
-          console.error('\nFAILED: correct these first. No data was changed, and the keys are not recorded: the server still starts without them.');
+          console.error('\nFAILED: correct these in the database first. No data was changed, and the keys are not recorded.');
           return 1;
         }
         if (stop) return 130;
@@ -59,7 +62,7 @@ async function main(argv) {
       onBatch: (table, t) => { if (apply) console.log(`  ${table}: ${t.rows} row(s) checked, ${t.written} written`); },
     });
     for (const [table, t] of Object.entries(r.tables)) {
-      console.log(`${table}: ${t.rows} row(s), ${t.toWrite} need copies${apply ? `, ${t.written} written` : ''}`);
+      console.log(`${table}: ${t.rows} row(s), ${t.toWrite} to encrypt${apply ? `, ${t.written} written` : ''}`);
     }
     console.log(`Emails with a space at the start or end: ${r.outerSpaces}`);
     console.log(`Emails with non-ASCII characters: ${r.nonAscii}`);
@@ -71,10 +74,10 @@ async function main(argv) {
       return 130;
     }
     if (apply && (r.clashes.size || r.noCode.length)) {
-      console.error('\nFAILED: the server refuses to start with the keys until the values above are corrected. Then run this again.');
+      console.error('\nFAILED: correct the values above in the database, then run this again.');
       return 1;
     }
-    console.log(apply ? '\nDone. Now run scripts/verify-pii-copies.js.' : '\nDry run complete. Run with --apply to write the copies.');
+    console.log(apply ? '\nDone. Next: scripts/verify-pii-copies.js, then scripts/remove-readable-pii.js.' : '\nDry run complete. Run with --apply to write the encrypted values.');
     return 0;
   } finally {
     await db.close();

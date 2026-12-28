@@ -19,6 +19,7 @@
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, insertRow, usersWhereEmail, userById } = require('./helpers/pii-rows');
 const https = require('node:https');
 const crypto = require('node:crypto');
 const { PassThrough } = require('node:stream');
@@ -78,7 +79,7 @@ test.after(async () => {
       https.get = realHttpsGet;
       // Newest first: an org owner can only be deleted once the users who joined its
       // workspace (invite test) are gone (deleteUserCascade refuses a shared org).
-      const sso = await app.db.prepare('SELECT id FROM users WHERE email LIKE ?').all(`${P}%`);
+      const sso = await usersWhereEmail(app.db, (e) => e.startsWith(P));
       await cleanupUsers(app.db, [...new Set([...userIds, ...sso.map((r) => r.id)])].reverse());
     }
   } finally {
@@ -90,10 +91,7 @@ test.after(async () => {
 async function mkUser({ role = 'user', password = PW, provider = 'local', mustChange = 0 } = {}) {
   const id = `${P}-${randTag()}`;
   const email = `${id}@x.local`;
-  await app.db.prepare(
-    `INSERT INTO users (id, email, name, password_hash, auth_provider, role, plan_id, must_change_password)
-     VALUES (?, ?, ?, ?, ?, ?, 'enterprise', ?)`,
-  ).run(id, email, id, password ? bcrypt.hashSync(password, 4) : null, provider, role, mustChange);
+  await insertUser(app.db, { id, email, name: id, password_hash: password ? bcrypt.hashSync(password, 4) : null, auth_provider: provider, role, plan_id: 'enterprise', must_change_password: mustChange });
   userIds.push(id);
   return { id, email, role, token: generateToken({ id, email, role }, null) };
 }
@@ -255,8 +253,7 @@ async function mkWorkspace(owner) {
 }
 async function mkInvite(ws, email, role, by) {
   const id = crypto.randomUUID();
-  await app.db.prepare('INSERT INTO workspace_invites (id, workspace_id, email, role, invited_by, expires_at) VALUES (?, ?, ?, ?, ?, UNIX_TIMESTAMP() + 3600)')
-    .run(id, ws.wsId, email, role, by.id);
+  await insertRow(app.db, 'workspace_invites', { id, workspace_id: ws.wsId, email, role, invited_by: by.id, expires_at: Math.floor(Date.now() / 1000) + 3600 });
   return id;
 }
 
@@ -403,12 +400,13 @@ test('phone_changed: concurrent changes chain from the locked "before" values (n
   // An SSO account: no password to send, and it may clear its number, so every request
   // below (sets and clears, all at once) is allowed.
   const u = await mkUser({ provider: 'microsoft', password: null });
-  const phones = [randPhone(), randPhone(), randPhone(), randPhone()];
+  // Different last digits: the masked numbers below must differ too.
+  const phones = ['001', '002', '003', '004'].map((end) => randPhone().slice(0, -3) + end);
   const since = await maxAuditId(app.db);
   const wanted = [phones[0], phones[1], '', phones[2], phones[3], '', phones[0]];
   const results = await Promise.all(wanted.map((phone) => call('PUT', '/api/auth/me', u.token, { phone })));
   for (const r of results) assert.equal(r.status, 200, r.text);
-  const final = (await app.db.prepare('SELECT phone FROM users WHERE id = ?').get(u.id)).phone;
+  const final = (await userById(app.db, u.id)).phone;
   const steps = (await rowsSince(since)).filter((x) => x.action === 'phone_changed').map((x) => {
     const m = x.details.match(/^phone: (\S+) -> (\S+)$/);
     assert.ok(m, x.details);

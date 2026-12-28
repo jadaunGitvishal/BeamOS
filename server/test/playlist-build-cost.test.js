@@ -16,6 +16,7 @@ process.env.NODE_ENV = 'test';
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const http = require('node:http');
 const { Server } = require('socket.io');
 const { db } = require('../db/database');
@@ -35,7 +36,7 @@ before(async () => {
   })));
   // Real MySQL (beamos_test via npm test): a test-owned user (playlists.user_id FK),
   // the big published playlist and a device on it; only these rows are removed.
-  await db.prepare("INSERT INTO users (id, email, name) VALUES (?, ?, 'PB owner')").run(USER, `${USER.toLowerCase()}@test.local`);
+  await insertUser(db, { id: USER, email: `${USER.toLowerCase()}@test.local`, name: 'PB owner' });
   await db.prepare("INSERT INTO playlists (id, user_id, name, status, published_snapshot) VALUES (?, ?, 'Big', 'published', ?)").run(PL, USER, snap);
   await db.prepare("INSERT INTO devices (id, status, playlist_id) VALUES (?, 'online', ?)").run(DEV, PL);
 });

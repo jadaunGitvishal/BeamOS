@@ -15,6 +15,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const { v4: uuidv4 } = require('uuid');
 const { db } = require('../db/database');
 const { generateToken } = require('../middleware/auth');
@@ -36,8 +37,8 @@ test.before(async () => {
   base = app.base;
   const run = (sql, ...p) => db.prepare(sql).run(...p);
   // Seed: org + workspace (owned by a plain user), a platform_operator user, and two content rows.
-  await run("INSERT INTO users (id, email, role, password_hash, auth_provider) VALUES (?, ?, 'user', NULL, 'local')", ID.owner, `${P}-owner@test.local`);
-  await run("INSERT INTO users (id, email, role, password_hash, auth_provider) VALUES (?, ?, 'platform_operator', NULL, 'local')", ID.op, `${P}-op@test.local`);
+  await insertUser(db, { id: ID.owner, email: `${P}-owner@test.local`, role: 'user', password_hash: null, auth_provider: 'local' });
+  await insertUser(db, { id: ID.op, email: `${P}-op@test.local`, role: 'platform_operator', password_hash: null, auth_provider: 'local' });
   await run("INSERT INTO organizations (id, name, owner_user_id, plan_id, subscription_status) VALUES (?, ?, ?, 'enterprise', 'active')", ID.org, `${P} Org A`, ID.owner);
   await run('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)', ID.ws, ID.org, 'Workspace A');
   // JWT carries current_workspace_id so resolveTenancy lands the operator (acting-as) in ws-a.

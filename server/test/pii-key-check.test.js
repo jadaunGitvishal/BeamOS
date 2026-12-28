@@ -22,7 +22,6 @@ const key = () => crypto.randomBytes(32).toString('base64');
 const K1 = key(), K2 = key(), LK = key();
 const settings = (encryptionKeys, activeKeyId = 'k1', lookupKey = LK) => ({ encryptionKeys, activeKeyId, lookupKey });
 const make = (...a) => createPiiCrypto(parseSettings(settings(...a)));
-const none = createPiiCrypto(null);
 const env = (s) => ({ PII_ENCRYPTION_KEYS: s.encryptionKeys, PII_ACTIVE_KEY_ID: s.activeKeyId, PII_LOOKUP_KEY: s.lookupKey });
 const NO_PII = { PII_ENCRYPTION_KEYS: '', PII_ACTIVE_KEY_ID: '', PII_LOOKUP_KEY: '' };
 
@@ -46,13 +45,6 @@ after(async () => {
   await admin.end();
 });
 beforeEach(() => db.prepare('DELETE FROM pii_key_checks').run());
-
-test('no settings: starts on an empty table, refuses once keys were recorded', async () => {
-  await checkPiiKeys(db, none);
-  assert.deepEqual(await recorded(), []);
-  await checkPiiKeys(db, make(`k1:${K1}`));
-  await assert.rejects(checkPiiKeys(db, none), /are not set, but this database uses them/);
-});
 
 test('valid settings: records the keys once, then only verifies; a new key is added', async () => {
   await checkPiiKeys(db, make(`k1:${K1}`));
@@ -98,8 +90,13 @@ test('the real server: starts, or exits before it listens', async (t) => {
   };
   assert.match(await run('pii-partial', { ...env(settings(`k1:${K1}`)), PII_LOOKUP_KEY: '' }), /PII_LOOKUP_KEY must be set/);
   assert.match(await run('pii-reused', { ...env(settings(`k1:${K1}`)), DATA_ENCRYPTION_KEY: K1 }), /same key as DATA_ENCRYPTION_KEY/);
-  await start('pii-none', NO_PII, /PII encryption is not set up/);
+  const none = await run('pii-none', NO_PII);
+  assert.match(none, /are not set\. They are required/);
+  assert.doesNotMatch(none, /\[db\] applySchema/, 'refused before the database is touched');
+  // The keys of the tests, under any ID.
+  const production = { NODE_ENV: 'production', OTP_SENDER: '', JWT_SECRET: crypto.randomBytes(32).toString('hex') };
+  assert.match(await run('pii-test-only', production), /PII_ENCRYPTION_KEYS entry 1 is a public test-only key/);
+  assert.match(await run('pii-test-only-lookup', { ...production, ...env(settings(`k1:${K1}`)), PII_LOOKUP_KEY: process.env.PII_LOOKUP_KEY }), /PII_LOOKUP_KEY is a public test-only key/);
   await start('pii-valid', env(settings(`k1:${K1}`)), /\[pii\] keys verified: k1 \(active: k1\)/);
-  assert.match(await run('pii-gone', NO_PII), /refusing to start: .* are not set/);
   assert.match(await run('pii-wrong', env(settings(`k1:${K2}`))), /refusing to start: the key with ID "k1"/);
 });

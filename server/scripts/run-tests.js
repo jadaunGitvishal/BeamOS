@@ -9,7 +9,8 @@
 //   b. As the test user (no default DB): USE <dev db> must be refused with
 //      ER_DBACCESS_DENIED_ERROR, and SHOW GRANTS may only hold USAGE on *.* plus
 //      grants on `beamos\_test%`.
-//   c. Child env: MYSQL_USER/PASSWORD <- test account, MYSQL_DATABASE <- test DB.
+//   c. Child env: MYSQL_USER/PASSWORD <- test account, MYSQL_DATABASE <- test DB, and the
+//      fixed test-only PII keys (test/helpers/pii-test-keys.js), whatever .env has.
 //   d. DROP + CREATE the test DB, initDb() in a child process, insert one
 //      placeholder user (so the first user a test registers is not platform_admin).
 //   e. node --test --test-concurrency=1 <forwarded args>; exit with its code.
@@ -29,6 +30,7 @@ const mysql = require('mysql2/promise');
 const config = require('../config');
 const mysqlTls = require('../lib/mysql-tls');
 const { isAllowedTestDbName } = require('../lib/test-db-guard');
+const { TEST_ONLY_KEYS } = require('../test/helpers/pii-test-keys');
 
 const SERVER_DIR = path.join(__dirname, '..');
 const PLACEHOLDER_USER_ID = 'test-runner-placeholder';
@@ -113,7 +115,7 @@ async function main() {
     }
 
     // c. child environment
-    const env = { ...process.env, MYSQL_USER: testUser, MYSQL_PASSWORD: testPassword, MYSQL_DATABASE: testDb };
+    const env = { ...process.env, ...TEST_ONLY_KEYS, MYSQL_USER: testUser, MYSQL_PASSWORD: testPassword, MYSQL_DATABASE: testDb };
 
     // d. reset the test database
     if (!isAllowedTestDbName(testDb)) refuse(`test database "${testDb}" breaks the name rule.`);
@@ -128,8 +130,7 @@ async function main() {
       (async () => {
         try {
           await initDb();
-          await db.prepare("INSERT INTO users (id, email, name, role) VALUES (?, ?, 'Test runner placeholder', 'user')")
-            .run(${JSON.stringify(PLACEHOLDER_USER_ID)}, ${JSON.stringify(PLACEHOLDER_EMAIL)});
+          await require('./test/helpers/pii-rows').insertRow(db, 'users', { id: ${JSON.stringify(PLACEHOLDER_USER_ID)}, email: ${JSON.stringify(PLACEHOLDER_EMAIL)}, name: 'Test runner placeholder', role: 'user' });
           const { n } = await db.prepare('SELECT COUNT(*) AS n FROM users').get();
           if (Number(n) !== 1) throw new Error('expected exactly 1 user after reset, found ' + n);
         } finally { await db.close(); }

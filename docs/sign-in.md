@@ -274,8 +274,9 @@ way.
 
 ## Mobile numbers on accounts
 
-Numbers are stored in `users.phone` in one form (`+` and digits, for example
-`+919876543210`). The column is nullable and unique.
+Numbers are stored in one form (`+` and digits, for example `+919876543210`),
+encrypted ([encryption.md](encryption.md) §4d). A number is optional in the
+database and unique.
 
 **Required** with the email when an account is created through:
 

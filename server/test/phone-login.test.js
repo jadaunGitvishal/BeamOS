@@ -11,6 +11,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, userById, userByEmail, emailCode, phoneCode } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -49,8 +50,7 @@ const allNumbers = new Set();
 
 async function seedUser(key, { role = 'user', phone = testPhone(), provider = 'local', hash = HASH } = {}) {
   const u = { id: id(`u-${key}`), email: email(key), phone, role };
-  await app.db.prepare("INSERT INTO users (id, email, phone, name, password_hash, auth_provider, role) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .run(u.id, u.email, phone, key, hash, provider, role);
+  await insertUser(app.db, { id: u.id, email: u.email, phone, name: key, password_hash: hash, auth_provider: provider, role });
   userIds.push(u.id);
   if (phone) allNumbers.add(phone);
   U[key] = u;
@@ -158,7 +158,7 @@ test.after(async () => {
   try {
     await run('DELETE FROM field_visits WHERE workspace_id = ?', WS);
     const extra = extraUserEmails.length
-      ? (await app.db.prepare(`SELECT id FROM users WHERE email IN (${extraUserEmails.map(() => '?').join(',')})`).all(...extraUserEmails)).map((r) => r.id)
+      ? (await app.db.prepare(`SELECT id FROM users WHERE email_lookup IN (${extraUserEmails.map(() => '?').join(',')})`).all(...extraUserEmails.map(emailCode))).map((r) => r.id)
       : [];
     // The org owner last: deleting them removes the org, its workspace and device.
     await cleanupUsers(app.db, [...extra, ...userIds.filter((u) => u !== U.owner.id), U.owner.id]);
@@ -452,7 +452,7 @@ test('duplicate mobile: two requests at once - one account, one 409 naming the m
   const results = await Promise.all([adminCreate(token, { phone }), adminCreate(token, { phone })]);
   assert.deepEqual(results.map((r) => r.status).sort(), [201, 409], JSON.stringify(results.map((r) => r.body)));
   assert.equal(results.find((r) => r.status === 409).body.code, 'PHONE_IN_USE');
-  assert.equal(Number((await row('SELECT COUNT(*) AS n FROM users WHERE phone = ?', phone)).n), 1);
+  assert.equal(Number((await row('SELECT COUNT(*) AS n FROM users WHERE phone_lookup = ?', phoneCode(phone))).n), 1);
 
   // Registration too: same mobile, different emails, at once.
   const phone2 = testPhone();
@@ -475,7 +475,7 @@ test('registration requires a mobile number; the country code selector applies t
   const local = String(crypto.randomInt(0, 1e7)).padStart(7, '0');
   const ok = await call('POST', '/api/auth/register', { body: { email: e, password: PASSWORD, phone: `202${local}`, phone_country_code: '1', createOrg: false } });
   assert.equal(ok.status, 201, ok.text);
-  const stored = await row('SELECT phone FROM users WHERE email = ?', e);
+  const stored = await userByEmail(app.db, e);
   assert.equal(stored.phone, `+1202${local}`);
   allNumbers.add(stored.phone);
   assert.equal((await login(e)).body.user?.id, ok.body.user.id);
@@ -509,8 +509,8 @@ test('scripts/create-platform-admin.js requires a mobile number and never prints
     assert.ok(!out.includes(n), 'the number is never printed');
     assert.ok(!out.includes('BootPass123'), 'the password is never printed');
   }
-  return row('SELECT role, phone FROM users WHERE email = ?', e).then(async (r) => {
-    assert.deepEqual(r, { role: 'platform_admin', phone: `+91${n}` });
+  return userByEmail(app.db, e).then(async (r) => {
+    assert.deepEqual({ role: r.role, phone: r.phone }, { role: 'platform_admin', phone: `+91${n}` });
     const e2 = email(`boot-${crypto.randomBytes(3).toString('hex')}`);
     extraUserEmails.push(e2);
     const dup = runScript(e2, 'Boot2', 'BootPass123', `+91 ${n}`);
@@ -543,7 +543,7 @@ test('Settings: adding, changing and removing a number (current password, no rem
   assert.deepEqual([noPw.status, noPw.body.code], [403, 'CURRENT_PASSWORD_REQUIRED']);
   const badPw = await call('PUT', '/api/auth/me', { token, body: { phone: first, current_password: 'wrong-pass-1' } });
   assert.deepEqual([badPw.status, badPw.body.code], [403, 'CURRENT_PASSWORD_REQUIRED']);
-  assert.equal((await row('SELECT phone FROM users WHERE id = ?', u.id)).phone, null, 'nothing saved');
+  assert.equal((await userById(app.db, u.id)).phone, null, 'nothing saved');
 
   const add = await call('PUT', '/api/auth/me', { token, body: { phone: first, current_password: PASSWORD } });
   assert.equal(add.status, 200, add.text);
@@ -617,7 +617,7 @@ test('PUT /api/admin/users/:id/phone: refused to platform_operator, org and work
     const r = await call('PUT', `/api/admin/users/${target.id}/phone`, { token, body: { phone: testPhone() } });
     assert.equal(r.status, 403, `${key}: ${r.text}`);
   }
-  assert.equal((await row('SELECT phone FROM users WHERE id = ?', target.id)).phone, target.phone, 'unchanged');
+  assert.equal((await userById(app.db, target.id)).phone, target.phone, 'unchanged');
 });
 
 test('numbers are shown only to people with members.manage', async () => {

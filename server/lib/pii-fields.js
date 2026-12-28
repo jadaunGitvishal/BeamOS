@@ -1,17 +1,19 @@
 'use strict';
 
-// Which columns hold personal data, and how their encrypted copies are written
-// (docs/encryption.md, section 4d). The copies sit NEXT TO the readable values:
+// Which values are personal data, and how they are saved (docs/encryption.md, section 4d).
+// Code uses the plain names (users.email); the database has only:
 //
 //   <column>_enc     the value encrypted with lib/pii-crypto.js, bound to "table.column"
 //   <column>_lookup  the lookup code (emails and phone numbers that are searched for)
 //
-// Every statement that writes one of these columns goes through write(), so the value and
-// its copies are always written together. Reading them: lib/pii-read.js.
+// Every statement that writes one of these values goes through write(). Reading them:
+// lib/pii-read.js.
 //
-// The columns are created by db/schema.sql (new databases) and lib/schema-check.js
-// (existing ones). Sizes: 36 characters of prefix (v1, a key ID of up to 32), then base64 of
-// 28 bytes + the longest value at 4 bytes per character.
+// The columns are created by db/schema.sql. An older database also has the readable columns
+// (users.email, ...): scripts/encrypt-existing-pii.js and scripts/remove-readable-pii.js
+// convert it, and the server refuses to start until then (lib/pii-key-check.js).
+// Sizes: 36 characters of prefix (v1, a key ID of up to 32), then base64 of 28 bytes + the
+// longest value at 4 bytes per character.
 
 const { piiCrypto } = require('./pii-crypto');
 
@@ -19,37 +21,38 @@ const { piiCrypto } = require('./pii-crypto');
 const UNAVAILABLE = '[unavailable]';
 
 const EMAIL = 'VARCHAR(1500)';   // 255 characters -> 1434
-// required: the column is NOT NULL, so a row without a copy is damaged.
+// max: the longest value, in characters (maxBytes: in bytes). MySQL can't check it.
+// required: every row has a value (NOT NULL).
 // silent: shown as no value when it can't be read (a picture's address isn't shown as text).
 const FIELDS = {
   users: {
-    email: { enc: EMAIL, lookup: 'email', unique: true, required: true },
-    name: { enc: EMAIL, required: true },
-    phone: { enc: 'VARCHAR(255)', lookup: 'phone', unique: true },   // 32 -> 244
-    scim_user_name: { enc: EMAIL },
-    avatar_url: { enc: 'VARCHAR(2800)', silent: true },   // 500 -> 2740
+    email: { enc: EMAIL, max: 255, lookup: 'email', unique: true, required: true },
+    name: { enc: EMAIL, max: 255, required: true },
+    phone: { enc: 'VARCHAR(255)', max: 32, lookup: 'phone', unique: true },   // 32 -> 244
+    scim_user_name: { enc: EMAIL, max: 255 },
+    avatar_url: { enc: 'VARCHAR(2800)', max: 500, silent: true },   // 500 -> 2740
   },
-  workspace_invites: { email: { enc: EMAIL, lookup: 'email', required: true } },
-  team_invites: { email: { enc: EMAIL, lookup: 'email', required: true } },
+  workspace_invites: { email: { enc: EMAIL, max: 255, lookup: 'email', required: true } },
+  team_invites: { email: { enc: EMAIL, max: 255, lookup: 'email', required: true } },
   workspaces: {
-    billing_contact_email: { enc: EMAIL },
-    billing_notes: { enc: 'MEDIUMTEXT' },   // TEXT, 65,535 bytes -> 87,454
+    billing_contact_email: { enc: EMAIL, max: 255 },
+    billing_notes: { enc: 'MEDIUMTEXT', maxBytes: 65535 },   // -> 87,454
   },
-  outage_escalations: { recipient_email: { enc: 'VARCHAR(2800)', required: true } },
-  ticket_escalations: { recipient_email: { enc: 'VARCHAR(2800)', required: true } },
-  warranty_alerts: { recipient_email: { enc: 'VARCHAR(2800)', required: true } },
+  outage_escalations: { recipient_email: { enc: 'VARCHAR(2800)', max: 500, required: true } },
+  ticket_escalations: { recipient_email: { enc: 'VARCHAR(2800)', max: 500, required: true } },
+  warranty_alerts: { recipient_email: { enc: 'VARCHAR(2800)', max: 500, required: true } },
 };
 
 const encOf = (column) => `${column}_enc`;
 const lookupOf = (column) => `${column}_lookup`;
 const contextOf = (table, column) => `${table}.${column}`;
 
-// [{ column, type }] and [{ name, column, unique }] of a table's copies, for the schema repair.
-const ascii = (type) => `${type} CHARACTER SET ascii COLLATE ascii_bin NULL`;
+// [{ column, type, required }] and [{ name, column, unique }] of a table's encrypted columns.
+const ascii = (type) => `${type} CHARACTER SET ascii COLLATE ascii_bin`;
 function copyColumns(table) {
   return Object.entries(FIELDS[table]).flatMap(([column, f]) => [
-    { column: encOf(column), type: ascii(f.enc) },
-    ...(f.lookup ? [{ column: lookupOf(column), type: ascii('CHAR(64)') }] : []),
+    { column: encOf(column), type: ascii(f.enc), required: !!f.required },
+    ...(f.lookup ? [{ column: lookupOf(column), type: ascii('CHAR(64)'), required: !!f.required }] : []),
   ]);
 }
 // A clash on a unique lookup must read as "email" or "phone": lib/user-phone.js
@@ -60,7 +63,7 @@ function copyIndexes(table) {
   }));
 }
 
-// The text MySQL will store for a bound value, so that the copy is of exactly that.
+// The text of a bound value, as MySQL would store it.
 // Anything that isn't text or a number is left for encrypt() to refuse.
 function asText(value) {
   if (value === undefined || value === null) return null;
@@ -69,32 +72,41 @@ function asText(value) {
   return typeof value === 'string' ? value.toWellFormed() : value;
 }
 
-class UnavailableTextError extends Error {
-  constructor() {
-    super(`"${UNAVAILABLE}" is shown for a value that can't be read. Enter the real value to save it.`);
-    this.name = 'UnavailableTextError';
-    this.code = 'PII_UNAVAILABLE_TEXT';
+// A value that can't be saved: a 400 whose message can be shown. It never contains the value.
+class PiiValueError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = 'PiiValueError';
+    this.code = code;
     this.status = 400;
     this.expose = true;
   }
 }
+function requireSavable(column, field, value) {
+  if (typeof value !== 'string') return;
+  if (value.trim() === UNAVAILABLE) {
+    throw new PiiValueError('PII_UNAVAILABLE_TEXT', `"${UNAVAILABLE}" is shown for a value that can't be read. Enter the real value to save it.`);
+  }
+  const { max, maxBytes } = field;
+  if (max ? value.length > max && [...value].length > max : Buffer.byteLength(value) > maxBytes) {
+    throw new PiiValueError('PII_TOO_LONG', `${column} is too long (at most ${max ? `${max} characters` : `${maxBytes} bytes`})`);
+  }
+}
 
-// The columns and values for one INSERT or UPDATE, copies included:
+// The columns and values for one INSERT or UPDATE:
 //   const w = write('users', { email, name });
 //   `INSERT INTO users (id, ${w.columns}) VALUES (?, ${w.marks})`   run(id, ...w.values)
 //   `UPDATE users SET ${w.set} WHERE id = ?`                        run(...w.values, id)
-// Clearing a value (null) clears its copies. Without PII keys only the given columns are
-// written, as they are. With keys, a value that can't be encrypted throws, and so does the
+// null clears a value. A value that is too long or can't be encrypted throws, and so does the
 // "unavailable" text (a form that sent back what it was shown): nothing is saved.
 function write(table, values, pii = piiCrypto()) {
   const out = [];
   for (const [column, given] of Object.entries(values)) {
     const field = FIELDS[table][column];
     if (!field) throw new Error(`${contextOf(table, column)} is not in lib/pii-fields.js`);
-    if (!pii.configured) { out.push([column, given]); continue; }
     const value = asText(given);
-    if (typeof value === 'string' && value.trim() === UNAVAILABLE) throw new UnavailableTextError();
-    out.push([column, value], [encOf(column), pii.encrypt(value, contextOf(table, column))]);
+    requireSavable(column, field, value);
+    out.push([encOf(column), pii.encrypt(value, contextOf(table, column))]);
     if (field.lookup) out.push([lookupOf(column), pii.lookup(value, field.lookup)]);
   }
   return {
@@ -105,11 +117,11 @@ function write(table, values, pii = piiCrypto()) {
   };
 }
 
-// A row read with SELECT *, without the copies: they never go into a response or an export.
+// A row read with SELECT *, without the encrypted columns: they never go into a response or an export.
 const COPIES = new Set(Object.keys(FIELDS).flatMap((t) => copyColumns(t).map((c) => c.column)));
 const withoutCopies = (row) => Object.fromEntries(Object.entries(row).filter(([c]) => !COPIES.has(c)));
 
-// For logs: a MySQL error's message, and the statement mysql2 attaches to it, contain the
+// For logs: a MySQL error's message, and the statement mysql2 attaches to it, can contain
 // values that were being saved. Keeps the code and where it happened, also when another
 // error wraps it (AuditUnavailableError). Other errors are returned unchanged.
 function loggable(err) {

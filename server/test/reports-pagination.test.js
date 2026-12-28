@@ -22,6 +22,7 @@
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const { db } = require('../db/database');
 const { generateToken } = require('../middleware/auth');
 const { startInProcessApp } = require('./helpers/inprocess-app');
@@ -44,7 +45,7 @@ const call = (method, path, token, body) =>
 before(async () => {
   app = await startInProcessApp({ only: ['/api/tokens', '/api/reports'] });
   const run = (sql, ...p) => app.db.prepare(sql).run(...p);
-  await run("INSERT INTO users (id, email, name, password_hash, auth_provider, role) VALUES (?, ?, ?, NULL, 'local', 'user')", ID.admin, `${ID.admin}@t.test`, ID.admin);
+  await insertUser(app.db, { id: ID.admin, email: `${ID.admin}@t.test`, name: ID.admin, password_hash: null, auth_provider: 'local', role: 'user' });
   await run("INSERT INTO organizations (id, name, owner_user_id, plan_id, subscription_status) VALUES (?, ?, ?, 'enterprise', 'active')", ID.orgA, `${P} Org A`, ID.admin);
   await run("INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, 'org_owner')", ID.orgA, ID.admin);
   await run('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)', ID.wsA, ID.orgA, 'WS A');

@@ -147,10 +147,6 @@ const APP_LOCK_NAMES = ['platform_admins', 'otp_codes', 'pii_keys'];
 const REQUIRED_COLUMNS = [
   ['users', 'must_change_password', "ALTER TABLE users ADD COLUMN must_change_password TINYINT(1) NOT NULL DEFAULT 0"],
   ['users', 'role', null],
-  // Ref 43: field-technician OTP login looks the user up by this column, so an
-  // un-migrated DB would 401 every field login. Nullable; the UNIQUE key rides
-  // on the ALTER (MySQL never collides NULLs, so it applies regardless of rows).
-  ['users', 'phone', "ALTER TABLE users ADD COLUMN phone VARCHAR(32) NULL, ADD UNIQUE KEY uniq_users_phone (phone)"],
   ['users', 'plan_id', "ALTER TABLE users ADD COLUMN plan_id VARCHAR(64) DEFAULT 'free'"],
   // Ref 5/8: user deactivation. requireAuth SELECTs this on every request (same
   // gate-on-every-request position as must_change_password above), so an
@@ -166,10 +162,9 @@ const REQUIRED_COLUMNS = [
   // One-time code sign-in: only a number its owner verified. NULL = not verified.
   ['users', 'phone_verified_at', "ALTER TABLE users ADD COLUMN phone_verified_at BIGINT NULL"],
   ['users', 'phone_verified_by', "ALTER TABLE users ADD COLUMN phone_verified_by VARCHAR(32) NULL"],
-  // Ref 8: SCIM round-trip identifiers. routes/scim.js SELECTs/writes both on
+  // Ref 8: SCIM round-trip identifier. routes/scim.js SELECTs/writes it on
   // every SCIM call. Nullable - NULL for any account SCIM never touched.
   ['users', 'scim_external_id', "ALTER TABLE users ADD COLUMN scim_external_id VARCHAR(255) NULL"],
-  ['users', 'scim_user_name', "ALTER TABLE users ADD COLUMN scim_user_name VARCHAR(255) NULL"],
   // Ref 34: max programmatic-credential lifetime. apiTokenAuth and scimAuth both
   // SELECT it on every token request, so an un-migrated DB would 500 every API /
   // SCIM call. Nullable, no default - NULL = no cap, i.e. today's behaviour.
@@ -396,10 +391,12 @@ async function repairRegionTree(db) {
   return actions;
 }
 
-// The columns for encrypted copies of personal data (lib/pii-fields.js), then their
-// indexes. Two statements: together, MySQL would rebuild the table. INSTANT = refuse rather
-// than rebuild. Columns and indexes are looked up separately, so a repair that was
-// interrupted is completed on the next start.
+// For an older database: the encrypted columns for personal data (lib/pii-fields.js), then
+// their indexes. They are empty until scripts/encrypt-existing-pii.js fills them, so they are
+// nullable here; scripts/remove-readable-pii.js makes them NOT NULL. Two statements:
+// together, MySQL would rebuild the table. INSTANT = refuse rather than rebuild. Columns and
+// indexes are looked up separately, so a repair that was interrupted is completed on the
+// next start.
 async function repairPiiCopies(db, table) {
   const have = new Set((await db.prepare(
     'SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
@@ -407,7 +404,7 @@ async function repairPiiCopies(db, table) {
   const columns = copyColumns(table).filter((c) => !have.has(c.column));
   if (columns.length) {
     console.warn(`[schema-check] ${table}: adding ${columns.map((c) => c.column).join(', ')}...`);
-    await db.exec(`ALTER TABLE ${table} ${columns.map((c) => `ADD COLUMN ${c.column} ${c.type}`).join(', ')}, ALGORITHM=INSTANT`);
+    await db.exec(`ALTER TABLE ${table} ${columns.map((c) => `ADD COLUMN ${c.column} ${c.type} NULL`).join(', ')}, ALGORITHM=INSTANT`);
   }
   const indexed = new Set((await db.prepare(
     'SELECT DISTINCT INDEX_NAME AS name FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
@@ -521,8 +518,8 @@ async function verifyAndRepairSchema(db, opts = {}) {
       await repairPiiCopies(db, t);
     } catch (e) {
       if (isLockWaitTimeout(e)) throw e;
-      console.error(`[schema-check] adding the encrypted copy columns of ${t} FAILED: ${e.message}`);
-      missing.push(`encrypted copy columns or indexes of "${t}"`);
+      console.error(`[schema-check] adding the encrypted columns of ${t} FAILED: ${e.message}`);
+      missing.push(`encrypted columns or indexes of "${t}"`);
     }
   }
 

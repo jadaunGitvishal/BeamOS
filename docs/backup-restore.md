@@ -6,7 +6,7 @@ A full backup of a BeamOS server is three separate things:
 |---|---|
 | The MySQL database | `scripts/backup.sh`, or Amazon RDS snapshots |
 | Uploaded files (`server/uploads/`) | `scripts/backup.sh` |
-| Settings and keys (`.env`, `JWT_SECRET`, `DATA_ENCRYPTION_KEY`, ...) | **You**, in a secret store. Never together with the database backups |
+| Settings and keys (`.env`, `JWT_SECRET`, `DATA_ENCRYPTION_KEY`, `PII_*`, ...) | **You**, in a secret store. Never together with the database backups |
 
 `backup.sh` never copies `.env` files or keys. A backup that holds both the encrypted
 values and their key protects nothing. Without the keys, though, the encrypted values in a
@@ -120,7 +120,10 @@ database stays untouched until you are sure.
    ```
 
 5. Set `MYSQL_DATABASE=beamos_restored`. Make sure the server has the **same**
-   `JWT_SECRET` and encryption keys as when the backup was made, and start it.
+   `JWT_SECRET` and encryption keys (`DATA_ENCRYPTION_KEY`, `PII_*`) as when the backup was
+   made, and start it. If the backup is from before names, emails and phone numbers were
+   encrypted, the server refuses to start until the database is converted:
+   [encryption.md](encryption.md#converting-an-existing-database).
 
 6. Sign in, and check that screens reconnect. Remove the old database only after that.
 

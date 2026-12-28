@@ -171,6 +171,6 @@ Two caveats, documented rather than changed:
   and the address a code was asked for. Rows are deleted after a day. The fixed
   placeholder code that `routes/field-auth.js` used is gone.
 - **Everything else in the database is plaintext at the application layer**:
-  content metadata, telemetry, tickets, proof-of-play, users' names, emails
-  and phones. Protecting it relies on database or disk encryption, an
+  content metadata, telemetry, tickets, proof-of-play. Users' names, emails and
+  phones are encrypted ([encryption.md](encryption.md) §4d). Protecting the rest relies on database or disk encryption, an
   infrastructure control. See [encryption.md](encryption.md).

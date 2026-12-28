@@ -22,6 +22,7 @@ const { assertSafeTestDb, isAllowedTestDbName } = require('../lib/test-db-guard'
 const { runStartupSchema } = require('../db/database');
 const { resolveRow } = require('../lib/custom-roles');
 const { BUILTIN_PERMISSIONS } = require('../lib/workspace-permissions');
+const { insertRow } = require('./helpers/pii-rows');
 
 const suffix = crypto.randomBytes(4).toString('hex');
 const FRESH = `beamos_test_ref7_fresh_${suffix}`;
@@ -133,7 +134,7 @@ test('upgrade from the version2 schema: Ref 7 is added, existing members keep ex
   // Existing data, as version2 wrote it.
   const id = () => crypto.randomUUID();
   const [owner, admin, editor, viewer] = [id(), id(), id(), id()];
-  for (const u of [owner, admin, editor, viewer]) await q(c, 'INSERT INTO users (id, email) VALUES (?, ?)', [u, `${u}@upgrade.local`]);
+  for (const u of [owner, admin, editor, viewer]) await insertRow(handle(c), 'users', { id: u, email: `${u}@upgrade.local` });
   const org = id();
   const ws = id();
   await q(c, 'INSERT INTO organizations (id, name, owner_user_id) VALUES (?, ?, ?)', [org, 'Upgrade org', owner]);
@@ -142,7 +143,7 @@ test('upgrade from the version2 schema: Ref 7 is added, existing members keep ex
   for (const [u, role] of [[admin, 'workspace_admin'], [editor, 'workspace_editor'], [viewer, 'workspace_viewer']]) {
     await q(c, 'INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, ?)', [ws, u, role]);
   }
-  await q(c, "INSERT INTO workspace_invites (id, workspace_id, email, role, invited_by, expires_at) VALUES (?, ?, 'new@upgrade.local', 'workspace_editor', ?, UNIX_TIMESTAMP() + 3600)", [id(), ws, admin]);
+  await insertRow(handle(c), 'workspace_invites', { id: id(), workspace_id: ws, email: 'new@upgrade.local', role: 'workspace_editor', invited_by: admin, expires_at: Math.floor(Date.now() / 1000) + 3600 });
   await q(c, "INSERT INTO entra_role_mappings (organization_id, claim_value, workspace_id, role) VALUES (?, 'Upgrade.Editors', ?, 'workspace_editor')", [org, ws]);
   const snapshot = async () => ({
     workspaces: await q(c, 'SELECT * FROM workspaces WHERE id = ?', [ws]),

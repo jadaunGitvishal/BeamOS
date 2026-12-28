@@ -17,6 +17,7 @@
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const ioClient = require('socket.io-client');
@@ -37,7 +38,7 @@ const sockets = [];
 
 before(async () => {
   const run = (sql, ...p) => db.prepare(sql).run(...p);
-  await run("INSERT INTO users (id, email, name, password_hash, auth_provider, role) VALUES (?, ?, ?, NULL, 'local', 'user')", ID.user, `${ID.user}@x.local`, ID.user);
+  await insertUser(db, { id: ID.user, email: `${ID.user}@x.local`, name: ID.user, password_hash: null, auth_provider: 'local', role: 'user' });
   await run("INSERT INTO organizations (id, name, owner_user_id, plan_id, subscription_status) VALUES (?, ?, ?, 'enterprise', 'active')", ID.org, `${P} Org`, ID.user);
   await run('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)', ID.ws, ID.org, `${P} WS`);
   await run("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_admin')", ID.ws, ID.user);

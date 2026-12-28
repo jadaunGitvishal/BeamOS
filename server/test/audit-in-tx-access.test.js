@@ -29,6 +29,7 @@ const failHook = require('./helpers/fail-audit-in-tx'); // before services/activ
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const config = require('../config');
 const email = require('../services/email');
@@ -83,7 +84,7 @@ test.after(async () => {
 async function mkUser(role = 'user') {
   const uid = id(randTag());
   const mail = `${uid}@x.local`;
-  await app.db.prepare("INSERT INTO users (id, email, name, password_hash, auth_provider, role) VALUES (?, ?, ?, 'x', 'local', ?)").run(uid, mail, uid, role);
+  await insertUser(app.db, { id: uid, email: mail, name: uid, password_hash: 'x', auth_provider: 'local', role });
   userIds.push(uid);
   return { id: uid, email: mail, role, token: generateToken({ id: uid, email: mail, role }, null) };
 }
@@ -144,7 +145,7 @@ async function snapshot(orgId) {
     orgMembers: await q('SELECT user_id, role, source FROM organization_members WHERE organization_id = ? ORDER BY user_id', orgId),
     workspaces: await q('SELECT id, region_id FROM workspaces WHERE organization_id = ? ORDER BY id', orgId),
     wsMembers: await q('SELECT wm.workspace_id, wm.user_id, wm.role FROM workspace_members wm JOIN workspaces w ON w.id = wm.workspace_id WHERE w.organization_id = ? ORDER BY wm.workspace_id, wm.user_id', orgId),
-    invites: await q('SELECT i.id, i.email, i.role FROM workspace_invites i JOIN workspaces w ON w.id = i.workspace_id WHERE w.organization_id = ? ORDER BY i.id', orgId),
+    invites: await q('SELECT i.id, i.email_enc, i.email_lookup, i.role FROM workspace_invites i JOIN workspaces w ON w.id = i.workspace_id WHERE w.organization_id = ? ORDER BY i.id', orgId),
     regions: await q('SELECT id, name, level, parent_id FROM regions WHERE organization_id = ? ORDER BY id', orgId),
     scopes: await q('SELECT user_id, region_id FROM region_viewer_scopes WHERE organization_id = ? ORDER BY user_id, region_id', orgId),
     mappings: await q('SELECT claim_value, workspace_id, role FROM entra_role_mappings WHERE organization_id = ? ORDER BY id', orgId),

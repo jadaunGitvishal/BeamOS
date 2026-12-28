@@ -13,6 +13,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, phoneCode, userById } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 
 process.env.FIELD_AUTH_DEFAULT_CC = '91';
@@ -85,8 +86,7 @@ let restoreOtp;
 async function mkUser(suffix, phone = null) {
   const id = `${P}-${suffix}`;
   const email = `${id}@t.test`;
-  await app.db.prepare("INSERT INTO users (id, email, name, password_hash, auth_provider, role, phone) VALUES (?, ?, ?, NULL, 'local', 'user', ?)")
-    .run(id, email, id, phone);
+  await insertUser(app.db, { id, email, name: id, password_hash: null, auth_provider: 'local', role: 'user', phone });
   userIds.push(id);
   return { id, email };
 }
@@ -96,7 +96,7 @@ test.before(async () => {
   app.app.use('/api/field-auth', require('../routes/field-auth'));
   restoreOtp = otp.useDummyOtp([E164]);
   // Precondition: nobody else in the shared test DB holds these numbers.
-  const taken = await app.db.prepare('SELECT COUNT(*) AS n FROM users WHERE phone IN (?, ?)').get(E164, `+91${OTHER_NSN}`);
+  const taken = await app.db.prepare('SELECT COUNT(*) AS n FROM users WHERE phone_lookup IN (?, ?)').get(phoneCode(E164), phoneCode(`+91${OTHER_NSN}`));
   assert.equal(Number(taken.n), 0, 'the random test phones are unused');
 
   // PMI: field OTP is technician-only - the tech holds just an org-wide field_technician row.
@@ -128,7 +128,7 @@ const call = (method, path, token, body) =>
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-const techPhone = async () => (await app.db.prepare('SELECT phone FROM users WHERE id = ?').get(tech.id)).phone;
+const techPhone = async () => (await userById(app.db, tech.id)).phone;
 
 test('write path: PUT /api/auth/me stores the phone CANONICALIZED, not as typed', async () => {
   const r = await call('PUT', '/api/auth/me', techTok, { phone: `0${TECH_NSN}` }); // messy input

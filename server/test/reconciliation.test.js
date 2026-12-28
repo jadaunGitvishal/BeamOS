@@ -28,6 +28,7 @@ const { generateToken, requireAuth } = require('../middleware/auth');
 const { resolveTenancy } = require('../lib/tenancy');
 const appSettings = require('../lib/app-settings');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -68,10 +69,10 @@ async function restoreSettings() {
 
 before(async () => {
   await captureSettings();
-  await db.prepare('INSERT INTO users (id, email, name) VALUES (?, ?, ?)').run(id('u-admin1'), email('admin1'), 'WS Admin One');
-  await db.prepare('INSERT INTO users (id, email, name) VALUES (?, ?, ?)').run(id('u-admin2'), email('admin2'), 'WS Admin Two');
-  await db.prepare('INSERT INTO users (id, email, name) VALUES (?, ?, ?)').run(id('u-viewer'), email('viewer'), 'WS Viewer');
-  await db.prepare('INSERT INTO users (id, email, name) VALUES (?, ?, ?)').run(id('u-owner'), email('owner'), 'Org Owner');
+  await insertUser(db, { id: id('u-admin1'), email: email('admin1'), name: 'WS Admin One' });
+  await insertUser(db, { id: id('u-admin2'), email: email('admin2'), name: 'WS Admin Two' });
+  await insertUser(db, { id: id('u-viewer'), email: email('viewer'), name: 'WS Viewer' });
+  await insertUser(db, { id: id('u-owner'), email: email('owner'), name: 'Org Owner' });
 
   await db.prepare('INSERT INTO organizations (id, name, owner_user_id) VALUES (?, ?, ?)').run(id('org'), `${RID} Org`, id('u-owner'));
   await db.prepare('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)').run(id('ws1'), id('org'), `${RID} WS One`);
@@ -343,11 +344,11 @@ describe('Ref 49 Stage B — live reconciliation endpoint + admin cadence', () =
   let base, server;
 
   before(async () => {
-    await db.prepare('INSERT INTO users (id, email, name, role) VALUES (?, ?, ?, ?)').run(id('u-viewer'), id('viewer') + '@t.test', 'WS1 Viewer', 'user');
-    await db.prepare('INSERT INTO users (id, email, name, role) VALUES (?, ?, ?, ?)').run(id('u-admin1'), id('admin1') + '@t.test', 'WS1 Admin', 'user');
-    await db.prepare('INSERT INTO users (id, email, name, role) VALUES (?, ?, ?, ?)').run(id('u-admin2'), id('admin2') + '@t.test', 'WS2 Admin', 'user');
-    await db.prepare('INSERT INTO users (id, email, name, role) VALUES (?, ?, ?, ?)').run(id('u-plat'), id('plat') + '@t.test', 'Platform Admin', 'platform_admin');
-    await db.prepare('INSERT INTO users (id, email, name, role) VALUES (?, ?, ?, ?)').run(id('u-nows'), id('nows') + '@t.test', 'No Workspace', 'user');
+    await insertUser(db, { id: id('u-viewer'), email: id('viewer') + '@t.test', name: 'WS1 Viewer', role: 'user' });
+    await insertUser(db, { id: id('u-admin1'), email: id('admin1') + '@t.test', name: 'WS1 Admin', role: 'user' });
+    await insertUser(db, { id: id('u-admin2'), email: id('admin2') + '@t.test', name: 'WS2 Admin', role: 'user' });
+    await insertUser(db, { id: id('u-plat'), email: id('plat') + '@t.test', name: 'Platform Admin', role: 'platform_admin' });
+    await insertUser(db, { id: id('u-nows'), email: id('nows') + '@t.test', name: 'No Workspace', role: 'user' });
 
     await db.prepare('INSERT INTO organizations (id, name, owner_user_id) VALUES (?, ?, ?)').run(id('org'), `${RID} Org`, id('u-admin1'));
     await db.prepare('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)').run(id('ws1'), id('org'), `${RID} WS One`);

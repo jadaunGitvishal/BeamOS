@@ -8,6 +8,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, sqliteColumns } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const Database = require('better-sqlite3');
 
@@ -16,8 +17,8 @@ process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-apitoken-unit';
 const db = new Database(':memory:');
 db.exec(`
   CREATE TABLE users (
-    id TEXT PRIMARY KEY, email TEXT, name TEXT, role TEXT DEFAULT 'user',
-    auth_provider TEXT, avatar_url TEXT, plan_id TEXT, email_alerts INTEGER,
+    id TEXT PRIMARY KEY, ${sqliteColumns('users')}, role TEXT DEFAULT 'user',
+    auth_provider TEXT, plan_id TEXT, email_alerts INTEGER,
     must_change_password INTEGER NOT NULL DEFAULT 0, deactivated_at INTEGER
   );
   CREATE TABLE api_tokens (
@@ -35,7 +36,7 @@ const { apiTokenAuth, hashToken } = require('../middleware/apiToken');
 
 function seedToken({ mustChange, createdAt = Math.floor(Date.now() / 1000) }) {
   const uid = crypto.randomUUID();
-  db.prepare('INSERT INTO users (id, email, must_change_password) VALUES (?, ?, ?)').run(uid, uid + '@t.local', mustChange ? 1 : 0);
+  insertUser(db, { id: uid, email: uid + '@t.local', must_change_password: mustChange ? 1 : 0 });
   const secret = 'st_' + crypto.randomBytes(16).toString('hex');
   db.prepare('INSERT INTO api_tokens (id, token_hash, prefix, name, user_id, workspace_id, scope, created_at) VALUES (?,?,?,?,?,?,?,?)')
     .run(crypto.randomUUID(), hashToken(secret), secret.slice(0, 11), 'n', uid, 'ws-x', 'read', createdAt);

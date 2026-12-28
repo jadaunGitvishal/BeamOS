@@ -8,6 +8,7 @@
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const https = require('node:https');
 const crypto = require('node:crypto');
 const { PassThrough } = require('node:stream');
@@ -162,7 +163,7 @@ async function totpUser(prefix) {
 async function technician(prefix, orgId) {
   const id = crypto.randomUUID();
   const phone = `+9198${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`;
-  await app.db.prepare("INSERT INTO users (id, email, name, role, phone) VALUES (?, ?, ?, 'user', ?)").run(id, email(prefix), prefix, phone);
+  await insertUser(app.db, { id, email: email(prefix), name: prefix, role: 'user', phone });
   cleanup.push(id);
   await app.db.prepare("INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, 'field_technician')").run(orgId, id);
   await otp.markVerified(app.db, id);

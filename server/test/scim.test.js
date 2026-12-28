@@ -18,6 +18,7 @@
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { userById } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const jose = require('jose');
 
@@ -256,7 +257,7 @@ test('POST /Users (Entra create body, application/scim+json): 201 + Location, SC
   assert.match(r.body.meta.created, /^\d{4}-\d\d-\d\dT/);
   assert.ok(r.body.meta.location.endsWith(`/scim/v2/Users/${r.body.id}`));
 
-  const row = await app.db.prepare('SELECT email, auth_provider, password_hash, role, deactivated_at FROM users WHERE id = ?').get(r.body.id);
+  const row = await userById(app.db, r.body.id);
   assert.equal(row.email, userName.toLowerCase());
   assert.equal(row.auth_provider, 'microsoft');
   assert.equal(row.password_hash, null);

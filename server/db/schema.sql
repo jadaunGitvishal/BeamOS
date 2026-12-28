@@ -68,8 +68,11 @@ VALUES
 
 CREATE TABLE IF NOT EXISTS users (
     id              VARCHAR(64) PRIMARY KEY,
-    email           VARCHAR(255) UNIQUE NOT NULL,
-    name            VARCHAR(255) NOT NULL DEFAULT '',
+    -- Personal data is saved only encrypted (<name>_enc), with a lookup code where it is
+    -- searched for (<name>_lookup): lib/pii-fields.js and docs/encryption.md, section 4d.
+    email_enc       VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    email_lookup    CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    name_enc        VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     password_hash   TEXT,
     auth_provider   VARCHAR(50) NOT NULL DEFAULT 'local',
     provider_id     VARCHAR(255),
@@ -77,14 +80,15 @@ CREATE TABLE IF NOT EXISTS users (
     -- whatever auth_provider is: a password or Microsoft account can have Google
     -- connected as well. NULL = none. One Google account opens one user.
     google_id       VARCHAR(255) UNIQUE,
-    avatar_url      VARCHAR(500),
+    avatar_url_enc  VARCHAR(2800) CHARACTER SET ascii COLLATE ascii_bin NULL,
     -- Mobile number (E.164): signs in with the password, or with a one-time code once
     -- verified. ALWAYS stored canonicalized ("+<cc><national>",
     -- lib/field-phone.js) - the write path (auth.js PUT /me) and the login lookup
     -- (routes/auth.js) run the same normalizer, so a number typed any way
-    -- (bare 10-digit, "0…", "+91 …") resolves to this one stored value.
+    -- (bare 10-digit, "0…", "+91 …") gives this one lookup code.
     -- Nullable; UNIQUE allows any number of NULLs, so "unique only where set".
-    phone           VARCHAR(32) UNIQUE,
+    phone_enc       VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    phone_lookup    CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
     -- When its owner proved the number is theirs with a one-time code, and through which
     -- sender (lib/otp.js isVerified). Cleared whenever the number changes. Only a
     -- verified number can be used to sign in with a code.
@@ -122,20 +126,11 @@ CREATE TABLE IF NOT EXISTS users (
     -- scim_user_name keeps the IdP's original casing of userName. Both NULL for
     -- accounts SCIM has never touched.
     scim_external_id VARCHAR(255),
-    scim_user_name  VARCHAR(255),
+    scim_user_name_enc VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NULL,
     welcome_email_sent_at    BIGINT,
     activation_nudge_sent_at BIGINT,
     created_at      BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     updated_at      BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
-    -- Encrypted copies of the readable columns above, and lookup codes (lib/pii-fields.js).
-    -- Written together with them once the PII_* keys are set. Nothing reads them yet.
-    email_enc           VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NULL,
-    email_lookup        CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
-    name_enc            VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NULL,
-    phone_enc           VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NULL,
-    phone_lookup        CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
-    scim_user_name_enc  VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NULL,
-    avatar_url_enc      VARCHAR(2800) CHARACTER SET ascii COLLATE ascii_bin NULL,
     UNIQUE KEY uniq_users_email_lookup (email_lookup),
     UNIQUE KEY uniq_users_phone_lookup (phone_lookup),
     FOREIGN KEY (plan_id) REFERENCES plans(id)
@@ -267,16 +262,14 @@ CREATE TABLE IF NOT EXISTS workspaces (
     created_by            VARCHAR(64),
     region_id             VARCHAR(64),
     billing_type          VARCHAR(50) DEFAULT 'client_billable',
-    billing_notes         TEXT,
-    billing_contact_email VARCHAR(255),
+    billing_notes_enc     MEDIUMTEXT CHARACTER SET ascii COLLATE ascii_bin NULL, -- lib/pii-fields.js
+    billing_contact_email_enc VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NULL,
     billing_contract_ref  VARCHAR(255),
     -- Ref 7: set when the Entra role sync removed or demoted this workspace's last
     -- workspace_admin; cleared when an admin is appointed. Drives /me needs_admin.
     admin_lost_at         BIGINT NULL,
     created_at            BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     updated_at            BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
-    billing_contact_email_enc VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NULL, -- lib/pii-fields.js
-    billing_notes_enc     MEDIUMTEXT CHARACTER SET ascii COLLATE ascii_bin NULL,
     UNIQUE(organization_id, slug),
     FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE,
     FOREIGN KEY (created_by) REFERENCES users(id),
@@ -359,14 +352,13 @@ CREATE TABLE IF NOT EXISTS entra_role_mappings (
 CREATE TABLE IF NOT EXISTS workspace_invites (
     id              VARCHAR(64) PRIMARY KEY,
     workspace_id    VARCHAR(64) NOT NULL,
-    email           VARCHAR(255) NOT NULL,
+    email_enc       VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, -- lib/pii-fields.js
+    email_lookup    CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     role            VARCHAR(50) NOT NULL DEFAULT 'workspace_viewer',
     custom_role_id  VARCHAR(64) NULL,
     invited_by      VARCHAR(64) NOT NULL,
     expires_at      BIGINT NOT NULL,
     created_at      BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
-    email_enc       VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NULL, -- lib/pii-fields.js
-    email_lookup    CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
     INDEX idx_workspace_invites_email_lookup (email_lookup),
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
     FOREIGN KEY (invited_by) REFERENCES users(id),
@@ -770,13 +762,12 @@ CREATE TABLE IF NOT EXISTS team_members (
 CREATE TABLE IF NOT EXISTS team_invites (
     id              VARCHAR(64) PRIMARY KEY,
     team_id         VARCHAR(64) NOT NULL,
-    email           VARCHAR(255) NOT NULL,
+    email_enc       VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, -- lib/pii-fields.js
+    email_lookup    CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     role            VARCHAR(50) NOT NULL DEFAULT 'viewer',
     invited_by      VARCHAR(64) NOT NULL,
     expires_at      BIGINT NOT NULL,
     created_at      BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
-    email_enc       VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NULL, -- lib/pii-fields.js
-    email_lookup    CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
     INDEX idx_team_invites_email_lookup (email_lookup),
     FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE,
     FOREIGN KEY (invited_by) REFERENCES users(id)
@@ -1435,8 +1426,7 @@ CREATE TABLE IF NOT EXISTS outage_escalations (
     workspace_id     VARCHAR(64) NOT NULL,
     outage_start     BIGINT NOT NULL,
     alerted_at       BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
-    recipient_email  VARCHAR(500) NOT NULL,
-    recipient_email_enc VARCHAR(2800) CHARACTER SET ascii COLLATE ascii_bin NULL, -- lib/pii-fields.js
+    recipient_email_enc VARCHAR(2800) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, -- lib/pii-fields.js
     UNIQUE KEY uq_outage_escalations_device_start (device_id, outage_start)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 -- Serves the sweep's "already escalated?" prefilter.
@@ -1456,8 +1446,7 @@ CREATE TABLE IF NOT EXISTS ticket_escalations (
     ticket_id        VARCHAR(64) NOT NULL,
     workspace_id     VARCHAR(64) NOT NULL,
     alerted_at       BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
-    recipient_email  VARCHAR(500) NOT NULL,
-    recipient_email_enc VARCHAR(2800) CHARACTER SET ascii COLLATE ascii_bin NULL, -- lib/pii-fields.js
+    recipient_email_enc VARCHAR(2800) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, -- lib/pii-fields.js
     UNIQUE KEY uq_ticket_escalations_ticket (ticket_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -1474,8 +1463,7 @@ CREATE TABLE IF NOT EXISTS warranty_alerts (
     workspace_id          VARCHAR(64) NOT NULL,
     warranty_expiry_date  VARCHAR(10) NOT NULL,
     alerted_at            BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
-    recipient_email       VARCHAR(500) NOT NULL,
-    recipient_email_enc VARCHAR(2800) CHARACTER SET ascii COLLATE ascii_bin NULL, -- lib/pii-fields.js
+    recipient_email_enc VARCHAR(2800) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, -- lib/pii-fields.js
     UNIQUE KEY uq_warranty_alerts_device_expiry (device_id, warranty_expiry_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

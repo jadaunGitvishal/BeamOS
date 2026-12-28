@@ -10,6 +10,7 @@
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -53,10 +54,10 @@ async function restoreSettings() {
 
 before(async () => {
   await captureSettings();
-  await db.prepare('INSERT INTO users (id, email, name) VALUES (?, ?, ?)').run(id('u-wsadmin1'), email('wsadmin1'), 'WS Admin One');
-  await db.prepare('INSERT INTO users (id, email, name) VALUES (?, ?, ?)').run(id('u-wsadmin2'), email('wsadmin2'), 'WS Admin Two');
-  await db.prepare('INSERT INTO users (id, email, name) VALUES (?, ?, ?)').run(id('u-viewer'), email('viewer'), 'WS Viewer');
-  await db.prepare('INSERT INTO users (id, email, name) VALUES (?, ?, ?)').run(id('u-owner'), email('owner'), 'Org Owner');
+  await insertUser(db, { id: id('u-wsadmin1'), email: email('wsadmin1'), name: 'WS Admin One' });
+  await insertUser(db, { id: id('u-wsadmin2'), email: email('wsadmin2'), name: 'WS Admin Two' });
+  await insertUser(db, { id: id('u-viewer'), email: email('viewer'), name: 'WS Viewer' });
+  await insertUser(db, { id: id('u-owner'), email: email('owner'), name: 'Org Owner' });
 
   await db.prepare('INSERT INTO organizations (id, name, owner_user_id) VALUES (?, ?, ?)').run(id('org'), `${RID} Org`, id('u-owner'));
   await db.prepare('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)').run(id('ws1'), id('org'), `${RID} WS One`);

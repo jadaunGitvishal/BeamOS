@@ -241,7 +241,7 @@ async function postMicrosoft(body) {
   });
   return { status: res.status, body: await res.json() };
 }
-const userByEmail = (email) => app.db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+const userByEmail = (email) => require('./helpers/pii-rows').userByEmail(app.db, email);
 
 test('route: tenant set + valid id_token -> 200, account created from VERIFIED claims (oid as provider_id), no Graph call', async () => {
   configure({ tenant: TENANT_ID });

@@ -17,6 +17,7 @@
 const failAudit = require('./helpers/fail-audit-in-tx');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -70,9 +71,7 @@ const login = async (identifier, password = PASSWORD) => {
 let seq = 0;
 async function seedUser(key, { role = 'user', mustChange = 0, wsRole = 'workspace_admin' } = {}) {
   const u = { id: `${P}-${key}-${seq++}`, email: `${E}-${key}-${seq}@pw-session.test`, phone: testPhone(), role };
-  await db.prepare(
-    "INSERT INTO users (id, email, phone, name, password_hash, auth_provider, role, must_change_password) VALUES (?, ?, ?, ?, ?, 'local', ?, ?)",
-  ).run(u.id, u.email, u.phone, key, HASH, role, mustChange);
+  await insertUser(db, { id: u.id, email: u.email, phone: u.phone, name: key, password_hash: HASH, auth_provider: 'local', role, must_change_password: mustChange });
   userIds.push(u.id);
   if (wsRole) await db.prepare('INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, ?)').run(WS, u.id, wsRole);
   return u;
@@ -142,7 +141,7 @@ test.before(async () => {
   srv = await startServer({ name: 'password-session-end', env: { JWT_SECRET: config.jwtSecret } });
   app = await startInProcessApp({ only: [] });
   const ownerId = `${P}-owner`;
-  await db.prepare("INSERT INTO users (id, email, name, password_hash, auth_provider, role) VALUES (?, ?, 'owner', 'x', 'local', 'user')").run(ownerId, `${E}-owner@pw-session.test`);
+  await insertUser(db, { id: ownerId, email: `${E}-owner@pw-session.test`, name: 'owner', password_hash: 'x', auth_provider: 'local', role: 'user' });
   userIds.push(ownerId);
   ORG = crypto.randomUUID();
   await db.prepare("INSERT INTO organizations (id, name, owner_user_id, plan_id, subscription_status) VALUES (?, ?, ?, 'enterprise', 'active')").run(ORG, `${P} org`, ownerId);

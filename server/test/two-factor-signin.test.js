@@ -19,6 +19,7 @@
 const failAudit = require('./helpers/fail-audit-in-tx');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, userById } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -86,10 +87,7 @@ let seq = 0;
 // A password account. twoFactor: two-factor on, with a known secret and recovery codes.
 async function seedUser(key, { role = 'user', provider = 'local', twoFactor = true, mustChange = 0 } = {}) {
   const u = { id: id(`u-${key}-${seq++}`), email: email(`${key}-${seq}`), phone: testPhone(), role };
-  await run(
-    'INSERT INTO users (id, email, phone, name, password_hash, auth_provider, role, must_change_password) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    u.id, u.email, u.phone, key, HASH, provider, role, mustChange,
-  );
+  await insertUser(app.db, { id: u.id, email: u.email, phone: u.phone, name: key, password_hash: HASH, auth_provider: provider, role, must_change_password: mustChange });
   userIds.push(u.id);
   if (twoFactor) {
     u.secret = totp.generateSecret();
@@ -522,7 +520,7 @@ test('Settings: two-factor is for password accounts only', async () => {
     const u = await seedUser(`notlocal-${provider}`, { provider, twoFactor: false });
     // A session for the SSO account, made directly (the SSO routes need a real IdP).
     const { generateToken } = require('../middleware/auth');
-    const full = await row('SELECT * FROM users WHERE id = ?', u.id);
+    const full = await userById(app.db, u.id);
     const token = generateToken(full, null);
     const st = await call('GET', '/api/auth/totp/status', { token });
     assert.equal(st.status, 200, st.text);

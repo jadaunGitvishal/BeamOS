@@ -7,6 +7,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, sqliteColumns } = require('./helpers/pii-rows');
 const Database = require('better-sqlite3');
 
 process.env.JWT_SECRET = 'test-secret-security-fixes';
@@ -14,8 +15,8 @@ process.env.JWT_SECRET = 'test-secret-security-fixes';
 const db = new Database(':memory:');
 db.exec(`
   CREATE TABLE users (
-    id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT DEFAULT '',
-    password_hash TEXT, auth_provider TEXT NOT NULL DEFAULT 'local', avatar_url TEXT,
+    id TEXT PRIMARY KEY, ${sqliteColumns('users')},
+    password_hash TEXT, auth_provider TEXT NOT NULL DEFAULT 'local',
     role TEXT NOT NULL DEFAULT 'user', plan_id TEXT DEFAULT 'free', email_alerts INTEGER DEFAULT 1,
     must_change_password INTEGER NOT NULL DEFAULT 0, deactivated_at INTEGER, sessions_valid_after INTEGER
   );
@@ -59,8 +60,8 @@ test('publicBranding exposes only presentational fields (no internal columns)', 
 });
 
 // --- #7: must_change_password enforced server-side ---
-db.prepare("INSERT INTO users (id, email, role, must_change_password) VALUES ('u-mcp','mcp@test.local','user',1)").run();
-db.prepare("INSERT INTO users (id, email, role, must_change_password) VALUES ('u-ok','ok@test.local','user',0)").run();
+insertUser(db, { id: 'u-mcp', email: 'mcp@test.local', role: 'user', must_change_password: 1 });
+insertUser(db, { id: 'u-ok', email: 'ok@test.local', role: 'user', must_change_password: 0 });
 const tokMcp = generateToken({ id: 'u-mcp', email: 'mcp@test.local', role: 'user' }, null);
 const tokOk = generateToken({ id: 'u-ok', email: 'ok@test.local', role: 'user' }, null);
 

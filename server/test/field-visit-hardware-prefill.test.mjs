@@ -18,6 +18,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
+import piiRows from "./helpers/pii-rows.js";
 
 const require = createRequire(import.meta.url);
 const { db, initDb } = require("../db/database");
@@ -35,7 +36,7 @@ test.before(async () => {
   app = await startInProcessApp({ only: ["/api/devices", "/api/workspaces"] });
 
   // --- fixtures ---------------------------------------------------------------
-  await db.prepare("INSERT INTO users (id, email, role) VALUES (?, ?, 'user')").run(U_TECH, `${U_TECH.toLowerCase()}@t.test`);
+  await piiRows.insertUser(db, { id: U_TECH, email: `${U_TECH.toLowerCase()}@t.test`, role: 'user' });
   await db.prepare("INSERT INTO organizations (id, name, owner_user_id) VALUES (?, 'Org A', ?)").run(ORG, U_TECH);
   // org-wide field_technician: no workspace membership anywhere.
   await db.prepare("INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, 'field_technician')").run(ORG, U_TECH);

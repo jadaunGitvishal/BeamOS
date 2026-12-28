@@ -248,6 +248,10 @@ SERVICEEOF
     systemctl daemon-reload
     systemctl enable screentinker-server.service
     log "Server service enabled"
+    # Never made here: whoever runs this has to save them in a safe place.
+    warn "The server starts only with the keys for personal data. Make them with"
+    warn "  cd $SCREENTINKER_DIR/server && node scripts/generate-pii-keys.js key1"
+    warn "and give them to the service: docs/encryption.md, section 4d."
 fi
 
 if [ "$NEED_PLAYER" = true ]; then

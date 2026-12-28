@@ -7,6 +7,7 @@
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const { authenticator } = require('otplib');
 
@@ -17,7 +18,7 @@ const totpLockout = require('../lib/totp-lockout');
 
 const U1 = 'TU-' + crypto.randomBytes(4).toString('hex') + '-u1';
 before(async () => {
-  await db.prepare("INSERT INTO users (id, email, name, role, auth_provider) VALUES (?, ?, 'U1', 'user', 'local')").run(U1, `${U1}@test.local`);
+  await insertUser(db, { id: U1, email: `${U1}@test.local`, name: 'U1', role: 'user', auth_provider: 'local' });
 });
 after(async () => {
   try { await db.prepare('DELETE FROM users WHERE id = ?').run(U1); } finally { await db.close(); }

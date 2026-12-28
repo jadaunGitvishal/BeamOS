@@ -16,8 +16,11 @@ services:
       # DATA_ENCRYPTION_KEY: "<openssl rand -base64 32>"  # AES-256 key for encrypted DB fields
       #   (TOTP/AI keys); source it from your KMS/secret store. Unset = derived from JWT_SECRET.
       #   Changing it makes existing encrypted fields unreadable - see docs/encryption.md.
-      # PII_ENCRYPTION_KEYS, PII_ACTIVE_KEY_ID, PII_LOOKUP_KEY: keys for personal data, from
-      #   your secret store. Read docs/encryption.md section 4d before setting them.
+      # REQUIRED, or the server doesn't start: the keys for personal data. Pass them in from your
+      # secret store; don't write them here. Read docs/encryption.md section 4d first.
+      PII_ENCRYPTION_KEYS: "${PII_ENCRYPTION_KEYS:?see docs/encryption.md section 4d}"
+      PII_ACTIVE_KEY_ID: "${PII_ACTIVE_KEY_ID:?see docs/encryption.md section 4d}"
+      PII_LOOKUP_KEY: "${PII_LOOKUP_KEY:?see docs/encryption.md section 4d}"
       # DISABLE_HOMEPAGE: "true"     # redirect / to the app instead of the landing page
     volumes:
       - st-data:/data               # db, uploads, and the jwt secret persist here
