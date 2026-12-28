@@ -54,15 +54,37 @@ A dump is written as `….sql.gz.partial`. It gets its real name only after mysq
 succeeded and the file was read back and found complete. So every `mysql-*.sql.gz` is a
 finished dump.
 
-If the dump fails, the script exits with code 1, writes the reason to `backup.log`, and
-deletes nothing older. The uploads are still copied. Watch for this: cron mails the
-message, or check `backup.log`.
+If any part fails, the script exits with code 1, says which part, writes the reason to
+`backup.log`, and deletes nothing older:
+
+- **The dump fails:** the uploads are still copied.
+- **Copying the uploads fails:** the database dump is kept and is good. No incomplete
+  uploads snapshot is left behind.
+
+A file that disappears during the copy is normal on a running server and is not a failure.
+Watch for failures: cron mails the message, or check `backup.log`.
 
 The dump is compressed, **not encrypted**. It holds everything in the database. Keep
 `BACKUP_DIR` on an encrypted disk, and encrypt copies that leave the server.
 
 The Docker image has no `mysqldump` or `rsync`. Run the script on the host or on another
 machine that can reach the database, or use your database service's own backups.
+
+## Before an upgrade
+
+`scripts/upgrade.sh` makes a database dump before it changes any code, and shows its name:
+`mysql-pre-<release>-<date>-<time>.sql.gz` in `BACKUP_DIR`. If the dump fails, the upgrade
+stops and no code is changed. It uses `ENV_FILE`, `NODE_BIN` and `BACKUP_DIR` as above.
+The nightly script later deletes these dumps by the same `DB_KEEP_DAYS` rule, so move one
+elsewhere to keep it longer. Uploaded files are not part of this dump.
+
+`scripts/upgrade.sh --skip-backup` upgrades without a dump and prints a warning. Use it
+only for a fresh install with no data yet, or when you have just taken an RDS snapshot and
+it has finished.
+
+An upgrade is run by the script of the version you are leaving. Older versions of
+`upgrade.sh` don't back up MySQL, so make a dump yourself before the first upgrade to a
+version that does.
 
 ## Restore
 

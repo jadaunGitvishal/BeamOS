@@ -61,4 +61,6 @@ Each release carries these as standalone assets AND bundled in the tarball:
 - **ghcr visibility:** new packages default to private. Set the package Public
   once (Repo -> Packages -> `screentinker` -> Package settings -> Change
   visibility -> Public) so anonymous `docker pull` works.
-- **Self-hosters upgrade** with `scripts/upgrade.sh [vX.Y.Z]` (see the README).
+- **Self-hosters upgrade** with `scripts/upgrade.sh [vX.Y.Z]`. It backs up the
+  MySQL database first and stops if that fails (see
+  [docs/backup-restore.md](docs/backup-restore.md#before-an-upgrade)).
