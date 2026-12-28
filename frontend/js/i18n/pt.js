@@ -57,7 +57,6 @@ export default {
   'auth.subtitle_signin': 'Entre para gerenciar suas telas',
   'auth.trial_notice': 'Contas novas ganham 14 dias de avaliação Pro grátis',
   'auth.divider_or': 'OU',
-  'auth.signin_google': 'Entrar com o Google',
   'auth.signin_microsoft': 'Entrar com a Microsoft',
   'auth.back_to_signin': 'Voltar ao login',
   'auth.support_access': 'Acesso de suporte',
@@ -1215,4 +1214,15 @@ export default {
   'google.admin_badge_title': 'Conta do Google conectada',
   'google.admin_confirm': 'Desconectar a conta do Google de {email}?\n\nNão será mais possível entrar com o Google e todas as sessões serão encerradas. As outras formas de entrar não mudam.',
   'google.admin_done': 'Google desconectado para {email}. As sessões foram encerradas.',
+
+  // Sign-in page (views/login.js) and the mobile number field
+  'login.google': 'Continuar com o Google',
+  'login.phone': 'Entrar com número de telefone + OTP',
+  'login.unavailable': 'Ainda não disponível',
+  'login.password_hint': 'Use sua senha do BeamOS, não a senha do Gmail.',
+  'login.number_typed': 'Este é um número de celular. A senha funciona somente com seu e-mail.',
+  'login.use_email': 'Entre com seu e-mail',
+  'phone.signin_hint': 'Você pode verificar este número depois nas Configurações para entrar com um código.',
+  'phone.settings_desc': 'Com o número de celular você entra somente com um código de uso único, depois de verificá-lo aqui uma vez. Sua senha funciona somente com seu e-mail.',
+  'phone.settings_desc_sso': 'Sua conta entra por {provider}. Depois de verificado, este número também permite entrar com um código de uso único, onde disponível.',
 };

@@ -44,16 +44,13 @@ function generateToken(user, currentWorkspaceId, { authMethod = null, sid = null
 // accepted ONLY by POST /api/auth/totp/verify. requireAuth/optionalAuth reject it
 // (see below) - otherwise password-alone would yield a usable token and TOTP would
 // be decorative. Short-lived.
-// via_mobile: the password step used the mobile number, so the session issued after
-// the code step is audited the same way as a mobile sign-in without two-factor.
 // authMethod: the first step when it wasn't a password ('google'), so the session issued
 // after the code step records it as its sign-in method.
-function generateMfaPendingToken(user, { viaMobile = false, authMethod = null } = {}) {
+function generateMfaPendingToken(user, { authMethod = null } = {}) {
   return jwt.sign(
     {
       id: user.id,
       mfa_pending: true,
-      ...(viaMobile ? { via_mobile: true } : {}),
       ...(authMethod ? { auth_method: authMethod } : {}),
     },
     config.jwtSecret,

@@ -68,8 +68,8 @@ export default function App() {
         <div className="card">
           <p>You need to set a new password before you can continue.</p>
           <p className="muted">
-            Open <a href="/app">the BeamOS web app</a>, sign in with the same email or mobile
-            number and password, and set a new password. Then sign in here again.
+            Open <a href="/app">the BeamOS web app</a>, sign in with your email and
+            password, and set a new password. Then sign in here again.
           </p>
           <button className="button" type="button" onClick={signOut}>
             Sign out

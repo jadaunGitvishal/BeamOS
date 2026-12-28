@@ -43,7 +43,7 @@ const id = (s) => `${P}-${s}`;
 const email = (s) => `${E}-${s}@two-factor.test`;
 const PASSWORD = 'two-factor-pass-1';
 const HASH = bcrypt.hashSync(PASSWORD, 4);
-const INVALID = { error: 'Invalid email, mobile number or password' };
+const INVALID = { error: 'Invalid email or password' };
 const SSO_REQUIRED = { code: 'SSO_REQUIRED', error: 'Your organization requires Microsoft sign-in.' };
 const INVALID_CODE = { error: 'Invalid code' };
 
@@ -142,28 +142,19 @@ test.after(async () => {
 test.beforeEach(() => loginLimiter._reset());
 
 // ---------------------------------------------------------------------------
-// The code step, by email and by mobile number
+// The code step
 // ---------------------------------------------------------------------------
 
-test('an authenticator code completes sign-in by email and by mobile, as the same user', async () => {
+test('an authenticator code completes the sign-in', async () => {
   const u = await seedUser('both');
-  const sessions = {};
-  let step = 0;
-  for (const [how, ident] of [['email', u.email], ['mobile', u.phone]]) {
-    const mfa = await passwordStep(ident);
-    // A fresh step each time: the code from the first sign-in can't be used again.
-    const r = await verify(mfa, codeAt(u.secret, step++));
-    assert.equal(r.status, 200, `${how}: ${r.text}`);
-    assert.ok(r.body.token, `${how}: a session`);
-    assert.equal(r.body.user.id, u.id);
-    assert.equal(r.body.via_recovery, false);
-    assert.equal(r.body.recovery_codes_remaining, 10);
-    for (const k of ['password_hash', 'totp_secret_enc', 'totp_last_step']) assert.ok(!(k in r.body.user), `${k} not in the response`);
-    const me = await call('GET', '/api/auth/me', { token: r.body.token });
-    assert.equal(me.status, 200);
-    sessions[how] = { id: me.body.id, role: me.body.role };
-  }
-  assert.deepEqual(sessions.email, sessions.mobile);
+  const r = await verify(await passwordStep(u.email), codeAt(u.secret));
+  assert.equal(r.status, 200, r.text);
+  assert.ok(r.body.token, 'a session');
+  assert.equal(r.body.user.id, u.id);
+  assert.equal(r.body.via_recovery, false);
+  assert.equal(r.body.recovery_codes_remaining, 10);
+  for (const k of ['password_hash', 'totp_secret_enc', 'totp_last_step']) assert.ok(!(k in r.body.user), `${k} not in the response`);
+  assert.equal((await call('GET', '/api/auth/me', { token: r.body.token })).status, 200);
 });
 
 test('an old client sending "email" also gets the code step', async () => {
@@ -176,14 +167,14 @@ test('an old client sending "email" also gets the code step', async () => {
   assert.equal(v.body.user.id, u.id);
 });
 
-test('a mobile sign-in through the code step is audited as a mobile sign-in, with no number', async () => {
+test('a sign-in through the code step is audited, with no number', async () => {
   const u = await seedUser('audit');
   const since = await maxAuditId(app.db);
-  const v = await verify(await passwordStep(u.phone), codeAt(u.secret));
+  const v = await verify(await passwordStep(u.email), codeAt(u.secret));
   assert.equal(v.status, 200, v.text);
   await waitForAuditRows(app.db, { sinceId: since, userId: u.id, actions: ['auth:login_success'] });
   const rows = await app.db.prepare("SELECT details FROM activity_log WHERE id > ? AND user_id = ? AND action = 'auth:login_success'").all(since, u.id);
-  assert.ok(rows.some((r) => r.details === `${u.email} (signed in with mobile number)`), JSON.stringify(rows));
+  assert.ok(rows.some((r) => r.details === u.email), JSON.stringify(rows));
   const digits = u.phone.replace(/\D/g, '');
   for (const r of rows) assert.ok(!String(r.details).replace(/\D/g, '').includes(digits.slice(-7)), 'no number in the audit row');
 });
@@ -216,9 +207,9 @@ test('a code that was already used is refused (also on a new sign-in), the next 
   const u = await seedUser('reuse');
   const code = codeAt(u.secret);
   assert.equal((await verify(await passwordStep(u.email), code)).status, 200);
-  const again = await verify(await passwordStep(u.phone), code);
+  const again = await verify(await passwordStep(u.email), code);
   assert.deepEqual([again.status, again.body], [401, INVALID_CODE]);
-  const next = await verify(await passwordStep(u.phone), codeAt(u.secret, 1));
+  const next = await verify(await passwordStep(u.email), codeAt(u.secret, 1));
   assert.equal(next.status, 200, next.text);
 });
 
@@ -275,8 +266,8 @@ test('5 wrong codes lock the account for 15 minutes, across new sign-ins and rec
     const locked = await verify(mfa, codeAt(u.secret));
     assert.equal(locked.status, 429, 'even the right code is refused while locked');
     assert.equal(locked.body.error, 'Too many invalid codes. Try again later.');
-    // A new password step (by mobile) does not start a new count.
-    mfa = await passwordStep(u.phone);
+    // A new password step does not start a new count.
+    mfa = await passwordStep(u.email);
     assert.equal((await verify(mfa, codeAt(u.secret))).status, 429);
     assert.equal((await verify(mfa, u.recovery[0])).status, 429, 'recovery codes are locked out too');
     assert.equal((await row('SELECT COUNT(*) AS n FROM totp_recovery_codes WHERE user_id = ? AND used_at IS NULL', u.id)).n, 10, 'no recovery code used while locked');
@@ -310,9 +301,9 @@ test('a successful code clears the wrong-code count', async () => {
 // Recovery codes
 // ---------------------------------------------------------------------------
 
-test('a recovery code signs in once, by email or mobile, and the count goes down', async () => {
+test('a recovery code signs in once, and the count goes down', async () => {
   const u = await seedUser('recovery');
-  let r = await verify(await passwordStep(u.phone), u.recovery[0]);
+  let r = await verify(await passwordStep(u.email), u.recovery[0]);
   assert.equal(r.status, 200, r.text);
   assert.equal(r.body.via_recovery, true);
   assert.equal(r.body.recovery_codes_remaining, 9);
@@ -347,9 +338,9 @@ test('when the last recovery code is used, the count says 0', async () => {
 // Every existing sign-in check, with a two-factor account
 // ---------------------------------------------------------------------------
 
-test('a wrong password never reaches the code step, by email or mobile', async () => {
+test('a wrong password never reaches the code step', async () => {
   const u = await seedUser('wrongpw');
-  for (const ident of [u.email, u.phone]) {
+  for (const ident of [u.email]) {
     const r = await login(ident, 'wrong-pass-1');
     assert.deepEqual([r.status, r.body], [401, INVALID], ident);
   }
@@ -359,7 +350,7 @@ test('the failed sign-in limit still applies before the code step', async () => 
   const u = await seedUser('limit');
   const ip = '198.51.100.77';
   for (let i = 0; i < 5; i++) {
-    await call('POST', '/api/auth/login', { body: { identifier: i % 2 ? u.phone : u.email, password: 'wrong-pass-1' }, ip });
+    await call('POST', '/api/auth/login', { body: { identifier: u.email, password: 'wrong-pass-1' }, ip });
   }
   const r = await call('POST', '/api/auth/login', { body: { identifier: u.email, password: PASSWORD }, ip });
   assert.equal(r.status, 429);
@@ -370,13 +361,13 @@ test('the failed sign-in limit still applies before the code step', async () => 
 test('a deactivated account gets no mfa_token; deactivated between the steps, the code is refused and not used', async () => {
   const before = await seedUser('deact1');
   await run('UPDATE users SET deactivated_at = UNIX_TIMESTAMP() WHERE id = ?', before.id);
-  for (const ident of [before.email, before.phone]) {
+  for (const ident of [before.email]) {
     const r = await login(ident);
     assert.deepEqual([r.status, r.body], [403, { error: ACCOUNT_DEACTIVATED_MESSAGE }]);
   }
 
   const between = await seedUser('deact2');
-  const mfa = await passwordStep(between.phone);
+  const mfa = await passwordStep(between.email);
   await run('UPDATE users SET deactivated_at = UNIX_TIMESTAMP() WHERE id = ?', between.id);
   let r = await verify(mfa, between.recovery[0]);
   assert.deepEqual([r.status, r.body], [403, { error: ACCOUNT_DEACTIVATED_MESSAGE }]);
@@ -389,7 +380,7 @@ test('a deactivated account gets no mfa_token; deactivated between the steps, th
 test('SSO-only: no mfa_token; organization switched between the steps, the code is refused and not used', async () => {
   const before = await seedUser('sso1');
   await ssoOnlyOrgWith(before.id);
-  for (const ident of [before.email, before.phone]) {
+  for (const ident of [before.email]) {
     const r = await login(ident);
     assert.deepEqual([r.status, r.body], [403, SSO_REQUIRED], ident);
   }
@@ -405,7 +396,7 @@ test('SSO-only: no mfa_token; organization switched between the steps, the code 
 test('Microsoft and Google accounts still cannot use a password, two-factor or not', async () => {
   for (const provider of ['microsoft', 'google']) {
     const u = await seedUser(`sso-${provider}`, { provider });
-    for (const ident of [u.email, u.phone]) {
+    for (const ident of [u.email]) {
       const r = await login(ident);
       assert.deepEqual([r.status, r.body], [401, INVALID], `${provider} ${ident}`);
     }
@@ -414,7 +405,7 @@ test('Microsoft and Google accounts still cannot use a password, two-factor or n
 
 test('a forced password change still applies after the code step', async () => {
   const u = await seedUser('mustchange', { mustChange: 1 });
-  const v = await verify(await passwordStep(u.phone), codeAt(u.secret));
+  const v = await verify(await passwordStep(u.email), codeAt(u.secret));
   assert.equal(v.status, 200, v.text);
   assert.equal(v.body.user.must_change_password, 1);
   const me = await call('GET', '/api/auth/me', { token: v.body.token });
@@ -428,7 +419,7 @@ test('a forced password change still applies after the code step', async () => {
 
 test('an account without two-factor signs in in one step, as before', async () => {
   const u = await seedUser('nofactor', { twoFactor: false });
-  for (const ident of [u.email, u.phone]) {
+  for (const ident of [u.email]) {
     const r = await login(ident);
     assert.equal(r.status, 200);
     assert.ok(r.body.token);
@@ -474,7 +465,7 @@ test('Settings: turn on with a confirmed code, codes shown once, then sign-in as
   assert.equal((await call('POST', '/api/auth/totp/setup', { token, body: {} })).status, 409);
 
   // Sign-in now asks for the code; the code used to confirm can't be used again.
-  const mfa = await passwordStep(u.phone);
+  const mfa = await passwordStep(u.email);
   assert.deepEqual((await verify(mfa, codeAt(setup.body.secret))).body, INVALID_CODE);
   totpLockout.reset(u.id);
   const v = await verify(mfa, codeAt(setup.body.secret, 1));
@@ -499,8 +490,8 @@ test('Settings: turning off needs a valid authenticator or recovery code', async
   const st = await call('GET', '/api/auth/totp/status', { token });
   assert.deepEqual(st.body, { enabled: false, eligible: true, recovery_codes_remaining: 0 });
   assert.equal((await row('SELECT COUNT(*) AS n FROM totp_recovery_codes WHERE user_id = ?', u.id)).n, 0);
-  // Sign-in is one step again, by email and mobile.
-  for (const ident of [u.email, u.phone]) assert.ok((await login(ident)).body.token, ident);
+  // Sign-in is one step again.
+  assert.ok((await login(u.email)).body.token);
   // Turning off again: it's already off.
   assert.equal((await call('POST', '/api/auth/totp/disable', { token, body: { code: u.recovery[1] } })).status, 400);
 });
@@ -563,7 +554,7 @@ test('Change Password with a wrong current password: 403 with a message, session
   // The right current password changes it.
   r = await call('PUT', '/api/auth/me', { token, body: { current_password: PASSWORD, password: 'another-pass-123' } });
   assert.equal(r.status, 200, r.text);
-  assert.ok((await login(u.phone, 'another-pass-123')).body.token);
+  assert.ok((await login(u.email, 'another-pass-123')).body.token);
 });
 
 // ---------------------------------------------------------------------------
@@ -585,7 +576,7 @@ test('platform admin reset: two-factor off, codes gone, every session ended, aud
   const u = await seedUser('resetme');
   // Two sessions, by email and by mobile, and a sign-in waiting at the code step.
   const s1 = (await verify(await passwordStep(u.email), codeAt(u.secret))).body.token;
-  const s2 = (await verify(await passwordStep(u.phone), u.recovery[0])).body.token;
+  const s2 = (await verify(await passwordStep(u.email), u.recovery[0])).body.token;
   const pending = await passwordStep(u.email);
   for (const t of [s1, s2]) assert.equal((await call('GET', '/api/auth/me', { token: t })).status, 200);
   await verify(pending, wrongCode(u.secret)); // one wrong code: cleared by the reset
@@ -625,7 +616,7 @@ test('platform admin reset: two-factor off, codes gone, every session ended, aud
   // by email or mobile, and can turn two-factor on again.
   assert.equal((await call('GET', '/api/auth/me', { token })).status, 200);
   await sleep(5);
-  for (const ident of [u.email, u.phone]) {
+  for (const ident of [u.email]) {
     const again = await login(ident);
     assert.equal(again.status, 200, again.text);
     assert.ok(again.body.token, 'no code step any more');
@@ -787,7 +778,7 @@ const statuses = (rs) => rs.map((r) => r.status).sort();
 test('two sign-ins at once with the same authenticator code: one succeeds', async () => {
   for (let round = 0; round < 5; round++) {
     const u = await seedUser(`raceotp${round}`);
-    const [m1, m2] = [await passwordStep(u.email), await passwordStep(u.phone)];
+    const [m1, m2] = [await passwordStep(u.email), await passwordStep(u.email)];
     const code = codeAt(u.secret);
     const rs = await Promise.all([verify(m1, code), verify(m2, code)]);
     assert.deepEqual(statuses(rs), [200, 401], `round ${round}: ${rs.map((r) => r.text).join(' | ')}`);
@@ -798,7 +789,7 @@ test('two sign-ins at once with the same authenticator code: one succeeds', asyn
 test('two sign-ins at once with the same recovery code: one succeeds, one code used', async () => {
   for (let round = 0; round < 5; round++) {
     const u = await seedUser(`racerec${round}`);
-    const [m1, m2] = [await passwordStep(u.email), await passwordStep(u.phone)];
+    const [m1, m2] = [await passwordStep(u.email), await passwordStep(u.email)];
     const rs = await Promise.all([verify(m1, u.recovery[0]), verify(m2, u.recovery[0])]);
     assert.deepEqual(statuses(rs), [200, 401], `round ${round}: ${rs.map((r) => r.text).join(' | ')}`);
     assert.equal(rs.find((r) => r.status === 200).body.recovery_codes_remaining, 9);

@@ -7,7 +7,7 @@ import { normalizePhone } from "../lib/phone.js";
 // 1. Phone -> code, for every role: a one-time code for a number that its owner has
 //    verified in Settings in the web app (server/routes/field-auth.js, lib/otp.js).
 //
-// 2. Email or mobile number + password, against the SAME POST /api/auth/login the
+// 2. Email + password, against the SAME POST /api/auth/login the
 //    web app uses (routes/auth.js). For everyone: technicians and management alike.
 //
 // Which screens follow is decided by the server from the user's roles
@@ -151,14 +151,24 @@ export default function LoginScreen({ onAuthed }) {
     }
   }
 
-  // Email or mobile number + password: the same POST /api/auth/login as the web app.
-  // The server tells email and mobile apart ("@" = email) and applies the same checks
-  // to both. A two-factor account continues to the code step.
+  // Email + password: the same POST /api/auth/login as the web app. A mobile number has no
+  // password sign-in: it goes to the code step. A two-factor account continues to the code step.
   async function submitPassword(e) {
     e.preventDefault();
     if (busy) return;
+    if (/^\+?[\d\s().-]+$/.test(identifier.trim())) {
+      if (!otpAvailable) {
+        setError("Sign in with your email instead.");
+        return;
+      }
+      setPhone(identifier.trim());
+      setPassword("");
+      setError("");
+      setStep("phone");
+      return;
+    }
     if (!identifier.trim() || !password) {
-      setError("Enter your email or mobile number and your password.");
+      setError("Enter your email and your password.");
       return;
     }
     setError("");
@@ -276,7 +286,7 @@ export default function LoginScreen({ onAuthed }) {
         {step === "password" && (
           <form onSubmit={submitPassword} noValidate>
             <label className="field-label" htmlFor="identifier">
-              Email or mobile number
+              Email
             </label>
             <input
               id="identifier"
@@ -287,7 +297,7 @@ export default function LoginScreen({ onAuthed }) {
               autoCapitalize="off"
               spellCheck={false}
               autoFocus
-              placeholder="you@company.com or 98765 43210"
+              placeholder="you@company.com"
               value={identifier}
               onChange={(e) => setIdentifier(e.target.value)}
             />

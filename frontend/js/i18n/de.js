@@ -57,7 +57,6 @@ export default {
   'auth.subtitle_signin': 'Melden Sie sich an, um Ihre Bildschirme zu verwalten',
   'auth.trial_notice': 'Neue Konten erhalten einen kostenlosen 14-Tage-Pro-Test',
   'auth.divider_or': 'ODER',
-  'auth.signin_google': 'Mit Google anmelden',
   'auth.signin_microsoft': 'Mit Microsoft anmelden',
   'auth.back_to_signin': 'Zurück zur Anmeldung',
   'auth.support_access': 'Support-Zugang',
@@ -1215,4 +1214,15 @@ export default {
   'google.admin_badge_title': 'Google-Konto verbunden',
   'google.admin_confirm': 'Google-Konto von {email} trennen?\n\nDie Anmeldung mit Google ist dann nicht mehr möglich, und alle Sitzungen werden beendet. Andere Anmeldewege bleiben unverändert.',
   'google.admin_done': 'Google für {email} getrennt. Alle Sitzungen wurden beendet.',
+
+  // Sign-in page (views/login.js) and the mobile number field
+  'login.google': 'Weiter mit Google',
+  'login.phone': 'Mit Telefonnummer + OTP anmelden',
+  'login.unavailable': 'Noch nicht verfügbar',
+  'login.password_hint': 'Verwenden Sie Ihr BeamOS-Passwort, nicht Ihr Gmail-Passwort.',
+  'login.number_typed': 'Das ist eine Mobilnummer. Ein Passwort funktioniert nur mit Ihrer E-Mail-Adresse.',
+  'login.use_email': 'Melden Sie sich stattdessen mit Ihrer E-Mail-Adresse an',
+  'phone.signin_hint': 'Sie können diese Nummer später in den Einstellungen bestätigen, um sich mit einem Code anzumelden.',
+  'phone.settings_desc': 'Mit Ihrer Mobilnummer melden Sie sich nur mit einem Einmalcode an, nachdem Sie sie hier einmal bestätigt haben. Ihr Passwort funktioniert nur mit Ihrer E-Mail-Adresse.',
+  'phone.settings_desc_sso': 'Ihr Konto meldet sich über {provider} an. Nach der Bestätigung ist mit dieser Nummer auch die Anmeldung per Einmalcode möglich, sofern verfügbar.',
 };

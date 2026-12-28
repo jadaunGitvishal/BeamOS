@@ -113,8 +113,7 @@ Platform admin created successfully.
   Name:   ${name}
   Role:   platform_admin
 
-You can now log in at your BeamOS URL with this email or mobile number and
-this password.
+You can now log in at your BeamOS URL with this email and this password.
 
 IMPORTANT: make sure DISABLE_REGISTRATION=true is set as an environment
 variable on your server, so no one else can ever self-register.

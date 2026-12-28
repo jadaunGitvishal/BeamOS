@@ -57,7 +57,6 @@ export default {
   'auth.subtitle_signin': 'Connectez-vous pour gérer vos écrans',
   'auth.trial_notice': 'Les nouveaux comptes obtiennent un essai Pro gratuit de 14 jours',
   'auth.divider_or': 'OU',
-  'auth.signin_google': 'Se connecter avec Google',
   'auth.signin_microsoft': 'Se connecter avec Microsoft',
   'auth.back_to_signin': 'Retour à la connexion',
   'auth.support_access': 'Accès au support',
@@ -1215,4 +1214,15 @@ export default {
   'google.admin_badge_title': 'Compte Google connecté',
   'google.admin_confirm': 'Déconnecter le compte Google de {email} ?\n\nLa connexion avec Google ne sera plus possible et toutes ses sessions seront fermées. Ses autres moyens de connexion ne changent pas.',
   'google.admin_done': 'Google déconnecté pour {email}. Ses sessions ont été fermées.',
+
+  // Sign-in page (views/login.js) and the mobile number field
+  'login.google': 'Continuer avec Google',
+  'login.phone': 'Se connecter avec numéro de téléphone + OTP',
+  'login.unavailable': 'Pas encore disponible',
+  'login.password_hint': 'Utilisez votre mot de passe BeamOS, pas celui de Gmail.',
+  'login.number_typed': 'Ceci est un numéro de mobile. Le mot de passe fonctionne uniquement avec votre e-mail.',
+  'login.use_email': 'Connectez-vous plutôt avec votre e-mail',
+  'phone.signin_hint': 'Vous pourrez vérifier ce numéro plus tard dans les Paramètres pour vous connecter avec un code.',
+  'phone.settings_desc': 'Votre numéro de mobile permet de se connecter uniquement avec un code à usage unique, après l\'avoir vérifié ici une fois. Votre mot de passe fonctionne uniquement avec votre e-mail.',
+  'phone.settings_desc_sso': 'Votre compte se connecte avec {provider}. Une fois vérifié, ce numéro permet aussi de se connecter avec un code à usage unique, si cette option est disponible.',
 };

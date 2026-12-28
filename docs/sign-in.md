@@ -1,27 +1,37 @@
-# Sign-in: email or mobile number, Google, mobile code, and two-factor authentication
+# Sign-in: email, Google, mobile code, and two-factor authentication
 
-A password account can sign in with its email address or its mobile number,
-using the same password. Both lead to the same account and follow the same
-checks, so the session is identical whichever one was typed.
+The sign-in page (`/app`) always shows three options, in this order:
 
-## Signing in
+1. **Continue with Google** ([Google sign-in](#google-sign-in));
+2. email and BeamOS password;
+3. **Sign in with phone number + OTP** ([Mobile code sign-in](#mobile-code-sign-in)).
+
+An option that isn't set up on the server is greyed out with "Not available
+yet". Microsoft sign-in is hidden on the page; its server side is unchanged.
+
+A password works only with the email address. A mobile number signs in only
+with a one-time code. All ways in lead to the same account.
+
+## Signing in with email and password
 
 `POST /api/auth/login`
 
 ```json
-{ "identifier": "98765 43210", "password": "..." }
+{ "identifier": "you@example.com", "password": "..." }
 ```
 
-- `identifier` is an email address or a mobile number. A value containing `@`
-  is an email; anything else is read as a mobile number.
-- `email` is still accepted in place of `identifier`, so clients written
-  before this change keep working unchanged.
-- A mobile number may be typed with or without a country code, with spaces,
-  dashes or brackets, or with a leading `0`. Without a `+`, the server's
-  default country code (`FIELD_AUTH_DEFAULT_CC`, `91` if unset) is used. A
-  number from another country must start with `+` and its country code.
+- `identifier` is an email address. `email` is still accepted in place of
+  `identifier`, so older clients keep working.
+- **A mobile number is refused without checking the password**, with the same
+  answer whether the number belongs to an account or not:
+  `400 { "code": "USE_MOBILE_CODE", "error": "Sign in with a mobile code instead" }`,
+  or, when mobile code sign-in is off,
+  `400 { "code": "USE_EMAIL", "error": "Sign in with your email instead" }`.
+  It doesn't count towards the [failed sign-in limit](#failed-sign-in-limit).
+  In the web app and the field-tech app, a number typed into the email field
+  leads to the mobile code step with the number filled in.
 
-After the account is found, the checks are the same for both ways in:
+After the account is found:
 
 1. the password;
 2. a deactivated account: `403` with the deactivation message;
@@ -31,20 +41,17 @@ After the account is found, the checks are the same for both ways in:
 5. the session, including the forced password change after an admin set a
    temporary password.
 
-Accounts linked to Google or Microsoft can't sign in with a password, whether
-the email or the mobile number is typed.
+Accounts linked to Google or Microsoft can't sign in with a password.
 
-**Refusals.** An unknown email, an unknown mobile number, an invalid number and
-a wrong password all get the same response:
+**Refusals.** An unknown email and a wrong password get the same response:
 
 ```
-401 { "error": "Invalid email, mobile number or password" }
+401 { "error": "Invalid email or password" }
 ```
 
 When no usable password hash exists (unknown identifier, an account linked to
 Google or Microsoft), the password is checked against a dummy hash of the same
-cost, so these responses take about as long as a wrong password. The message
-changed from `Invalid email or password`.
+cost, so these responses take about as long as a wrong password.
 
 ## Mobile code sign-in
 
@@ -245,10 +252,9 @@ On top of the per-address request limit (10 requests a minute to
 `/api/auth/login`), failed sign-ins are counted per account
 ([`server/lib/login-limiter.js`](../server/lib/login-limiter.js)):
 
-- When the email or mobile number belongs to a user, the count is that user's,
-  so failures by email and by mobile number add up together. Otherwise the
-  count belongs to the typed identifier, so unknown identifiers are limited in
-  the same way and the response never shows whether an account exists.
+- When the email belongs to a user, the count is that user's. Otherwise the
+  count belongs to the typed text, so unknown emails are limited in the same
+  way and the response never shows whether an account exists.
 - **5 failures in 15 minutes** for one account from one IP address: that
   address is refused for that account.
 - **20 failures in 15 minutes** for one account from all addresses together:
@@ -390,9 +396,6 @@ sign-in work the same way):
 
 - `code` is the 6-digit code from the authenticator app, or one of the
   account's recovery codes (spaces, dashes and case don't matter).
-- It works the same whether the password step used the email or the mobile
-  number. A sign-in by mobile number is audited as
-  `<email> (signed in with mobile number)` after the code step too.
 - The `mfa_token` is valid for 5 minutes and opens no other route.
 - Before the code is checked, the account is checked again: deactivated since
   the password step → `403` with the deactivation message; its organization now
@@ -568,7 +571,7 @@ not sessions and keep working.
 
 ## Field-tech app
 
-- Technicians and management sign in with email or mobile number + password on
+- Technicians and management sign in with email and password on
   the same form, or with a [mobile code](#mobile-code-sign-in) when that is on.
 - When mobile code sign-in is off, the app opens on the password form.
 - The screens are chosen by the server from the user's roles
@@ -589,10 +592,8 @@ not sessions and keep working.
 Mobile numbers never appear in full in the audit log or the server's console.
 They are shown as `***` plus the last three digits:
 
-- failed sign-ins by mobile number: `auth:login_failed`, details
-  `***210 (mobile) - Wrong password`;
-- successful ones: `auth:login_success`, details
-  `<email> (signed in with mobile number)`;
+- a mobile number typed with a password: `auth:login_failed`, details
+  `***210 (mobile) - Password sign-in with a mobile number`;
 - `admin_create_user`, `phone_changed`, `admin_phone_changed`;
 - mobile code sign-ins: `auth:login_success`, details
   `<email> (signed in with mobile code)`; refused ones `auth:login_failed`,

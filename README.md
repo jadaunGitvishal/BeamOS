@@ -55,7 +55,7 @@ Every resource carries a `workspace_id`. Every API route filters by it. Cross-wo
 
 Custom roles are created per organization under *Organization members → Roles*. See [docs/rbac.md](docs/rbac.md#custom-roles-and-granular-permissions-ref-7).
 
-Users with a password sign in with their email or their mobile number and the same password. New accounts need a mobile number; accounts created through Microsoft, Google or SCIM don't. See [docs/sign-in.md](docs/sign-in.md).
+Users with a password sign in with their email and password. A mobile number signs in only with a one-time code, where that is on. New accounts need a mobile number; accounts created through Microsoft, Google or SCIM don't. See [docs/sign-in.md](docs/sign-in.md).
 
 ### Database
 

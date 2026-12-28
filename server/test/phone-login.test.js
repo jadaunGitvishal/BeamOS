@@ -1,7 +1,6 @@
 'use strict';
 
-// Sign-in with email or mobile number + the same password (POST /api/auth/login
-// `identifier`), mobile numbers on accounts, the platform admin's
+// Sign-in with email + password (POST /api/auth/login), never with a mobile number, mobile numbers on accounts, the platform admin's
 // PUT /api/admin/users/:id/phone, the failed sign-in limiter (lib/login-limiter.js)
 // and the field-tech app's server-side screen choice (GET /api/auth/me field_app_mode).
 //
@@ -32,7 +31,7 @@ const email = (s) => `${E}-${s}@phone-login.test`;
 const PASSWORD = 'phone-login-pass-1';
 const HASH = bcrypt.hashSync(PASSWORD, 4); // cheap for fixtures; the timing test uses cost 10
 const ORG = id('org'), WS = id('ws'), DEV = id('dev'), ROLE_VIEW = id('role-view'), ROLE_MANAGE = id('role-manage');
-const INVALID = { error: 'Invalid email, mobile number or password' };
+const INVALID = { error: 'Invalid email or password' };
 const LOCKED = { code: 'LOGIN_LOCKED', error: 'Too many failed sign-in attempts. Try again in 15 minutes.' };
 const SSO_REQUIRED = { code: 'SSO_REQUIRED', error: 'Your organization requires Microsoft sign-in.' };
 
@@ -172,27 +171,48 @@ test.after(async () => {
 test.beforeEach(() => loginLimiter._reset());
 
 // ---------------------------------------------------------------------------
-// Same account, same session, either way in
+// A mobile number has no password sign-in
 // ---------------------------------------------------------------------------
 
-test('every built-in role and a custom role: email and mobile give the same user, role and permissions', async () => {
-  for (const key of ['platform', 'operator', 'plain', 'owner', 'orgadmin', 'tech', 'regional', 'wsadmin', 'editor', 'viewer', 'customview', 'custommanage']) {
-    const u = U[key];
-    const byEmail = await login(u.email);
-    const byMobile = await login(u.phone);
-    assert.equal(byEmail.status, 200, `${key} email: ${byEmail.text}`);
-    assert.equal(byMobile.status, 200, `${key} mobile: ${byMobile.text}`);
-    assert.equal(byEmail.body.user.id, u.id, key);
-    assert.equal(byMobile.body.user.id, u.id, key);
-    assert.equal(byMobile.body.user.role, byEmail.body.user.role, key);
-    assert.equal(byMobile.body.current_workspace_id, byEmail.body.current_workspace_id, key);
-    assert.equal(byMobile.body.user.password_hash, undefined, 'no hash in the response');
-    assert.deepEqual(await sessionView(byMobile.body.token), await sessionView(byEmail.body.token), key);
+test('a mobile number + password never signs in: the same answer for every number, password and role', async () => {
+  const saved = [config.otpSender, config.otpDummyCode, config.otpDummyNumbers];
+  const n = U.editor.phone.slice(3);
+  const locked = await seedUser('mobilelocked');
+  const ip = freshIp();
+  for (let i = 0; i < 5; i++) await login(locked.email, 'wrong-pass-1', ip);
+  try {
+    for (const [on, body] of [[false, { code: 'USE_EMAIL', error: 'Sign in with your email instead' }],
+      [true, { code: 'USE_MOBILE_CODE', error: 'Sign in with a mobile code instead' }]]) {
+      if (on) Object.assign(config, { otpSender: 'dummy', otpDummyCode: '0'.repeat(6), otpDummyNumbers: '+15005550006' });
+      const numbers = [...['platform', 'owner', 'tech', 'editor', 'viewer', 'custommanage'].map((k) => U[k].phone),
+        testPhone(), `+91 ${n.slice(0, 5)} ${n.slice(5)}`, `0${n}`, n, '12345', '9'.repeat(20)];
+      for (const number of numbers) {
+        for (const password of [PASSWORD, 'wrong-pass-1', undefined]) {
+          const r = await call('POST', '/api/auth/login', { body: { identifier: number, password }, ip: freshIp() });
+          assert.deepEqual([r.status, r.body], [400, body], number);
+        }
+      }
+      assert.deepEqual((await call('POST', '/api/auth/login', { body: { email: U.editor.phone, password: PASSWORD } })).body, body, 'old clients');
+      // Not counted, and an account locked by email answers the same.
+      for (let i = 0; i < 7; i++) assert.equal((await login(locked.phone, 'wrong-pass-1', ip)).status, 400);
+    }
+    loginLimiter._reset();
+    for (let i = 0; i < 25; i++) await login(U.viewer.phone, 'wrong-pass-1', ip);
+    assert.equal((await login(U.viewer.email, PASSWORD, ip)).status, 200, 'numbers never lock an account');
+  } finally {
+    [config.otpSender, config.otpDummyCode, config.otpDummyNumbers] = saved;
   }
-  // Sanity: the views differ between roles (the comparison above is not vacuous).
+});
+
+test('every role signs in by email; the views differ between roles', async () => {
+  for (const key of ['platform', 'operator', 'plain', 'owner', 'orgadmin', 'tech', 'regional', 'wsadmin', 'editor', 'viewer', 'customview', 'custommanage']) {
+    const r = await login(U[key].email);
+    assert.equal(r.status, 200, `${key}: ${r.text}`);
+    assert.equal(r.body.user.id, U[key].id, key);
+    assert.equal(r.body.user.password_hash, undefined, 'no hash in the response');
+  }
   const viewer = await sessionView(await tokenOf(U.viewer.email));
   const custom = await sessionView(await tokenOf(U.custommanage.email));
-  assert.notDeepEqual(viewer.permissions, custom.permissions);
   assert.ok(custom.permissions.includes('members.manage'));
   assert.ok(!viewer.permissions.includes('members.manage'));
 });
@@ -211,30 +231,9 @@ test('old clients sending "email" keep working', async () => {
 // Number formats
 // ---------------------------------------------------------------------------
 
-test('number formats: +91, 0-prefix, bare 10 digits, spaces, a non-Indian number, invalid numbers', async () => {
+test('number formats when a number is stored: parsePhone (register, admin create, Settings, mobile code)', async () => {
   const n = indianNumber();
-  const india = await seedUser('india', { phone: `+91${n}` });
-  for (const typed of [`+91${n}`, `+91 ${n.slice(0, 5)} ${n.slice(5)}`, `0${n}`, n, `${n.slice(0, 5)} ${n.slice(5)}`, `91${n}`, `+91-${n.slice(0, 5)}-${n.slice(5)}`, `(0${n.slice(0, 4)}) ${n.slice(4)}`]) {
-    const r = await login(typed);
-    assert.equal(r.status, 200, `${typed}: ${r.text}`);
-    assert.equal(r.body.user.id, india.id, typed);
-  }
-
-  const uk = await seedUser('uk', { phone: '+44' + '7700' + String(crypto.randomInt(0, 1e6)).padStart(6, '0') });
-  const ukLocal = uk.phone.slice(3);
-  assert.equal((await login(`+44 ${ukLocal.slice(0, 4)} ${ukLocal.slice(4)}`)).body.user?.id, uk.id, '+44 with spaces');
-  // Without "+44" the server's default country code (91) applies: a different number.
-  const noCc = await login(`0${ukLocal}`);
-  assert.equal(noCc.status, 401);
-  assert.deepEqual(noCc.body, INVALID);
-
-  for (const bad of ['abc', '12345', '98765abc43210', '+0123456789', '+1234567890123456', '++91' + n, '9'.repeat(20)]) {
-    const r = await login(bad);
-    assert.equal(r.status, 401, bad);
-    assert.deepEqual(r.body, INVALID, bad);
-  }
-
-  // The same rules when a number is stored: parsePhone (register, admin create, Settings).
+  for (const typed of [`+91${n}`, `+91-${n.slice(0, 5)}-${n.slice(5)}`, `91${n}`, `(0${n.slice(0, 4)}) ${n.slice(4)}`]) assert.deepEqual(parsePhone(typed), { phone: `+91${n}` }, typed);
   assert.deepEqual(parsePhone(`0${n}`), { phone: `+91${n}` });
   assert.deepEqual(parsePhone(`${n.slice(0, 5)} ${n.slice(5)}`), { phone: `+91${n}` });
   assert.deepEqual(parsePhone('7700 900123', '44'), { phone: '+447700900123' });
@@ -248,13 +247,12 @@ test('number formats: +91, 0-prefix, bare 10 digits, spaces, a non-Indian number
 // Refusals behave the same either way
 // ---------------------------------------------------------------------------
 
-test('wrong password, unknown email and unknown mobile: same error, similar time', async () => {
+test('wrong password, unknown email and text that is no email: same error, similar time', async () => {
   const timed = await seedUser('timed', { hash: bcrypt.hashSync(PASSWORD, 10) });
   const cases = {
     wrongViaEmail: () => login(timed.email, 'nope-nope-1', freshIp()),
-    wrongViaMobile: () => login(timed.phone, 'nope-nope-1', freshIp()),
     unknownEmail: () => login(`nobody-${crypto.randomBytes(3).toString('hex')}@phone-login.test`, PASSWORD, freshIp()),
-    unknownMobile: () => login(testPhone(), PASSWORD, freshIp()),
+    noEmail: () => login('98765abc43210', PASSWORD, freshIp()),
   };
   const ms = {};
   for (const [name, fn] of Object.entries(cases)) {
@@ -271,16 +269,16 @@ test('wrong password, unknown email and unknown mobile: same error, similar time
   }
   // Unknown identifiers are compared against a dummy hash of the same cost, so they take
   // about as long as a wrong password (without it they would be several times faster).
-  for (const name of ['unknownEmail', 'unknownMobile']) {
+  for (const name of ['unknownEmail', 'noEmail']) {
     assert.ok(ms[name] > ms.wrongViaEmail * 0.5, `${name} ${ms[name].toFixed(1)}ms vs wrong password ${ms.wrongViaEmail.toFixed(1)}ms`);
   }
 });
 
-test('deactivated, SSO-only, TOTP and forced password change behave the same through email and mobile', async () => {
+test('deactivated, SSO-only, TOTP and forced password change', async () => {
   // Deactivated: refused after the password, same message either way.
   const gone = await seedUser('deact');
   await run('UPDATE users SET deactivated_at = UNIX_TIMESTAMP() WHERE id = ?', gone.id);
-  for (const ident of [gone.email, gone.phone]) {
+  for (const ident of [gone.email]) {
     const r = await login(ident);
     assert.equal(r.status, 403, ident);
     assert.deepEqual(r.body, { error: ACCOUNT_DEACTIVATED_MESSAGE });
@@ -294,7 +292,7 @@ test('deactivated, SSO-only, TOTP and forced password change behave the same thr
   await run("INSERT INTO organizations (id, name, owner_user_id, plan_id, subscription_status, sso_only) VALUES (?, ?, ?, 'enterprise', 'active', 1)", ssoOrg, `${P} SSO`, U.owner.id);
   await run("INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, 'org_admin')", ssoOrg, ssoUser.id);
   try {
-    for (const ident of [ssoUser.email, ssoUser.phone]) {
+    for (const ident of [ssoUser.email]) {
       const r = await login(ident);
       assert.equal(r.status, 403, ident);
       assert.deepEqual(r.body, SSO_REQUIRED);
@@ -308,7 +306,7 @@ test('deactivated, SSO-only, TOTP and forced password change behave the same thr
   const mfa = await seedUser('totp');
   await run('UPDATE users SET totp_enabled = 1 WHERE id = ?', mfa.id);
   const decode = (t) => JSON.parse(Buffer.from(t.split('.')[1], 'base64url').toString());
-  for (const ident of [mfa.email, mfa.phone]) {
+  for (const ident of [mfa.email]) {
     const r = await login(ident);
     assert.equal(r.status, 200, ident);
     assert.equal(r.body.mfa_required, true);
@@ -321,7 +319,7 @@ test('deactivated, SSO-only, TOTP and forced password change behave the same thr
   const forced = await seedUser('forced');
   await run('UPDATE users SET must_change_password = 1 WHERE id = ?', forced.id);
   await run("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_viewer')", WS, forced.id);
-  for (const ident of [forced.email, forced.phone]) {
+  for (const ident of [forced.email]) {
     const token = await tokenOf(ident);
     const me = await call('GET', '/api/auth/me', { token });
     assert.equal(me.status, 200);
@@ -333,7 +331,7 @@ test('deactivated, SSO-only, TOTP and forced password change behave the same thr
   // An account linked to Google or Microsoft can't use a password, whatever is stored.
   for (const provider of ['google', 'microsoft']) {
     const sso = await seedUser(`linked-${provider}`, { provider });
-    for (const ident of [sso.email, sso.phone]) {
+    for (const ident of [sso.email]) {
       const r = await login(ident);
       assert.deepEqual([r.status, r.body], [401, INVALID], `${provider} ${ident}`);
     }
@@ -344,26 +342,24 @@ test('deactivated, SSO-only, TOTP and forced password change behave the same thr
 // Failed sign-in limiter
 // ---------------------------------------------------------------------------
 
-test('limiter: email and mobile share one count per account and address', async () => {
+test('limiter: five failures per account and address', async () => {
   const u = await seedUser('limited');
   const ip = freshIp();
-  for (let i = 0; i < 3; i++) assert.equal((await login(u.email, 'wrong-pass-1', ip)).status, 401);
-  for (let i = 0; i < 2; i++) assert.equal((await login(u.phone, 'wrong-pass-1', ip)).status, 401);
-  // Five failures across both identifiers: the account is refused from this address,
-  // even with the right password, by email and by mobile.
-  for (const ident of [u.email, u.phone]) {
+  for (let i = 0; i < 5; i++) assert.equal((await login(u.email, 'wrong-pass-1', ip)).status, 401);
+  // The account is refused from this address, even with the right password.
+  for (const ident of [u.email]) {
     const r = await login(ident, PASSWORD, ip);
     assert.deepEqual([r.status, r.body], [429, LOCKED], ident);
   }
   // Another address is not affected.
-  assert.equal((await login(u.phone, PASSWORD, freshIp())).status, 200);
+  assert.equal((await login(u.email, PASSWORD, freshIp())).status, 200);
 });
 
 test('limiter: known and unknown identifiers get the same responses, so it reveals no accounts', async () => {
   const u = await seedUser('probe');
   const sequences = {};
-  for (const [name, ident] of [['known email', u.email], ['known mobile', u.phone],
-    ['unknown email', `ghost-${crypto.randomBytes(3).toString('hex')}@phone-login.test`], ['unknown mobile', testPhone()]]) {
+  for (const [name, ident] of [['known email', u.email],
+    ['unknown email', `ghost-${crypto.randomBytes(3).toString('hex')}@phone-login.test`]]) {
     loginLimiter._reset();
     const ip = freshIp();
     const seen = [];
@@ -381,9 +377,9 @@ test('limiter: a successful sign-in clears that account and address', async () =
   const u = await seedUser('cleared');
   const ip = freshIp();
   for (let i = 0; i < 4; i++) await login(u.email, 'wrong-pass-1', ip);
-  assert.equal((await login(u.phone, PASSWORD, ip)).status, 200);
+  assert.equal((await login(u.email, PASSWORD, ip)).status, 200);
   // Counting starts again: four more failures still leave the right password working.
-  for (let i = 0; i < 4; i++) assert.equal((await login(u.phone, 'wrong-pass-1', ip)).status, 401);
+  for (let i = 0; i < 4; i++) assert.equal((await login(u.email, 'wrong-pass-1', ip)).status, 401);
   assert.equal((await login(u.email, PASSWORD, ip)).status, 200);
 });
 
@@ -393,13 +389,13 @@ test('limiter: 20 failures across addresses lock the account everywhere; one add
   const one = freshIp();
   for (let i = 0; i < 10; i++) await login(u.email, 'wrong-pass-1', one);
   assert.equal((await login(u.email, PASSWORD, freshIp())).status, 200, '5 counted failures do not lock other addresses');
-  // Four addresses x 5 failures = 20: locked from every address, by email and mobile.
+  // Four addresses x 5 failures = 20: locked from every address.
   loginLimiter._reset();
   for (let a = 0; a < 4; a++) {
     const ip = freshIp();
-    for (let i = 0; i < 5; i++) await login(a % 2 ? u.phone : u.email, 'wrong-pass-1', ip);
+    for (let i = 0; i < 5; i++) await login(u.email, 'wrong-pass-1', ip);
   }
-  for (const ident of [u.email, u.phone]) {
+  for (const ident of [u.email]) {
     const r = await login(ident, PASSWORD, freshIp());
     assert.deepEqual([r.status, r.body], [429, LOCKED], ident);
   }
@@ -410,7 +406,6 @@ test('limiter unit: sliding 15-minute window, per account and address', () => {
   const t0 = 1_000_000;
   const k = loginLimiter.accountKey({ id: 'u1' }, { kind: 'email', value: 'a@b.c' });
   assert.equal(k, 'u:u1');
-  assert.equal(loginLimiter.accountKey(null, { kind: 'phone', value: '+919876543210' }), 'p:+919876543210');
   assert.equal(loginLimiter.accountKey(null, { kind: 'email', value: 'A@B.C' }), 'e:a@b.c');
   for (let i = 0; i < 5; i++) loginLimiter.recordFailure(k, 'ip1', t0 + i);
   assert.equal(loginLimiter.isLocked(k, 'ip1', t0 + 10), true);
@@ -442,8 +437,7 @@ test('POST /api/admin/users: mobile required and normalised; duplicate mobile or
   assert.equal(created.status, 201, created.text);
   assert.equal(created.body.phone, `+447700${local}`);
   allNumbers.add(created.body.phone);
-  // The new account signs in with either identifier.
-  assert.equal((await login(`+447700${local}`, 'TempPass123')).body.user?.id, created.body.id);
+  assert.equal((await login(created.body.email, 'TempPass123')).body.user?.id, created.body.id);
 
   const dupPhone = await adminCreate(token, { phone: `+44 7700 ${local}` });
   assert.deepEqual([dupPhone.status, dupPhone.body], [409, { error: 'That mobile number is already used by another account', code: 'PHONE_IN_USE' }]);
@@ -484,7 +478,7 @@ test('registration requires a mobile number; the country code selector applies t
   const stored = await row('SELECT phone FROM users WHERE email = ?', e);
   assert.equal(stored.phone, `+1202${local}`);
   allNumbers.add(stored.phone);
-  assert.equal((await login(`+1 202 ${local}`)).body.user?.id, ok.body.user.id);
+  assert.equal((await login(e)).body.user?.id, ok.body.user.id);
 });
 
 test('duplicate-key errors name the right column (the old handler always blamed the email)', () => {
@@ -554,14 +548,12 @@ test('Settings: adding, changing and removing a number (current password, no rem
   const add = await call('PUT', '/api/auth/me', { token, body: { phone: first, current_password: PASSWORD } });
   assert.equal(add.status, 200, add.text);
   assert.equal(add.body.phone, first);
-  assert.equal((await login(first)).body.user?.id, u.id, 'the new number signs in');
 
   const same = await call('PUT', '/api/auth/me', { token, body: { phone: first, name: 'Same number' } });
   assert.equal(same.status, 200, 'resending the same number needs no password');
 
   const change = await call('PUT', '/api/auth/me', { token, body: { phone: second, current_password: PASSWORD } });
   assert.equal(change.body.phone, second);
-  assert.equal((await login(first)).status, 401, 'the old number no longer signs in');
 
   const remove = await call('PUT', '/api/auth/me', { token, body: { phone: '', current_password: PASSWORD } });
   assert.deepEqual([remove.status, remove.body.code], [400, 'PHONE_REMOVAL_NOT_ALLOWED']);
@@ -598,13 +590,11 @@ test('PUT /api/admin/users/:id/phone: platform_admin sets, corrects and clears; 
 
   const set = await put({ phone: `0${n1}` });
   assert.deepEqual([set.status, set.body], [200, { id: target.id, phone: `+91${n1}`, changed: true }]);
-  assert.equal((await login(n1)).body.user?.id, target.id);
   const corrected = await put({ phone: n2 });
   assert.equal(corrected.body.phone, n2);
   const cleared = await put({ phone: '' });
   assert.deepEqual(cleared.body, { id: target.id, phone: null, changed: true });
   assert.equal((await login(target.email)).status, 200, 'clearing never blocks email sign-in');
-  assert.equal((await login(n2)).status, 401);
 
   const audit = await app.db.prepare("SELECT user_id, details FROM activity_log WHERE action = 'admin_phone_changed' AND details LIKE ? ORDER BY id").all(`target: ${target.email},%`);
   assert.deepEqual(audit.map((a) => a.details), [
@@ -649,9 +639,9 @@ test('numbers are shown only to people with members.manage', async () => {
 // Field technicians: password sign-in, server-chosen screens, OTP off
 // ---------------------------------------------------------------------------
 
-test('technician signs in with email or mobile (OTP disabled), gets the technician screens and logs a visit', async () => {
+test('technician signs in with email (OTP disabled), gets the technician screens and logs a visit', async () => {
   assert.equal((await call('GET', '/api/auth/config')).body.otp_enabled, false);
-  for (const ident of [U.tech.email, U.tech.phone]) {
+  for (const ident of [U.tech.email]) {
     const token = await tokenOf(ident);
     const me = await call('GET', '/api/auth/me', { token });
     assert.equal(me.body.field_app_mode, 'technician', ident);
@@ -661,20 +651,20 @@ test('technician signs in with email or mobile (OTP disabled), gets the technici
   }
   // Management roles get the report screens, whichever form they use.
   for (const key of ['orgadmin', 'owner', 'wsadmin', 'viewer', 'platform']) {
-    for (const ident of [U[key].email, U[key].phone]) {
+    for (const ident of [U[key].email]) {
       const me = await call('GET', '/api/auth/me', { token: await tokenOf(ident) });
       assert.equal(me.body.field_app_mode, 'management', `${key} ${ident}`);
     }
   }
 });
 
-test('technician in an SSO-only organization: password sign-in refused either way (rules unchanged)', async () => {
+test('technician in an SSO-only organization: password sign-in refused (rules unchanged)', async () => {
   const org = id('sso-tech-org');
   const t = await seedUser('ssotech');
   await run("INSERT INTO organizations (id, name, owner_user_id, plan_id, subscription_status, sso_only) VALUES (?, ?, ?, 'enterprise', 'active', 1)", org, `${P} SSO tech`, U.owner.id);
   await run("INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, 'field_technician')", org, t.id);
   try {
-    for (const ident of [t.email, t.phone]) assert.deepEqual((await login(ident)).body, SSO_REQUIRED, ident);
+    for (const ident of [t.email]) assert.deepEqual((await login(ident)).body, SSO_REQUIRED, ident);
   } finally {
     await run('DELETE FROM organization_members WHERE organization_id = ?', org);
     await run('DELETE FROM organizations WHERE id = ?', org);
@@ -689,13 +679,10 @@ test('no full mobile number in server output, audit rows or error bodies', async
   // A few more failures by mobile, so the audit log has mobile sign-in rows to check.
   await login(U.editor.phone, 'wrong-pass-1', freshIp());
   await login(testPhone(), 'wrong-pass-1', freshIp());
-  const ok = await login(U.editor.phone);
-  assert.equal(ok.status, 200);
 
   const rows = await app.db.prepare('SELECT action, details FROM activity_log WHERE id > ?').all(auditStart);
   const failedByMobile = rows.filter((r) => r.action === 'auth:login_failed' && /\(mobile\)/.test(r.details || ''));
   assert.ok(failedByMobile.length > 0, 'mobile sign-in failures are audited (masked)');
-  assert.ok(rows.some((r) => r.action === 'auth:login_success' && /signed in with mobile number/.test(r.details || '')));
 
   const digits = [...allNumbers].map((n) => n.replace(/\D/g, ''));
   const leaks = (text) => digits.filter((d) => text.replace(/\D/g, '').includes(d) && d.length >= 10);

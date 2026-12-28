@@ -59,6 +59,21 @@ function applyLoginBrandingDoc(b) {
   }
 }
 
+// Microsoft sign-in is hidden on this page. The server side is unchanged.
+const SHOW_MICROSOFT = false;
+
+// A light color (#rgb or #rrggbb), so text on it has to be dark.
+function isLight(color) {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(color || "").trim());
+  if (!m) return false;
+  const hex = m[1].length === 3 ? m[1].replace(/./g, "$&$&") : m[1];
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return r * 0.299 + g * 0.587 + b * 0.114 > 160;
+}
+
+// A typed value that is a mobile number, not an email.
+const isNumber = (value) => /^\+?[\d\s().-]+$/.test(value) && value.replace(/\D/g, "").length >= 7;
+
 export async function render(container) {
   const [config, branding] = await Promise.all([
     loadAuthConfig(),
@@ -76,7 +91,12 @@ export async function render(container) {
   // DISABLE_REGISTRATION were ever accidentally unset.
   const canRegister = false;
 
-  const showOtp = config.otp_enabled === true && !isSetup;
+  // The first setup creates the first account: only what works without one.
+  const otpOn = config.otp_enabled === true;
+  const showGoogle = !isSetup || config.googleEnabled;
+  const unavailable = `<span class="login-option-note">${t("login.unavailable")}</span>`;
+  const divider = `
+          <div class="login-divider"><hr><span>${t("auth.divider_or")}</span><hr></div>`;
 
   applyLoginBrandingDoc(branding);
   const brandName = branding.brand_name || "BeamOS";
@@ -91,18 +111,36 @@ export async function render(container) {
   const logoHtml = `<img src="/assets/icon-192-v2.png" alt="${brandEsc(brandName)}" style="max-height:48px;max-width:200px;margin:0 auto 12px;display:block">`;
 
   container.innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px">
+    <div class="login-page${isLight(branding.bg_color) ? " login-light-bg" : ""}${isLight(branding.primary_color) ? " login-light-accent" : ""}">
       <div style="width:400px;max-width:100%">
         <div style="text-align:center;margin-bottom:32px">
           ${logoHtml}
           <h1 style="font-size:24px;font-weight:700;color:var(--accent)">${brandEsc(brandName)}</h1>
-          <p style="color:var(--text-secondary);font-size:13px;margin-top:4px">
+          <p class="login-outside" style="font-size:13px;margin-top:4px">
             ${isSetup ? t("auth.subtitle_setup") : t("auth.subtitle_signin")}
           </p>
           ${!isSetup && canRegister ? `<p style="color:var(--warning);font-size:12px;margin-top:8px">${t("auth.trial_notice")}</p>` : ""}
         </div>
 
         <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius-lg);padding:24px">
+          <div id="googleOption">
+          ${
+            showGoogle
+              ? `
+            <button class="btn btn-secondary login-option" id="googleSignInBtn" ${config.googleEnabled ? "" : "disabled"}>
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z" fill="#4285F4"/>
+                <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
+                <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/>
+                <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
+              </svg>
+              <span>${t("login.google")}</span>${config.googleEnabled ? "" : unavailable}
+            </button>
+            ${divider}`
+              : ""
+          }
+          </div>
+
           <!-- Local Auth Form -->
           <div id="localAuthForm">
             ${
@@ -116,15 +154,19 @@ export async function render(container) {
             `
                 : `
             <div class="form-group">
-              <label for="loginIdentifier">${t("auth.identifier")}</label>
-              <input type="text" id="loginIdentifier" class="input" placeholder="${t("auth.placeholder_identifier")}" autocomplete="username" autocapitalize="off" spellcheck="false">
-              <p style="color:var(--text-muted);font-size:11px;margin-top:4px">${t("auth.identifier_hint")}</p>
+              <label for="loginIdentifier">${t("auth.email")}</label>
+              <input type="text" id="loginIdentifier" class="input" inputmode="email" placeholder="${t("auth.placeholder_email")}" autocomplete="username" autocapitalize="off" spellcheck="false">
+              <div id="numberOffer" class="login-offer" role="status" hidden>
+                <span>${t(otpOn ? "login.number_typed" : "login.use_email")}</span>
+                ${otpOn ? `<button type="button" id="numberOfferBtn">${t("otp.signin")}</button>` : ""}
+              </div>
             </div>
             `
             }
             <div class="form-group">
-              <label>${t("auth.password")}</label>
+              <label for="loginPassword">${t("auth.password")}</label>
               <input type="password" id="loginPassword" class="input" placeholder="${t("auth.placeholder_password")}" autocomplete="current-password">
+              ${isSetup ? "" : `<p class="login-hint">${t("login.password_hint")}</p>`}
             </div>
             ${
               isSetup
@@ -215,45 +257,18 @@ export async function render(container) {
 
           <div id="altSignIn">
           ${
-            showOtp || config.googleEnabled || config.microsoftEnabled
-              ? `
-          <div style="display:flex;align-items:center;gap:12px;margin:20px 0">
-            <hr style="flex:1;border-color:var(--border)">
-            <span style="color:var(--text-muted);font-size:12px">${t("auth.divider_or")}</span>
-            <hr style="flex:1;border-color:var(--border)">
-          </div>
+            isSetup
+              ? ""
+              : `${divider}
+          <button class="btn btn-secondary login-option" id="otpSignInBtn" ${otpOn ? "" : "disabled"}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="11" y1="18" x2="13" y2="18"/></svg>
+            <span>${t("login.phone")}</span>${otpOn ? "" : unavailable}
+          </button>
           `
-              : ""
           }
 
           ${
-            showOtp
-              ? `
-          <button class="btn btn-secondary" id="otpSignInBtn" style="width:100%;justify-content:center;padding:10px;margin-bottom:8px">${t("otp.signin")}</button>
-          `
-              : ""
-          }
-
-          ${
-            config.googleEnabled
-              ? `
-          <div id="googleSignInContainer">
-            <button class="btn btn-secondary" id="googleSignInBtn" style="width:100%;justify-content:center;padding:10px;gap:8px">
-              <svg width="18" height="18" viewBox="0 0 24 24">
-                <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z" fill="#4285F4"/>
-                <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
-                <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/>
-                <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
-              </svg>
-              ${t("auth.signin_google")}
-            </button>
-          </div>
-          `
-              : ""
-          }
-
-          ${
-            config.microsoftEnabled
+            SHOW_MICROSOFT && config.microsoftEnabled
               ? `
           <button class="btn btn-secondary" id="microsoftSignInBtn" style="width:100%;justify-content:center;padding:10px;gap:8px;margin-top:8px">
             <svg width="18" height="18" viewBox="0 0 21 21">
@@ -272,7 +287,7 @@ export async function render(container) {
 
         <!-- Support Access (collapsible) -->
         <details id="supportAccess" style="margin-top:16px">
-          <summary style="font-size:11px;color:var(--text-muted);cursor:pointer;text-align:center">${t("auth.support_access")}</summary>
+          <summary class="login-outside" style="font-size:11px;cursor:pointer;text-align:center">${t("auth.support_access")}</summary>
           <div style="margin-top:8px">
             <input type="text" id="supportToken" class="input" placeholder="${t("auth.support_token_placeholder")}" style="font-family:monospace">
             <button class="btn btn-secondary" id="supportLoginBtn" style="width:100%;justify-content:center;padding:8px;margin-top:6px;font-size:12px">${t("auth.support_authenticate")}</button>
@@ -280,10 +295,10 @@ export async function render(container) {
         </details>
 
         <p id="loginError" style="color:var(--danger);font-size:12px;text-align:center;margin-top:12px;display:none"></p>
-        <p style="text-align:center;margin-top:16px;font-size:11px;color:var(--text-muted)">
-          <a href="/legal/terms.html" target="_blank" style="color:var(--text-muted);text-decoration:underline">${t("auth.terms")}</a>
+        <p class="login-outside" style="text-align:center;margin-top:16px;font-size:11px">
+          <a href="/legal/terms.html" target="_blank" style="text-decoration:underline">${t("auth.terms")}</a>
           &nbsp;&middot;&nbsp;
-          <a href="/legal/privacy.html" target="_blank" style="color:var(--text-muted);text-decoration:underline">${t("auth.privacy")}</a>
+          <a href="/legal/privacy.html" target="_blank" style="text-decoration:underline">${t("auth.privacy")}</a>
         </p>
       </div>
     </div>
@@ -377,12 +392,24 @@ function setupHandlers(config, isSetup) {
     if (e.key === "Enter") isSetup ? doRegister(true) : doLogin();
   });
 
+  // A mobile number has no password sign-in: typed into the email field, it goes to the
+  // mobile code step, or the person is told to use the email when that is off.
+  const typed = document.getElementById("loginIdentifier");
+  typed?.addEventListener("input", () => {
+    document.getElementById("numberOffer").hidden = !isNumber(typed.value.trim());
+  });
+  document.getElementById("numberOfferBtn")?.addEventListener("click", () => openOtp(typed.value.trim()));
+
   async function doLogin() {
-    // Email or mobile number: the server tells them apart ("@" = email).
-    const identifier = document.getElementById("loginIdentifier").value.trim();
+    const identifier = typed.value.trim();
     const password = document.getElementById("loginPassword").value;
+    if (isNumber(identifier)) {
+      if (config.otp_enabled) openOtp(identifier);
+      else showError(t("login.use_email"));
+      return;
+    }
     if (!identifier || !password) {
-      showError(t("auth.error_identifier_password_required"));
+      showError(t("auth.error_email_password_required"));
       return;
     }
 
@@ -510,11 +537,17 @@ function setupHandlers(config, isSetup) {
     showLoginError("");
     showPanel("password");
   };
-  byId("otpSignInBtn")?.addEventListener("click", () => {
+  // number: typed into the email field, or "" to start empty.
+  function openOtp(number) {
     showLoginError("");
     showPanel("otpPhone");
+    if (number) {
+      byId("otpPhoneNumber").value = number;
+      byId("loginPassword").value = "";
+    }
     byId("otpPhoneNumber").focus();
-  });
+  }
+  byId("otpSignInBtn")?.addEventListener("click", () => openOtp(""));
   byId("otpSendBtn").addEventListener("click", sendFromForm);
   byId("otpPhoneNumber")?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") sendFromForm();
@@ -559,7 +592,7 @@ function setupHandlers(config, isSetup) {
   }
 
   // Microsoft Sign-In
-  if (config.microsoftEnabled) {
+  if (SHOW_MICROSOFT && config.microsoftEnabled) {
     document
       .getElementById("microsoftSignInBtn")
       ?.addEventListener("click", async () => {
@@ -635,6 +668,7 @@ function showPanel(name) {
   };
   show("localAuthForm", name === "password");
   show("registerForm", false);
+  show("googleOption", name === "password");
   show("altSignIn", name === "password");
   show("supportAccess", name === "password");
   show("otpPhoneForm", name === "otpPhone");
@@ -643,8 +677,8 @@ function showPanel(name) {
   show("mfaRecoveryNotice", name === "recovery");
 }
 
-// The code step. Works the same after signing in by email or by mobile number:
-// the server has already checked the password, and the mfa_token (valid 5 minutes)
+// The code step. Works the same after a password, Google or a mobile code:
+// the server has already checked that first step, and the mfa_token (valid 5 minutes)
 // names the account. POST /api/auth/totp/verify checks deactivation, SSO-only and
 // the code, and returns the full session.
 function showCodeStep(mfaToken) {
