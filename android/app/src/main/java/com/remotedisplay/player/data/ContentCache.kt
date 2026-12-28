@@ -41,6 +41,9 @@ class ContentCache(
     private val minFreeBytes: Long = CacheEviction.DEFAULT_MIN_FREE_BYTES,
     private val usableSpace: (File) -> Long = { it.usableSpace },
 ) {
+    // Ref 53: a file that a playlist needs ([protectedIds]) may use the space down to this.
+    private val neededMinFreeBytes = minOf(minFreeBytes, CacheEviction.NEEDED_MIN_FREE_BYTES)
+    private fun limitFor(contentId: String) = if (contentId in protectedIds) neededMinFreeBytes else minFreeBytes
 
     companion object {
         private const val DIR = "content_cache"
@@ -298,28 +301,31 @@ class ContentCache(
     }
 
     // Ref 53: register the download of [size] bytes (0 = unknown) into [partFile] if it fits
-    // above the free-space limit, next to what the other running downloads still have to write.
+    // above its free-space limit ([limitFor]), next to what the other running downloads still have to write.
     private fun reserve(partFile: File, contentId: String, size: Long): Boolean = synchronized(lock) {
         val others = running.entries
             .filter { it.key != partFile.path && File(it.key).parentFile == cacheDir }
             .sumOf { (path, total) -> (total - File(path).length()).coerceAtLeast(0) }
-        val fits = makeRoom(others + (size - partFile.length()).coerceAtLeast(0), setOf(contentId))
+        val fits = makeRoom(others + (size - partFile.length()).coerceAtLeast(0), contentId)
         if (fits) running[partFile.path] = size
         fits
     }
 
-    // Free unused files until [need] bytes fit above the limit. Nothing is deleted when even
-    // that wouldn't be enough: the files may be wanted again.
-    private fun makeRoom(need: Long, keepIds: Set<String>): Boolean {
-        val target = if (need > Long.MAX_VALUE - minFreeBytes) Long.MAX_VALUE else minFreeBytes + need
+    // Free unused files until [need] bytes for [contentId] fit above [minFreeBytes]. If they
+    // don't, its own limit decides. Nothing is deleted when even deleting every unused file
+    // wouldn't be enough for that: the files may be wanted again.
+    private fun makeRoom(need: Long, contentId: String): Boolean {
+        fun above(limit: Long) = if (need > Long.MAX_VALUE - limit) Long.MAX_VALUE else limit + need
+        val target = above(minFreeBytes)
+        val required = above(limitFor(contentId))
         if (freeBytes() >= target) return true
         removeLeftovers()
         val free = freeBytes()
-        val keep = keepIds + protectedIds
+        val keep = protectedIds + contentId
         val unused = storedEntries().filter { it.contentId !in keep }
-        if (free + unused.sumOf { it.sizeBytes } < target) return false
+        if (free + unused.sumOf { it.sizeBytes } < required) return false
         CacheEviction.plan(unused, free, target).forEach { deleteStored(it) }
-        return freeBytes() >= target
+        return freeBytes() >= required
     }
 
     private fun refused(contentId: String, filename: String, filepath: String?, need: Long) {
@@ -327,7 +333,7 @@ class ContentCache(
         entry.need = need
         entry.blocked = true
         val free = freeBytes()
-        Log.w("ContentCache", "Not enough storage for $filename: needs ${mb(need)}MB, ${mb(free)}MB free, ${mb(minFreeBytes)}MB kept free")
+        Log.w("ContentCache", "Not enough storage for $filename: needs ${mb(need)}MB, ${mb(free)}MB free, ${mb(limitFor(contentId))}MB kept free")
         if (entry.reported) return
         entry.reported = try { onNoRoom?.invoke(filename, need, free) == true } catch (t: Throwable) { false }
     }

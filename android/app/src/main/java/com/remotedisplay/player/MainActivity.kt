@@ -184,6 +184,7 @@ class MainActivity : AppCompatActivity() {
         com.remotedisplay.player.service.KioskLockdown.enterLockTaskIfNeeded(this)
 
         // Ref 39: optional field override for the cache free-space floor (MB). 0/absent -> default (500 MB).
+        // Below 200 it also lowers the limit for files a playlist needs (200 MB).
         val minFreeMb = prefs.getInt("content_cache_min_free_mb", 0)
         contentCache = if (minFreeMb > 0) ContentCache(this, minFreeMb.toLong() * 1024 * 1024) else ContentCache(this)
         contentCache.onStored = { id, path -> handler.post { onFileStored(id, path) } }

@@ -11,6 +11,9 @@ object CacheEviction {
     /** Default free-space floor before eviction kicks in. Overridable per [ContentCache] instance. */
     const val DEFAULT_MIN_FREE_BYTES = 500L * 1024 * 1024 // 500 MB
 
+    /** Ref 53: free space that a download of something a playlist needs must leave. */
+    const val NEEDED_MIN_FREE_BYTES = 200L * 1024 * 1024 // 200 MB
+
     /**
      * One cached content file. [lastUsedMs] is the file's lastModified timestamp, which
      * ContentCache bumps on every cache hit, so it tracks last USE, not just download time.

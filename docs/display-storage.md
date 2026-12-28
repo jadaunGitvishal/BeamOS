@@ -2,23 +2,33 @@
 
 Applies to the Android player, from the app version that includes Ref 53.
 
-## Free-space limit
+## Free-space limits
 
-The app keeps 500 MB of the display's storage free. Before a download it checks that the file
-fits above that limit, next to other downloads that are still running.
+There are two limits:
 
-1. If it doesn't fit, files that no playlist on the display needs are deleted, the least
-   recently used first. Nothing is deleted if even that wouldn't make enough room.
-2. If there is still no room, the file is not downloaded. The display keeps playing what is
-   stored, and the previous playlist if nothing of the new one is stored. A display with
-   nothing else to play shows "Not enough storage on this display".
+- **500 MB:** below this, the app deletes stored files that no playlist on the display needs,
+  the least recently used first.
+- **200 MB:** a file that the current playlist, or a new one still waiting for its files, needs
+  may be downloaded as long as this much stays free. Any other file has to stay above 500 MB.
+
+Before a download the app checks that the file fits, next to other downloads that are still
+running.
+
+1. If less than 500 MB would stay free, unused files are deleted first. Nothing is deleted if
+   even that wouldn't make enough room for the file.
+2. If less than 200 MB would then stay free, the file is not downloaded. The display keeps
+   playing what is stored, and the previous playlist if nothing of the new one is stored. A
+   display with nothing else to play shows "Not enough storage on this display".
 3. The display reports it once per file (again after an app restart). It appears in the
    display's activity list in the dashboard as "Not enough storage to download new content".
 4. The file is tried again with every playlist sync, about once a minute. That check is made
    on the display and uses no data.
 
-A display that has less than 500 MB free after deleting unused files gets no new files until
-there is room. Earlier versions went below the limit.
+A replaced file is stored next to the old one until it is complete, so there must be room for
+both. Until then the old file keeps playing.
+
+The app setting `content_cache_min_free_mb` changes the 500 MB limit on one display. A value
+below 200 applies to both limits. It can't be set from the dashboard.
 
 Files left by interrupted downloads are removed when the player starts.
 

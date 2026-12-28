@@ -153,6 +153,80 @@ class StorageLimitTest {
         assertTrue(c.hasStoredCopy("a"))
     }
 
+    // The default limits: unused files are deleted below 500 MB, needed files may go down to 200 MB.
+    private val mb = 1024L * 1024
+    private fun defaultCache(needed: Set<String>, minFree: Long = CacheEviction.DEFAULT_MIN_FREE_BYTES) =
+        ContentCache(context, minFree, { disk - ContentCache.usedBytes(context) }).apply { protectedIds = needed }
+
+    @Test fun aNeededFileDownloadsWith400MbFree_afterUnusedFilesAreDeleted() {
+        serveBytes(1000)
+        put("unused.mp4", 500); put("needed.mp4", 500)
+        disk = 400 * mb
+        assertNotNull(defaultCache(setOf("needed", "small")).downloadContent(url, "small", "small.mp4", "p", 1000))
+        assertEquals(setOf("needed.mp4", "small.mp4", ".src-small"), names())
+    }
+
+    @Test fun aFileNoPlaylistNeedsStaysAbove500Mb() {
+        disk = 400 * mb
+        val c = defaultCache(emptySet())
+        assertNull(c.downloadContent(url, "small", "small.mp4", "p", 1000))
+        assertTrue(c.isOutOfRoom("small"))
+        assertEquals(0, requests.size)
+    }
+
+    @Test fun a50MbFileIsRefusedWith210MbFree() {
+        put("needed.mp4", 500); put("unused.mp4", 500)
+        disk = 210 * mb
+        val reports = ArrayList<String>()
+        val c = defaultCache(setOf("needed", "big")).apply { onNoRoom = { name, _, _ -> reports.add(name) } }
+        repeat(2) { assertNull(c.downloadContent(url, "big", "big.mp4", "p", 50 * mb)) }
+        assertTrue(c.isOutOfRoom("big"))
+        assertEquals(listOf("big.mp4"), reports)
+        assertEquals(0, requests.size)
+        assertEquals(setOf("needed.mp4", "unused.mp4"), names())
+    }
+
+    @Test fun aReplacedFileOnANearlyFullDisplay_theOldOnePlaysUntilTheNewOneFits() {
+        serveBytes(3000)
+        put("ad.jpg", 2000); File(dir, ".src-ad").writeText("old")
+        val c = defaultCache(setOf("ad"))
+        disk = 200 * mb + 4000 // 1997 above the limit, 3000 wanted
+        assertNull(c.downloadContent(url, "ad", "ad.png", "new", 3000))
+        assertEquals("the old file stays", 2000L, c.getStoredCopy("ad")?.length())
+        assertEquals(0, requests.size)
+
+        disk = 200 * mb + 6000 // fits next to the old file
+        assertNotNull(c.downloadContent(url, "ad", "ad.png", "new", 3000))
+        assertEquals(setOf("ad.png", ".src-ad"), names())
+        assertEquals("new", File(dir, ".src-ad").readText())
+    }
+
+    @Test fun runningDownloadsCountForTheLowerLimitToo() {
+        val started = CountDownLatch(1); val go = CountDownLatch(1)
+        serve { _, s ->
+            s.headers(5000); s.getOutputStream().run { write(ByteArray(10)); flush() }
+            started.countDown(); go.await(10, TimeUnit.SECONDS)
+            s.getOutputStream().write(ByteArray(4990))
+        }
+        disk = 200 * mb + 9000
+        val c = defaultCache(setOf("a", "b"))
+        val first = thread { c.downloadContent(url, "a", "a.mp4", "p", 5000) }
+        assertTrue(started.await(10, TimeUnit.SECONDS))
+        assertNull(c.downloadContent(url, "b", "b.mp4", "p", 5000))
+        assertTrue(c.isOutOfRoom("b"))
+        go.countDown(); first.join(10_000)
+        assertTrue(c.hasStoredCopy("a"))
+    }
+
+    @Test fun anOverrideBelow200MbAppliesToBothLimits() {
+        serveBytes(1000)
+        disk = 100 * mb + 1500
+        assertNotNull(defaultCache(setOf("a"), 100 * mb).downloadContent(url, "a", "a.mp4", "p", 1000))
+        assertNull(defaultCache(setOf("a", "b"), 100 * mb).downloadContent(url, "b", "b.mp4", "p", 1000))
+        disk = 100 * mb + 5000 // and for a file no playlist needs
+        assertNotNull(defaultCache(setOf("a"), 100 * mb).downloadContent(url, "c", "c.mp4", "p", 1000))
+    }
+
     @Test fun clearCacheKeepsWhatThePlaylistsNeed() {
         put("current.mp4", 10); put(".src-current", 5); put("kept.jpg", 10)
         put("unused.mp4", 30); put(".src-unused", 5); put(".partial-x", 7)
