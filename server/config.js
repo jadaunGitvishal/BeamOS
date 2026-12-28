@@ -213,6 +213,11 @@ module.exports = {
   // (64 hex chars or base64 of 32 bytes), e.g. fetched from a KMS/HSM into the env
   // at container start. Unset = the existing jwtSecret-derived key (no change).
   dataEncryptionKey: process.env.DATA_ENCRYPTION_KEY || null,
+  // Keys for personal data, as text. Read and checked by lib/pii-crypto.js; the server
+  // refuses to start when they are wrong (lib/pii-key-check.js).
+  piiEncryptionKeys: process.env.PII_ENCRYPTION_KEYS || "",
+  piiActiveKeyId: process.env.PII_ACTIVE_KEY_ID || "",
+  piiLookupKey: process.env.PII_LOOKUP_KEY || "",
   // Sign in with Google (lib/google-oauth.js). All three are needed: the OAuth client's
   // ID and secret, and this server's callback address as registered with Google
   // (https://<your address>/api/auth/google/callback). Otherwise the button is hidden.

@@ -359,7 +359,8 @@ Encrypting the database's files remains an infrastructure control (§2c).
   envelope-encryption scheme.
 - There is **one** data-encryption key, used by `lib/secretbox.js` for the
   three fields in §2a. It is resolved **once at start-up** and held in
-  process memory.
+  process memory. Personal data has its own keys, prepared but not in use yet
+  (§4d).
 
 It comes from one of two sources ([`lib/secretbox.js`](../server/lib/secretbox.js)).
 The boot log says which one is active (the label only, never the key):
@@ -450,6 +451,143 @@ has 9 tests, each run in a fresh process with its own environment:
 Separately, all **77 real encrypted rows** in the dev database were
 fingerprinted before and after the change (SHA-256 of each decrypted value,
 so no plaintext was printed). The results were identical.
+
+### 4d. Keys for personal data (`PII_*`)
+
+> **State today:** the keys, the checks and the code
+> ([`lib/pii-crypto.js`](../server/lib/pii-crypto.js)) exist. **No personal data is
+> encrypted with them yet.** Emails, phone numbers and names are still stored as before
+> (§2c).
+
+These keys are separate from `DATA_ENCRYPTION_KEY`, which keeps its job and its values.
+
+| Setting | What it is |
+|---|---|
+| `PII_ENCRYPTION_KEYS` | One or more `keyId:key` pairs, comma separated |
+| `PII_ACTIVE_KEY_ID` | The ID of the key used for new values |
+| `PII_LOOKUP_KEY` | A separate key for lookup codes |
+
+Each key is 32 bytes, as 64 hex characters or base64. Set all three or none. The server
+refuses to start on a malformed key, a repeated key ID, an unknown active ID, or a key used
+twice (also when it equals `DATA_ENCRYPTION_KEY` or the JWT secret). The message names the
+setting, never its value.
+
+**Format.** AES-256-GCM with a new random IV for every value, stored as
+`v1:<keyId>:<data>`. The version, the key ID and the column (`table.column`) are
+authenticated, so a value copied into another column doesn't decrypt. It isn't tied to its
+row: a value copied to another row of the same column does. A wrong key or a damaged value
+is an error, never an empty or wrong value.
+
+**Lookup codes.** HMAC-SHA-256, so that a user can be found by email or phone without
+decrypting everyone. Emails are trimmed and lowercased; phone numbers are put in
+international form, as at sign-in. A bare number gets the country code in
+`FIELD_AUTH_DEFAULT_CC`.
+
+This differs from how MySQL compares the `email` columns today (`utf8mb4_0900_ai_ci`):
+
+| Difference between two emails | MySQL today | Lookup code |
+|---|---|---|
+| Upper or lower case | same | same |
+| Accents (`jose` / `josé`), `ß` / `ss`, full-width letters, invisible characters | **same** | **different** |
+| Space at the start or end | **different** | **same** |
+
+#### Creating the keys
+
+Run this in a terminal, on a trusted machine:
+
+```bash
+cd server
+node scripts/generate-pii-keys.js 2027a     # "2027a" is the key ID: any short name
+```
+
+It prints the three settings once and stores nothing. It refuses to write to a file or a
+pipe. Save them straight away in two places:
+
+1. **The secret store** the servers read from (below).
+2. **A second secure copy** outside that store, for example in a password manager vault or
+   a sealed envelope in a safe. **Two named people** must be able to reach it, so that one
+   person leaving, or one lost account, doesn't lose the keys.
+
+**Never store the keys with the database backups**, in the same bucket, folder or disk.
+Whoever has both can read everything. `.env` files are not backups of keys either.
+
+#### Loading them from AWS Secrets Manager
+
+BeamOS doesn't call AWS. The server's start command reads the secret and passes it on in
+the environment. Store one secret with three fields named like the settings, and give the
+server's IAM role `secretsmanager:GetSecretValue` on that secret only.
+
+On **ECS**, use `secrets` in the task definition, once per setting:
+
+```json
+{ "name": "PII_LOOKUP_KEY", "valueFrom": "arn:aws:secretsmanager:<region>:<account>:secret:<name>:PII_LOOKUP_KEY::" }
+```
+
+On **EC2**, use a small start script as the systemd `ExecStart` (needs the AWS CLI and
+`jq`):
+
+```bash
+#!/bin/bash
+set -euo pipefail
+secret="$(aws secretsmanager get-secret-value --secret-id <name> --query SecretString --output text)"
+PII_ENCRYPTION_KEYS="$(jq -er .PII_ENCRYPTION_KEYS <<<"$secret")"
+PII_ACTIVE_KEY_ID="$(jq -er .PII_ACTIVE_KEY_ID <<<"$secret")"
+PII_LOOKUP_KEY="$(jq -er .PII_LOOKUP_KEY <<<"$secret")"
+export PII_ENCRYPTION_KEYS PII_ACTIVE_KEY_ID PII_LOOKUP_KEY
+unset secret
+cd /opt/beamos/server
+exec node server.js
+```
+
+If the secret can't be read, the script stops and the server doesn't start. Don't write the
+values to a file, and don't add `set -x`, which would log them.
+
+#### The check at startup
+
+The table `pii_key_checks` holds one known text encrypted with each key ID, and one lookup
+code. It holds no key and no personal data. Before the server accepts any request:
+
+| Settings | Table | Result |
+|---|---|---|
+| None | Empty | Starts, with a warning that PII encryption is not set up |
+| Valid | Empty, or every check matches | Records keys seen for the first time, and starts |
+| None | Has checks | **Refuses to start** |
+| A recorded key ID is missing | Has checks | **Refuses to start** |
+| A key is not the recorded one | Has checks | **Refuses to start** |
+
+If it refuses, restore the right keys from the secret store or the second copy. Don't
+delete rows from the table to get past it: the server would then run with a key that can't
+read its data.
+
+The first start with valid settings ties the database to those keys, so save both copies
+**before** that start. A backup restored elsewhere needs the same keys.
+
+#### Changing the encryption key
+
+An old and a new key work side by side:
+
+1. `node scripts/generate-pii-keys.js --add 2027b`. Add the printed pair to
+   `PII_ENCRYPTION_KEYS`, after the old one. Update the second copy too.
+2. Restart **every** server, with the old key still active. All of them can now read values
+   made with either key.
+3. Set `PII_ACTIVE_KEY_ID=2027b` and restart. New values use the new key.
+
+**Keep the old key.** Old values still need it, and the server refuses to start without it.
+Moving old values to the new key, retiring a key, and changing the lookup key are not built
+yet.
+
+#### If a key is lost
+
+- **An encryption key:** everything encrypted with it is lost for good. There is no way
+  around it, and a database backup doesn't help.
+- **The lookup key:** the codes can't be made or compared any more, and the server refuses
+  to start. The encrypted values themselves stay readable with their own key.
+
+If a key may have **leaked**, add a new one as above and treat the old values as exposed
+until they have been moved to it.
+
+**Tests.** [`pii-crypto.test.js`](../server/test/pii-crypto.test.js) and
+[`pii-key-check.test.js`](../server/test/pii-key-check.test.js).
 
 ---
 
