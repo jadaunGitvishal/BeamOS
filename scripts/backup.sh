@@ -1,19 +1,32 @@
 #!/bin/bash
-# ScreenTinker backup - nightly DB + content backup with point-in-time history.
+# BeamOS backup - nightly MySQL + content backup with point-in-time history.
 #
 # Install (self-hosters):
 #   1. Set SCREENTINKER_DIR if your install isn't at /opt/screentinker.
-#   2. Add a root (or service-user) cron entry, e.g.:
+#   2. Add it to the crontab of the user the server runs as (only the user that makes a
+#      dump can read it), e.g.:
 #        0 3 * * * /opt/screentinker/scripts/backup.sh
-#   3. Restore with:  sqlite3 .backup files copy straight back;
-#        cp -a backups/content-<ts>/<file> server/uploads/<file>
+#   3. Restore: see docs/backup-restore.md.
+#
+# Needs: node, mysqldump (the MySQL client tools) and rsync.
+#
+# Settings:
+#   ENV_FILE   file with the server's MYSQL_* settings (default server/.env, if it exists).
+#              Variables already in the environment win. Set it when the server gets its
+#              settings from elsewhere, e.g. a systemd EnvironmentFile: cron can't see those.
+#   NODE_BIN   node to use (default: node on the PATH; cron's PATH is short).
+#   BACKUP_DIR, UPLOADS, DB_KEEP_DAYS, DAILY_KEEP, MONTHLY_KEEP
+#
+# Exit code: 1 if the database dump failed. Then nothing older is deleted.
 #
 # What it keeps in $BACKUP_DIR:
-#   remote_display-<ts>.db       atomic SQLite snapshot   (kept $DB_KEEP_DAYS days)
+#   mysql-<ts>.sql.gz            compressed mysqldump     (kept $DB_KEEP_DAYS days)
 #   content-latest/              live mirror of uploads/  (current-state recovery)
 #   content-<ts>/                daily point-in-time copy (kept newest $DAILY_KEEP)
 #   content-monthly-<YYYYMM>/    long-horizon keep        (kept newest $MONTHLY_KEEP)
 #   backup.log                   run log (errors are recorded, not swallowed)
+# .env files and keys are never copied here. Keep it that way: an encrypted value stored
+# next to its key is not protected.
 #
 # Design notes (learned the hard way):
 #   - Content snapshots EXCLUDE uploads/screenshots/: per-device *_latest.jpg files
@@ -25,30 +38,40 @@
 #     prune it. The timestamp is in the dir name, so name-sort is chronological.
 
 set -o pipefail
+umask 077
 APP_DIR="${SCREENTINKER_DIR:-/opt/screentinker}"
 BACKUP_DIR="${BACKUP_DIR:-$APP_DIR/backups}"
-DB="${DB:-$APP_DIR/server/db/remote_display.db}"
+ENV_FILE="${ENV_FILE:-$APP_DIR/server/.env}"
+NODE_BIN="${NODE_BIN:-node}"
 UPLOADS="${UPLOADS:-$APP_DIR/server/uploads}"
 DAILY_KEEP="${DAILY_KEEP:-7}"
 MONTHLY_KEEP="${MONTHLY_KEEP:-12}"
 DB_KEEP_DAYS="${DB_KEEP_DAYS:-30}"
 
+mkdir -p "$BACKUP_DIR" || exit 1
+BACKUP_DIR="$(cd "$BACKUP_DIR" && pwd)" || exit 1   # absolute: the dump runs in server/
 LOG="$BACKUP_DIR/backup.log"
 TIMESTAMP="$(date +%Y%m%d-%H%M)"
 MONTH="$(date +%Y%m)"
-mkdir -p "$BACKUP_DIR"
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 log "=== backup start $TIMESTAMP (app=$APP_DIR) ==="
 
-# 1) Atomic DB backup (safe while the server is running).
-if sqlite3 "$DB" ".backup '$BACKUP_DIR/remote_display-$TIMESTAMP.db'" 2>>"$LOG"; then
-  log "db backup ok: remote_display-$TIMESTAMP.db"
+# 1) Database dump (safe while the server is running). backup-mysql.js gives the file its
+#    final name only once the dump is complete.
+DUMP="mysql-$(date +%Y%m%d-%H%M%S).sql.gz"
+DB_OK=0
+if (cd "$APP_DIR/server" && "$NODE_BIN" --env-file-if-exists="$ENV_FILE" scripts/backup-mysql.js "$BACKUP_DIR/$DUMP") >>"$LOG" 2>&1; then
+  DB_OK=1
+  log "db backup ok: $DUMP"
 else
-  log "ERROR: db backup failed (exit $?)"
+  log "ERROR: db backup failed - see above; older backups are kept"
 fi
 
 # 2) Refresh the live content mirror (full, incl. screenshots - current-state DR).
-if rsync -a --delete "$UPLOADS/" "$BACKUP_DIR/content-latest/" 2>>"$LOG"; then
+#    After a failed dump nothing is deleted, not even from the mirror.
+MIRROR_ARGS=(-a)
+[ "$DB_OK" -eq 1 ] && MIRROR_ARGS+=(--delete)
+if rsync "${MIRROR_ARGS[@]}" "$UPLOADS/" "$BACKUP_DIR/content-latest/" 2>>"$LOG"; then
   touch "$BACKUP_DIR/content-latest"   # rsync -a leaves the dir mtime frozen; correct it
   log "content-latest mirror refreshed"
 else
@@ -71,9 +94,18 @@ else
   log "ERROR: content snapshot failed (rsync exit $rc) - see above"
 fi
 
-# 4) Retention (name-sorted = chronological; see notes).
-find "$BACKUP_DIR" -maxdepth 1 -name "remote_display-*.db" -mtime +"$DB_KEEP_DAYS" -delete 2>>"$LOG"
+if [ "$DB_OK" -ne 1 ]; then
+  log "=== backup FAILED $TIMESTAMP (no database dump) ==="
+  echo "BeamOS backup failed: no database dump was made. See $LOG" >&2   # cron mails this
+  exit 1
+fi
+
+# 4) Retention (name-sorted = chronological; see notes). remote_display-*.db: SQLite
+#    snapshots from before the move to MySQL. *.partial: left by a run that was killed.
+find "$BACKUP_DIR" -maxdepth 1 \( -name "mysql-*.sql.gz" -o -name "remote_display-*.db" \) -mtime +"$DB_KEEP_DAYS" -delete 2>>"$LOG"
+find "$BACKUP_DIR" -maxdepth 1 -name "mysql-*.sql.gz.partial" -mtime +1 -delete 2>>"$LOG"
 ls -d "$BACKUP_DIR"/content-2* 2>/dev/null | sort | head -n -"$DAILY_KEEP" | xargs -r rm -rf 2>>"$LOG"
 ls -d "$BACKUP_DIR"/content-monthly-* 2>/dev/null | sort | head -n -"$MONTHLY_KEEP" | xargs -r rm -rf 2>>"$LOG"
 
 log "=== backup done $TIMESTAMP ==="
+exit 0
