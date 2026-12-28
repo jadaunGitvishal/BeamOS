@@ -270,7 +270,7 @@ async function refreshCurrentUser() {
     // the dropdown in sync if a workspace was added/removed in another tab.
     renderWorkspaceSwitcher(fresh);
     renderAdminNeededBanner(fresh); // Ref 7: workspaces left without a workspace_admin
-    renderPhoneReminder(fresh); // password accounts without a mobile number
+    renderPhoneReminder(fresh); // no mobile number, or not verified for sign-in codes
     window.dispatchEvent(new CustomEvent("user-refreshed", { detail: fresh }));
     // #12: /me is the first place accessible_workspaces is known. If it resolves
     // to zero (org-less user), send them to the empty state now - on a fresh

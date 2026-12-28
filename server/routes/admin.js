@@ -24,6 +24,7 @@ const { parsePhone, parseRequiredPhone, duplicateUserError, PHONE_IN_USE, EMAIL_
 const { maskPhone } = require("../lib/mask");
 const { isDuplicateKeyError } = require("../lib/outage-format");
 const { resetTwoFactor } = require("../lib/two-factor-reset");
+const { disconnectGoogle, GOOGLE_ONLY_SIGN_IN } = require("../lib/google-disconnect");
 const { closeRefusedSockets } = require("../lib/session-policy");
 
 // Admin-provisioned user creation (#10). Operates on a target workspace
@@ -173,7 +174,8 @@ router.post("/users", asyncHandler(async (req, res) => {
 // platform_admin only: not platform_operator, and not org or workspace admins (they
 // can't change anyone else's number), and not for their own number. Body:
 // { phone, phoneCountryCode? }; an empty phone clears it. Clearing never affects
-// email sign-in. The audit row records the old and new numbers masked.
+// email sign-in. A new number is not verified: its owner does that in Settings before it
+// can be used to sign in with a code. The audit row records the old and new numbers masked.
 router.put("/users/:id/phone", requirePlatformAdmin, asyncHandler(async (req, res) => {
   // Their own number goes through Settings (PUT /api/auth/me), which asks for the
   // current password - same split as the admin password reset.
@@ -189,7 +191,7 @@ router.put("/users/:id/phone", requirePlatformAdmin, asyncHandler(async (req, re
       const cur = await tx.prepare("SELECT id, email, phone FROM users WHERE id = ? FOR UPDATE").get(req.params.id);
       if (!cur) return null;
       if ((cur.phone || null) === next) return { cur, changed: false };
-      await tx.prepare("UPDATE users SET phone = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?").run(next, cur.id);
+      await tx.prepare("UPDATE users SET phone = ?, phone_verified_at = NULL, phone_verified_by = NULL, updated_at = UNIX_TIMESTAMP() WHERE id = ?").run(next, cur.id);
       await auditInTx(tx, {
         userId: req.user.id,
         action: "admin_phone_changed",
@@ -232,6 +234,35 @@ router.delete("/users/:id/two-factor", requirePlatformAdmin, asyncHandler(async 
       await closeRefusedSockets(req.app.get("io"), db, [outcome.user.id]);
     } catch (err) {
       console.warn(`[admin] two-factor reset: socket close failed: ${err.message}`);
+    }
+  }
+  res.json({ id: outcome.user.id, changed: outcome.changed });
+}));
+
+// DELETE /api/admin/users/:id/google - disconnect the Google account of another user, e.g.
+// together with a password reset (which leaves Google working). platform_admin only, and
+// not for their own account (Settings). Refused (409) when Google is the user's only way
+// in. Ends the user's sessions. 200 { id, changed }; changed=false when none was connected.
+router.delete("/users/:id/google", requirePlatformAdmin, asyncHandler(async (req, res) => {
+  if (req.params.id === req.user.id) {
+    return res.status(400).json({ error: "Use Settings to disconnect your own Google account" });
+  }
+  const outcome = await disconnectGoogle(db, req.params.id, {
+    endSessions: true,
+    audit: (user) => ({
+      userId: req.user.id,
+      action: "admin_google_disconnected",
+      details: `target: ${user.email}, sessions ended`,
+      ipAddress: getClientIp(req),
+    }),
+  });
+  if (!outcome) return res.status(404).json({ error: "User not found" });
+  if (outcome.refused) return res.status(409).json(GOOGLE_ONLY_SIGN_IN);
+  if (outcome.changed) {
+    try {
+      await closeRefusedSockets(req.app.get("io"), db, [outcome.user.id]);
+    } catch (err) {
+      console.warn(`[admin] Google disconnect: socket close failed: ${err.message}`);
     }
   }
   res.json({ id: outcome.user.id, changed: outcome.changed });

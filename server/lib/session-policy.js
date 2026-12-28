@@ -9,7 +9,9 @@
 //   microsoft_unverified Microsoft sign-in without SSO_TENANT_ID (Graph profile only)
 //   password             email + password, with or without the TOTP step
 //   google               Google sign-in
-//   field_otp            field-technician phone OTP (routes/field-auth.js)
+//   otp                  mobile number + one-time code
+//   field_otp            the same, by a technician-only user in the field app
+//                        (routes/field-auth.js)
 //   recovery             scripts/reset-admin.js recovery token
 // Tokens issued before the claim existed have none ("legacy").
 //
@@ -37,7 +39,7 @@ const crypto = require('crypto');
 const { isSsoOnlyUser } = require('./sso-policy');
 const { technicianOnlyRefusal } = require('./field-technician');
 
-const AUTH_METHODS = ['microsoft', 'microsoft_unverified', 'password', 'google', 'field_otp', 'recovery'];
+const AUTH_METHODS = ['microsoft', 'microsoft_unverified', 'password', 'google', 'otp', 'field_otp', 'recovery'];
 const SSO_ONLY_METHODS = new Set(['microsoft', 'field_otp', 'recovery']);
 
 const SSO_REQUIRED_SESSION = {

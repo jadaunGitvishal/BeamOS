@@ -453,7 +453,7 @@ Microsoft sign-in. Setup, timing and the full rules are in
    `SSO_TENANT_ID`, [`lib/entra-role-sync.js`](../server/lib/entra-role-sync.js)
    brings the user's memberships in line with their `roles` claim, in one
    transaction, before the session is issued. Without `SSO_TENANT_ID` there is
-   no verified claim and no sync. Password, Google, field-technician OTP,
+   no verified claim and no sync. Password, Google, mobile code,
    API-token and service-principal sign-ins never sync.
 
 **Manual memberships win.** Every `organization_members` /

@@ -5,7 +5,7 @@
 // refuse an INSERT / UPDATE.
 //
 // Numbers are stored in one canonical E.164 form (lib/field-phone.js normalizePhone),
-// the same form the password login and the field-technician OTP login look up.
+// the same form the password and the mobile code sign-in look up.
 // Numbers are never written to logs or audit rows in full: use lib/mask.js maskPhone.
 
 const config = require('../config');

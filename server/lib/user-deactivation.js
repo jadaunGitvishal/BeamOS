@@ -12,7 +12,7 @@
 //   - JWT side doors ........... server.js /api/devices/:id/screenshot,
 //                                routes/public-content.js, ws/dashboardSocket.js handshake
 //   - new logins ............... routes/auth.js (password, TOTP verify, Google,
-//                                Microsoft) and routes/field-auth.js (OTP)
+//                                Microsoft, mobile code) and routes/field-auth.js
 // The one thing a per-request read can't reach is a dashboard socket that is ALREADY
 // open (its auth ran once, at handshake) - disconnectUserSockets() closes those here.
 //

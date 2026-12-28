@@ -78,13 +78,18 @@ CREATE TABLE IF NOT EXISTS users (
     -- connected as well. NULL = none. One Google account opens one user.
     google_id       VARCHAR(255) UNIQUE,
     avatar_url      VARCHAR(500),
-    -- Ref 43 (Field Visit Inspections): E.164 phone number for the placeholder
-    -- field-technician OTP login. ALWAYS stored canonicalized ("+<cc><national>",
+    -- Mobile number (E.164): signs in with the password, or with a one-time code once
+    -- verified. ALWAYS stored canonicalized ("+<cc><national>",
     -- lib/field-phone.js) - the write path (auth.js PUT /me) and the login lookup
-    -- (routes/field-auth.js) run the same normalizer, so a number typed any way
+    -- (routes/auth.js) run the same normalizer, so a number typed any way
     -- (bare 10-digit, "0…", "+91 …") resolves to this one stored value.
     -- Nullable; UNIQUE allows any number of NULLs, so "unique only where set".
     phone           VARCHAR(32) UNIQUE,
+    -- When its owner proved the number is theirs with a one-time code, and through which
+    -- sender (lib/otp.js isVerified). Cleared whenever the number changes. Only a
+    -- verified number can be used to sign in with a code.
+    phone_verified_at BIGINT NULL,
+    phone_verified_by VARCHAR(32) NULL,
     role            VARCHAR(50) NOT NULL DEFAULT 'user',
     plan_id         VARCHAR(64) DEFAULT 'free',
     stripe_customer_id VARCHAR(255),
@@ -951,7 +956,26 @@ INSERT IGNORE INTO activity_log_chain (id, last_hash, entry_count) VALUES (1, RE
 CREATE TABLE IF NOT EXISTS app_locks (
     name VARCHAR(64) PRIMARY KEY
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-INSERT IGNORE INTO app_locks (name) VALUES ('platform_admins');
+INSERT IGNORE INTO app_locks (name) VALUES ('platform_admins'), ('otp_codes');
+
+-- One-time codes asked for (lib/otp.js): keyed hashes only, times in milliseconds, rows
+-- deleted after a day. user_id NULL = no code was sent (unknown or unverified number).
+CREATE TABLE IF NOT EXISTS otp_codes (
+    id         VARCHAR(64) PRIMARY KEY,
+    purpose    VARCHAR(16) NOT NULL,
+    phone_hash CHAR(64) NOT NULL,
+    ip_hash    CHAR(64) NOT NULL,
+    user_id    VARCHAR(64) NULL,
+    code_hash  CHAR(64) NOT NULL,
+    sender     VARCHAR(32) NOT NULL,
+    attempts   INT NOT NULL DEFAULT 0,
+    used_at    BIGINT NULL,
+    expires_at BIGINT NOT NULL,
+    created_at BIGINT NOT NULL,
+    INDEX idx_otp_codes_phone (phone_hash, created_at),
+    INDEX idx_otp_codes_ip (ip_hash, created_at),
+    INDEX idx_otp_codes_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Sessions the session rule refused (lib/session-policy.js), one row per session id,
 -- so each refused session is audited once however often it is presented. A row is

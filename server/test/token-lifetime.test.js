@@ -188,7 +188,7 @@ const patchPolicy = (user, orgId, body) => j('PATCH', policyPath(orgId), { token
 
 // logActivity is fire-and-forget from the route (it can land after the response) -
 // poll briefly (50ms steps, ~2s) until at least `n` rows exist; callers then assert
-// the exact rows. Same pattern as field-auth-hardening.test.js failedLoginRows().
+// the exact rows. Same pattern as otp-login.test.js.
 async function waitForRows(sql, params, n) {
   let rows = [];
   for (let i = 0; i < 40; i++) {

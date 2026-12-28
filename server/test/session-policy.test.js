@@ -21,6 +21,7 @@ const { db, initDb } = require('../db/database');
 const { sessionUser } = require('../middleware/auth');
 const { sessionRefusal, closeRefusedSockets } = require('../lib/session-policy');
 const { startInProcessApp } = require('./helpers/inprocess-app');
+const otp = require('./helpers/otp');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
 
 const TENANT_ID = 'aaaaaaaa-6666-2222-3333-444444444444';
@@ -28,7 +29,6 @@ const CLIENT_ID = 'cccccccc-6666-2222-3333-444444444444';
 const ISSUER = `https://login.microsoftonline.com/${TENANT_ID}/v2.0`;
 const KID = 'session-policy-test-kid';
 const PASSWORD = 'session-policy-pass-1';
-const OTP = '000999'; // routes/field-auth.js placeholder code
 
 let privateKey, jwksDoc;
 const REAL_JWKS_URL = `https://login.microsoftonline.com/${TENANT_ID}/discovery/v2.0/keys`;
@@ -63,7 +63,9 @@ const saved = {
   microsoftClientId: config.microsoftClientId,
   entraRequireMfa: config.entraRequireMfa,
   ssoSessionHours: config.ssoSessionHours,
-  fieldOtpEnabled: config.fieldOtpEnabled,
+  otpSender: config.otpSender,
+  otpDummyCode: config.otpDummyCode,
+  otpDummyNumbers: config.otpDummyNumbers,
 };
 function configure({ tenant = '', hours = 0 } = {}) {
   config.ssoTenantId = tenant;
@@ -163,7 +165,9 @@ async function technician(prefix, orgId) {
   await app.db.prepare("INSERT INTO users (id, email, name, role, phone) VALUES (?, ?, ?, 'user', ?)").run(id, email(prefix), prefix, phone);
   cleanup.push(id);
   await app.db.prepare("INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, 'field_technician')").run(orgId, id);
-  const r = await j('POST', '/api/field-auth/verify-otp', { body: { phone, code: OTP } });
+  await otp.markVerified(app.db, id);
+  otp.allowNumber(phone);
+  const r = await otp.otpSignIn(app, phone, { field: true });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   return { id, phone, token: r.body.token };
 }
@@ -190,7 +194,7 @@ test.before(async () => {
   privateKey = kp.privateKey;
   jwksDoc = { keys: [{ ...(await jose.exportJWK(kp.publicKey)), kid: KID, use: 'sig', alg: 'RS256' }] };
   await initDb();
-  config.fieldOtpEnabled = true;
+  otp.useDummyOtp();
   configure();
   app = await startInProcessApp({ only: ['/api/organizations'] });
   app.app.use('/api/field-auth', require('../routes/field-auth'));

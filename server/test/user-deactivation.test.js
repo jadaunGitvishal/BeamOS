@@ -26,17 +26,17 @@ const config = require('../config');
 const { db, initDb } = require('../db/database');
 const { startInProcessApp } = require('./helpers/inprocess-app');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
+const otp = require('./helpers/otp');
 const { setUserDeactivated } = require('../lib/user-deactivation');
 const { generateToken: generateApiToken, hashToken, displayPrefix } = require('../middleware/apiToken');
 
 let app;
 const created = [];
-// PMI: the placeholder OTP route is off unless FIELD_OTP_ENABLED (dev/test only).
-const savedFieldOtp = config.fieldOtpEnabled;
+let restoreOtp;
 
 test.before(async () => {
   await initDb(); // applies schema.sql + schema-check repair (adds users.deactivated_at on an existing DB)
-  config.fieldOtpEnabled = true;
+  restoreOtp = otp.useDummyOtp();
   app = await startInProcessApp({ only: ['/api/devices'] });
   // field-tech OTP login isn't in the helper's mount list (server.js mounts it
   // directly) - mount the real router here the same way.
@@ -45,7 +45,7 @@ test.before(async () => {
 test.after(async () => {
   try {
     if (app) {
-      config.fieldOtpEnabled = savedFieldOtp;
+      restoreOtp();
       await cleanupUsers(app.db, created);
     }
   } finally {
@@ -143,15 +143,17 @@ test('field-tech OTP login: a deactivated technician gets 403 (after the code ch
   const u = await register();
   const phone = `+9199${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`;
   await app.db.prepare('UPDATE users SET phone = ? WHERE id = ?').run(phone, u.id);
-  // PMI: field OTP is technician-only - turn the registered owner into one (the org
+  await otp.markVerified(app.db, u.id);
+  otp.allowNumber(phone);
+  // Turn the registered owner into a technician (the org
   // row keeps owner_user_id, so cleanupUsers still cascades it).
   await app.db.prepare('DELETE FROM workspace_members WHERE user_id = ?').run(u.id);
   await app.db.prepare("UPDATE organization_members SET role = 'field_technician' WHERE user_id = ?").run(u.id);
   await setUserDeactivated(app.db, u.id, true, { via: 'test' });
-  const ok = await post('/api/field-auth/verify-otp', { phone, code: '000999' });
+  const ok = await otp.otpSignIn(app, phone, { field: true });
   assert.equal(ok.status, 403);
-  assert.match((await ok.json()).error, /deactivated/);
-  const wrong = await post('/api/field-auth/verify-otp', { phone, code: '123123' });
+  assert.match(ok.body.error, /deactivated/);
+  const wrong = await otp.otpSignIn(app, phone, { field: true, code: otp.WRONG });
   assert.equal(wrong.status, 401, 'wrong code is still the uniform 401');
 });
 

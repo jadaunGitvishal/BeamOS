@@ -4,6 +4,8 @@ const bcrypt = require("bcryptjs");
 const https = require("https");
 const { v4: uuidv4 } = require("uuid");
 const googleOAuth = require("../lib/google-oauth");
+const otp = require("../lib/otp");
+const { disconnectGoogle, GOOGLE_ONLY_SIGN_IN } = require("../lib/google-disconnect");
 const { db } = require("../db/database");
 const {
   generateToken,
@@ -38,9 +40,9 @@ const { asyncHandler } = require("../lib/async-handler");
 const { resolveRow } = require("../lib/custom-roles"); // Ref 7
 const { clearAdminLostIfAdmin } = require("../lib/workspace-admin-flag"); // Ref 7: needs_admin flag
 const { disconnectUserSockets } = require("../lib/user-deactivation");
-const { fieldAppMode } = require("../lib/field-technician");
+const { fieldAppMode, technicianOnlyRefusal } = require("../lib/field-technician");
 // Ref 43: canonicalize a technician's phone to the SAME E.164 form the
-// field-tech OTP login looks up (lib/field-phone.js is the single source).
+// sign-in looks up (lib/field-phone.js is the single source).
 const { normalizePhone } = require("../lib/field-phone");
 const { isDuplicateKeyError } = require("../lib/outage-format");
 const { parsePhone, parseRequiredPhone, duplicateUserError, looksLikePhone, PHONE_IN_USE } = require("../lib/user-phone");
@@ -429,8 +431,8 @@ router.post("/login", asyncHandler(async (req, res) => {
 
   // #100: password OK. If TOTP is enabled, DON'T issue a session yet - return an
   // mfa_pending token; the client completes via POST /api/auth/totp/verify. Google
-  // sign-in (/google) does the same. Microsoft sign-in and the API-token path don't
-  // ask for a TOTP code.
+  // sign-in and the mobile code sign-in do the same. Microsoft sign-in and the
+  // API-token path don't ask for a TOTP code.
   if (user.totp_enabled) {
     return res.json({
       mfa_required: true,
@@ -444,7 +446,11 @@ router.post("/login", asyncHandler(async (req, res) => {
 // (after TOTP). Logs the successful login + issues the full session JWT. authMethod:
 // the first step of the sign-in, with or without TOTP.
 async function issueSession(req, res, user, extra = {}, { viaMobile = false, authMethod = "password" } = {}) {
-  const how = authMethod === "google" ? " (signed in with Google)" : viaMobile ? " (signed in with mobile number)" : "";
+  const how = {
+    google: " (signed in with Google)",
+    otp: " (signed in with mobile code)",
+    field_otp: " (signed in with mobile code)",
+  }[authMethod] || (viaMobile ? " (signed in with mobile number)" : "");
   logSuccessfulLogin(user.id, user.email + how, getClientIp(req));
   const workspaceId = await ensureDefaultOrgForUser(user, {
     allowCreate: config.autoCreateOrgOnSignup,
@@ -741,8 +747,149 @@ router.post("/totp/verify", asyncHandler(async (req, res) => {
     recovery_codes_remaining: await recoveryCodesRemaining(user.id),
   }, {
     viaMobile: decoded.via_mobile === true,
-    authMethod: decoded.auth_method === "google" ? "google" : "password",
+    authMethod: ["google", "otp"].includes(decoded.auth_method) ? decoded.auth_method : "password",
   });
+}));
+
+// ==================== Mobile number + one-time code ====================
+// Existing accounts only, with a number its owner has verified in Settings. Codes and
+// limits: lib/otp.js. The answers never tell whether a number belongs to an account; what
+// is wrong with an account is said only after the right code.
+
+const OTP_INVALID = {
+  code: "OTP_INVALID",
+  error: "The code is wrong or has expired. Check it, or ask for a new one.",
+};
+const OTP_TWO_FACTOR_REQUIRED = {
+  code: "OTP_TWO_FACTOR_REQUIRED",
+  error: "Platform administrators can sign in with a mobile code only when two-factor authentication is on. Sign in with your password and turn it on in Settings.",
+};
+const otpWait = (res, retryAfter) =>
+  res.set("Retry-After", String(retryAfter)).status(429).json({
+    code: "OTP_WAIT",
+    retry_after: retryAfter,
+    error: `Please wait ${retryAfter < 90 ? `${retryAfter} seconds` : `${Math.ceil(retryAfter / 60)} minutes`} before asking for another code.`,
+  });
+const otpSent = (requestId) => ({
+  sent: true,
+  request_id: requestId,
+  resend_after: otp.RESEND_MS / 1000,
+  expires_in: otp.CODE_MS / 1000,
+});
+const otpOff = (res) => res.status(404).json({ error: "Not found" });
+
+async function sendLoginCode(req, res) {
+  if (!otp.available()) return otpOff(res);
+  const parsed = parseRequiredPhone(req.body?.phone, req.body?.phone_country_code);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  const user = await db
+    .prepare("SELECT id, phone, phone_verified_at, phone_verified_by FROM users WHERE phone = ?")
+    .get(parsed.phone);
+  const r = await otp.request(db, {
+    purpose: "login",
+    phone: parsed.phone,
+    userId: user ? user.id : null,
+    ip: getClientIp(req),
+    deliver: !!user && otp.isVerified(user) && otp.canSend(parsed.phone),
+  });
+  if (r.retryAfter) return otpWait(res, r.retryAfter);
+  // Not awaited: how long a delivery takes, or its failure, would tell that the number exists.
+  r.sent.catch((err) => console.error(`[otp] sending to ${maskPhone(parsed.phone)} failed: ${err.message}`));
+  res.json(otpSent(r.requestId));
+}
+
+async function verifyLoginCode(req, res, { fieldApp = false } = {}) {
+  if (!otp.available()) return otpOff(res);
+  const { request_id, code } = req.body || {};
+  if (!request_id || !code) return res.status(400).json({ error: "request_id and code are required" });
+  const ip = getClientIp(req);
+  const r = await otp.check(db, { purpose: "login", requestId: request_id, code });
+  const user = r.userId ? await db.prepare("SELECT * FROM users WHERE id = ?").get(r.userId) : null;
+  // The number may have been changed since the code was sent.
+  if (!r.ok || !user || !otp.isVerified(user) || otp.phoneHash(user.phone) !== r.phoneHash) {
+    await logFailedLogin(user ? maskPhone(user.phone) : "(mobile code)", ip, "Wrong or expired mobile code");
+    return res.status(401).json(OTP_INVALID);
+  }
+  const label = `${maskPhone(user.phone)} (mobile code)`;
+  if (user.deactivated_at) {
+    await logFailedLogin(label, ip, "Account deactivated");
+    return res.status(403).json({ error: ACCOUNT_DEACTIVATED_MESSAGE });
+  }
+  const technician = fieldApp && !(await technicianOnlyRefusal(db, user));
+  if (!technician && await isSsoOnlyUser(db, user)) {
+    await logFailedLogin(label, ip, "SSO required");
+    return res.status(403).json(SSO_REQUIRED);
+  }
+  if (isPlatformStaff(user.role) && !user.totp_enabled) {
+    await logFailedLogin(label, ip, "Platform account without two-factor");
+    return res.status(403).json(OTP_TWO_FACTOR_REQUIRED);
+  }
+  if (user.totp_enabled) {
+    return res.json({ mfa_required: true, mfa_token: generateMfaPendingToken(user, { authMethod: "otp" }) });
+  }
+  await issueSession(req, res, user, {}, { authMethod: technician ? "field_otp" : "otp" });
+}
+
+router.post("/otp/send", asyncHandler(sendLoginCode));
+router.post("/otp/verify", asyncHandler((req, res) => verifyLoginCode(req, res)));
+
+// Settings: the signed-in user proves that the number on their account is theirs.
+router.post("/phone/send-code", requireAuth, asyncHandler(async (req, res) => {
+  if (!otp.available()) return otpOff(res);
+  const user = await db
+    .prepare("SELECT id, phone, phone_verified_at, phone_verified_by, auth_provider, password_hash FROM users WHERE id = ?")
+    .get(req.user.id);
+  if (!user) return res.status(404).json({ error: "User not found" });
+  if (!user.phone) return res.status(400).json({ code: "PHONE_MISSING", error: "Save your mobile number first." });
+  if (otp.isVerified(user)) return res.json({ phone_verified: true });
+  // Saving a number asks a password account for its password. An account without one can
+  // save it freely, so making it a way to sign in needs a recent sign-in instead.
+  if (!hasPassword(user) && !signedInRecently(req)) return res.status(403).json(RECENT_SIGN_IN_REQUIRED);
+  if (!otp.canSend(user.phone)) {
+    return res.status(400).json({ code: "OTP_NUMBER_NOT_ALLOWED", error: "Codes can't be sent to this number on this server." });
+  }
+  const r = await otp.request(db, {
+    purpose: "verify", phone: user.phone, userId: user.id, ip: getClientIp(req), deliver: true,
+  });
+  if (r.retryAfter) return otpWait(res, r.retryAfter);
+  try {
+    await r.sent;
+  } catch (err) {
+    console.error(`[otp] sending to ${maskPhone(user.phone)} failed: ${err.message}`);
+    return res.status(502).json({ code: "OTP_SEND_FAILED", error: "The code could not be sent. Please try again later." });
+  }
+  res.json(otpSent(r.requestId));
+}));
+
+router.post("/phone/verify", requireAuth, asyncHandler(async (req, res) => {
+  if (!otp.available()) return otpOff(res);
+  const { request_id, code } = req.body || {};
+  if (!request_id || !code) return res.status(400).json({ error: "request_id and code are required" });
+  const r = await otp.check(db, { purpose: "verify", requestId: request_id, code });
+  if (!r.ok || r.userId !== req.user.id) return res.status(400).json(OTP_INVALID);
+  try {
+    // Phase 1C: a new way to sign in - it and its audit row commit together.
+    const done = await db.retryOnDeadlock(() => db.transaction(async (tx) => {
+      const cur = await tx.prepare("SELECT phone FROM users WHERE id = ? FOR UPDATE").get(req.user.id);
+      if (!cur || !cur.phone || otp.phoneHash(cur.phone) !== r.phoneHash) return false; // changed meanwhile
+      await tx.prepare(
+        "UPDATE users SET phone_verified_at = UNIX_TIMESTAMP(), phone_verified_by = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?",
+      ).run(r.sender, req.user.id);
+      await auditInTx(tx, {
+        userId: req.user.id,
+        action: "phone_verified",
+        details: `phone: ${maskPhone(cur.phone)}, sender: ${r.sender}`,
+        target: req.user.id,
+        ipAddress: getClientIp(req),
+      });
+      return true;
+    })());
+    if (!done) return res.status(400).json(OTP_INVALID);
+  } catch (err) {
+    if (err instanceof AuditUnavailableError) return auditUnavailable(res, err);
+    throw err;
+  }
+  res.json({ phone_verified: true });
 }));
 
 // ==================== Google OAuth ====================
@@ -925,6 +1072,12 @@ router.post("/google/finish", googleOnly, googleRoute(async (req, res) => {
 // ---- Google in Settings: connect and disconnect ----
 
 const RECENT_SIGN_IN_MS = 15 * 60 * 1000;
+const RECENT_SIGN_IN_REQUIRED = {
+  code: "RECENT_SIGN_IN_REQUIRED",
+  error: "For your security, sign out and sign in again, then try this within 15 minutes.",
+};
+const signedInRecently = (req) => Date.now() - Number(req.sessionIssuedAt || 0) <= RECENT_SIGN_IN_MS;
+const hasPassword = (user) => user.auth_provider === "local" && !!user.password_hash;
 
 // Changing how an account signs in is confirmed with its current password. An account
 // without one (Microsoft, SCIM) must have signed in within the last 15 minutes. Answers
@@ -937,12 +1090,9 @@ async function confirmSignInChange(req, res) {
     res.status(404).json({ error: "User not found" });
     return null;
   }
-  if (user.auth_provider !== "local" || !user.password_hash) {
-    if (Date.now() - Number(req.sessionIssuedAt || 0) <= RECENT_SIGN_IN_MS) return user;
-    res.status(403).json({
-      code: "RECENT_SIGN_IN_REQUIRED",
-      error: "For your security, sign out and sign in again, then try this within 15 minutes.",
-    });
+  if (!hasPassword(user)) {
+    if (signedInRecently(req)) return user;
+    res.status(403).json(RECENT_SIGN_IN_REQUIRED);
     return null;
   }
   const ip = getClientIp(req);
@@ -1007,25 +1157,16 @@ router.post("/google/connect/finish", googleOnly, requireAuth, googleRoute(async
 router.post("/google/disconnect", requireAuth, googleRoute(async (req, res) => {
   const user = await confirmSignInChange(req, res);
   if (!user) return;
-  if (!user.google_id) return res.json({ google_connected: false });
-  if (user.auth_provider === "google") {
-    return res.status(400).json({
-      code: "GOOGLE_ONLY_SIGN_IN",
-      error: "Google is the only way to sign in to this account, so it can't be disconnected.",
-    });
-  }
-  await db.retryOnDeadlock(() => db.transaction(async (tx) => {
-    await tx.prepare(
-      "UPDATE users SET google_id = NULL, updated_at = UNIX_TIMESTAMP() WHERE id = ?",
-    ).run(user.id);
-    await auditInTx(tx, {
+  const outcome = await disconnectGoogle(db, user.id, {
+    audit: () => ({
       userId: user.id,
       action: "account_unlinked_google",
       details: user.email,
       target: user.id,
       ipAddress: getClientIp(req),
-    });
-  })());
+    }),
+  });
+  if (outcome && outcome.refused) return res.status(400).json(GOOGLE_ONLY_SIGN_IN);
   res.json({ google_connected: false });
 }));
 
@@ -1393,11 +1534,12 @@ router.get("/me", requireAuth, resolveTenancy, asyncHandler(async (req, res) => 
   // The caller's own mobile number and whether Google is connected (requireAuth's row
   // doesn't carry them), and which
   // field-tech app screens apply to them (lib/field-technician.js fieldAppMode).
-  const own = await db.prepare("SELECT phone, google_id FROM users WHERE id = ?").get(req.user.id);
+  const own = await db.prepare("SELECT phone, phone_verified_at, phone_verified_by, google_id FROM users WHERE id = ?").get(req.user.id);
 
   res.json({
     ...req.user,
     phone: own ? own.phone || null : null,
+    phone_verified: otp.isVerified(own), // can sign in with a mobile code
     google_connected: !!(own && own.google_id), // Settings: Google sign-in
     field_app_mode: await fieldAppMode(db, req.user),
     hide_billing: config.hideBilling, // #116: client hides the Subscription nav + guards #/billing
@@ -1463,8 +1605,8 @@ router.put("/me", requireAuth, asyncHandler(async (req, res) => {
   let replacementToken = null; // set when the password changes (see below)
   // Mobile number: validated (and, for a password account, the current password
   // checked) before anything is written, so a refused change saves nothing else.
-  // Stored canonical (lib/field-phone.js), the form both the password login and the
-  // field-technician OTP login look up. users.phone is UNIQUE -> 409 on collision.
+  // Stored canonical (lib/field-phone.js), the form both the password and the mobile
+  // code sign-in look up. A new number has to be verified again. users.phone is UNIQUE -> 409 on collision.
   let phoneChange = null; // { next } when the number changes
   if (phone !== undefined) {
     const parsed = parsePhone(phone, req.body.phone_country_code);
@@ -1511,7 +1653,7 @@ router.put("/me", requireAuth, asyncHandler(async (req, res) => {
       before = await db.transaction(async (tx) => {
         const cur = await tx.prepare("SELECT phone FROM users WHERE id = ? FOR UPDATE").get(req.user.id);
         await tx.prepare(
-          "UPDATE users SET phone = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?",
+          "UPDATE users SET phone = ?, phone_verified_at = NULL, phone_verified_by = NULL, updated_at = UNIX_TIMESTAMP() WHERE id = ?",
         ).run(next, req.user.id);
         return cur ? cur.phone : null;
       })();
@@ -1616,7 +1758,7 @@ router.get("/users", requireAuth, requireAdmin, auditRead, asyncHandler(async (r
       .prepare(
         `
       SELECT u.id, u.email, u.name, u.role, u.auth_provider, u.avatar_url, u.plan_id, u.created_at, u.last_login,
-             u.phone, u.totp_enabled,
+             u.phone, u.phone_verified_at, u.phone_verified_by, u.totp_enabled, (u.google_id IS NOT NULL) AS google_connected,
              COUNT(wm.workspace_id) AS workspace_count,
              CASE WHEN COUNT(wm.workspace_id) = 1 THEN MAX(w.id)   END AS workspace_id,
              CASE WHEN COUNT(wm.workspace_id) = 1 THEN MAX(w.name) END AS workspace_name,
@@ -1632,8 +1774,15 @@ router.get("/users", requireAuth, requireAdmin, auditRead, asyncHandler(async (r
       .all();
     // Mobile numbers only for platform admins (who can manage every member);
     // PLATFORM_ROLES has no platform_operator, but keep the rule explicit here.
-    // Same for whether two-factor is on: it drives the platform admin's reset button.
-    if (!isPlatformRole(req.user.role)) for (const u of users) { delete u.phone; delete u.totp_enabled; }
+    // Same for whether two-factor is on or Google is connected: they drive the platform
+    // admin's reset and disconnect buttons.
+    for (const u of users) {
+      u.phone_verified = otp.isVerified(u);
+      delete u.phone_verified_at;
+      delete u.phone_verified_by;
+      if (isPlatformRole(req.user.role)) continue;
+      for (const k of ["phone", "phone_verified", "totp_enabled", "google_connected"]) delete u[k];
+    }
     res.json(users);
   } else {
     // Admin sees themselves + users in their teams
@@ -1840,9 +1989,9 @@ router.get("/config", asyncHandler(async (req, res) => {
     microsoftTenantId: config.ssoTenantId || config.microsoftTenantId,
     localEnabled: true,
     // The country code the sign-up and profile forms preselect (FIELD_AUTH_DEFAULT_CC),
-    // and whether the field-tech app's phone + code sign-in is available.
+    // and whether signing in with a mobile number and a one-time code is available.
     phone_default_country_code: config.fieldAuthDefaultCC,
-    field_otp_enabled: !!config.fieldOtpEnabled && process.env.NODE_ENV !== "production",
+    otp_enabled: otp.available(),
     needsSetup: userCount === 0,
     registration_enabled: !config.disableRegistration || userCount === 0,
   });
@@ -1943,3 +2092,5 @@ router.post("/accept-invite/:inviteId", requireAuth, asyncHandler(async (req, re
 }));
 
 module.exports = router;
+// The field technician app's routes (routes/field-auth.js) share these.
+module.exports.otpLogin = { sendLoginCode, verifyLoginCode };

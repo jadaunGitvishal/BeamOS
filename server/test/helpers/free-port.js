@@ -2,7 +2,7 @@
 
 // Ask the OS for an unused TCP port on 127.0.0.1 (listen on 0, read it, close).
 // Lets spawned-server tests avoid hard-coded ports that collide with each other
-// or with a dev server. Same approach as field-auth-hardening.test.js freePort().
+// or with a dev server.
 
 const net = require('net');
 

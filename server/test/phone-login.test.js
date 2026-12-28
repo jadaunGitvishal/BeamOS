@@ -43,7 +43,7 @@ let app;
 const U = {};          // key -> { id, email, phone, role }
 const userIds = [];
 const extraUserEmails = []; // accounts created through the routes (cleaned up by email)
-const savedOtp = config.fieldOtpEnabled;
+const savedOtp = config.otpSender;
 
 // Every full number this file uses, to prove none reaches a log, an audit row or an error.
 const allNumbers = new Set();
@@ -114,7 +114,7 @@ let auditStart = 0;
 test.before(async () => {
   app = await startInProcessApp({ only: ['/api/admin', '/api/workspaces'] });
   app.app.set('trust proxy', true);
-  config.fieldOtpEnabled = false;
+  config.otpSender = '';
   auditStart = Number((await row('SELECT COALESCE(MAX(id), 0) AS m FROM activity_log')).m);
 
   await seedUser('platform', { role: 'platform_admin' });
@@ -155,7 +155,7 @@ test.before(async () => {
 
 test.after(async () => {
   for (const k of Object.keys(realConsole)) console[k] = realConsole[k];
-  config.fieldOtpEnabled = savedOtp;
+  config.otpSender = savedOtp;
   try {
     await run('DELETE FROM field_visits WHERE workspace_id = ?', WS);
     const extra = extraUserEmails.length
@@ -650,7 +650,7 @@ test('numbers are shown only to people with members.manage', async () => {
 // ---------------------------------------------------------------------------
 
 test('technician signs in with email or mobile (OTP disabled), gets the technician screens and logs a visit', async () => {
-  assert.equal((await call('GET', '/api/auth/config')).body.field_otp_enabled, false);
+  assert.equal((await call('GET', '/api/auth/config')).body.otp_enabled, false);
   for (const ident of [U.tech.email, U.tech.phone]) {
     const token = await tokenOf(ident);
     const me = await call('GET', '/api/auth/me', { token });

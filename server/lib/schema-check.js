@@ -34,12 +34,29 @@ const REQUIRED_TABLES = [
   'region_viewer_scopes', // Refs 49/67: regional_viewer scopes (repairable, below)
   'app_locks', // named row locks, e.g. 'platform_admins' (repairable + re-seeded, below)
   'session_refusals', // refused sessions, audited once each (lib/session-policy.js; repairable, below)
+  'otp_codes', // one-time codes (lib/otp.js; repairable, below)
   'schedule_overrides', // saved playlist/layout to return to after a schedule (services/scheduler.js; repairable, below)
 ];
 
 // Ref 7: tables the repair below may CREATE when missing (same DDL as schema.sql,
 // which normally creates them first). [table, createSQL].
 const REPAIRABLE_TABLES = [
+  ['otp_codes', `CREATE TABLE IF NOT EXISTS otp_codes (
+      id         VARCHAR(64) PRIMARY KEY,
+      purpose    VARCHAR(16) NOT NULL,
+      phone_hash CHAR(64) NOT NULL,
+      ip_hash    CHAR(64) NOT NULL,
+      user_id    VARCHAR(64) NULL,
+      code_hash  CHAR(64) NOT NULL,
+      sender     VARCHAR(32) NOT NULL,
+      attempts   INT NOT NULL DEFAULT 0,
+      used_at    BIGINT NULL,
+      expires_at BIGINT NOT NULL,
+      created_at BIGINT NOT NULL,
+      INDEX idx_otp_codes_phone (phone_hash, created_at),
+      INDEX idx_otp_codes_ip (ip_hash, created_at),
+      INDEX idx_otp_codes_created (created_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`],
   ['schedule_overrides', `CREATE TABLE IF NOT EXISTS schedule_overrides (
       device_id            VARCHAR(64) PRIMARY KEY,
       schedule_id          VARCHAR(64),
@@ -114,7 +131,7 @@ const REPAIRABLE_TABLES = [
 
 // Rows app_locks must hold: a missing row would make its lock unusable (the guard
 // refuses to run without it), so they are re-asserted at every boot.
-const APP_LOCK_NAMES = ['platform_admins'];
+const APP_LOCK_NAMES = ['platform_admins', 'otp_codes'];
 
 // [table, column, repairSQL] — columns the code SELECTs / gates on. repairSQL is
 // the idempotent ALTER that adds it if missing (null = base column, assert only).
@@ -137,6 +154,9 @@ const REQUIRED_COLUMNS = [
   // The connected Google account, separate from auth_provider / provider_id. Filled for
   // accounts created through Google by backfillGoogleIds() below.
   ['users', 'google_id', "ALTER TABLE users ADD COLUMN google_id VARCHAR(255) NULL, ADD UNIQUE KEY uniq_users_google_id (google_id)"],
+  // One-time code sign-in: only a number its owner verified. NULL = not verified.
+  ['users', 'phone_verified_at', "ALTER TABLE users ADD COLUMN phone_verified_at BIGINT NULL"],
+  ['users', 'phone_verified_by', "ALTER TABLE users ADD COLUMN phone_verified_by VARCHAR(32) NULL"],
   // Ref 8: SCIM round-trip identifiers. routes/scim.js SELECTs/writes both on
   // every SCIM call. Nullable - NULL for any account SCIM never touched.
   ['users', 'scim_external_id', "ALTER TABLE users ADD COLUMN scim_external_id VARCHAR(255) NULL"],
