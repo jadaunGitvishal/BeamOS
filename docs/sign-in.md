@@ -46,6 +46,41 @@ Google or Microsoft), the password is checked against a dummy hash of the same
 cost, so these responses take about as long as a wrong password. The message
 changed from `Invalid email or password`.
 
+## Google sign-in
+
+`POST /api/auth/google`
+
+```json
+{ "credential": "<Google ID token>" }
+```
+
+- The route exists only when `GOOGLE_CLIENT_ID` is set; without it the answer
+  is `404`.
+- `credential` is an ID token that Google issued to this server's
+  `GOOGLE_CLIENT_ID`. The server checks its signature, issuer, audience and
+  expiry itself. Google access tokens are not accepted.
+- The Google account's email address must be verified.
+- An account linked to Google is found by its Google account ID, so it keeps
+  working after the person's Google email address changes. The BeamOS email
+  stays as it was.
+- A deactivated account and an organization that requires Microsoft sign-in are
+  refused as for a password sign-in.
+- With two-factor on, the answer is `200 { mfa_required, mfa_token }` and the
+  sign-in is finished with `POST /api/auth/totp/verify`.
+
+| Response | Meaning |
+| --- | --- |
+| `200 { token, user, current_workspace_id }` | signed in |
+| `200 { mfa_required, mfa_token }` | two-factor code needed |
+| `401 { "error": "Google authentication failed" }` | not a valid ID token for this server |
+| `403 GOOGLE_EMAIL_UNVERIFIED` | the Google account's email address is not verified |
+| `403 GOOGLE_ACCOUNT_MISMATCH` | the BeamOS account with this email is linked to another Google account |
+| `404` | Google sign-in is not set up |
+| `409` | an account with this email already exists and signs in with its password |
+
+Refused tokens are recorded in the audit log as `auth:login_failed`, without the
+token.
+
 ## Failed sign-in limit
 
 On top of the per-address request limit (10 requests a minute to
@@ -177,14 +212,16 @@ see below).
 ## Two-factor authentication
 
 Password accounts can turn on two-factor authentication with an authenticator
-app (TOTP). Accounts linked to Google or Microsoft use their provider's own
-two-factor settings instead.
+app (TOTP). Accounts linked to Google or Microsoft can't turn it on; they use
+their provider's own two-factor settings instead. If two-factor is on for an
+account that signs in with Google, the code is asked for there too.
 
 ### Signing in
 
 After a correct password, `POST /api/auth/login` returns
 `200 { "mfa_required": true, "mfa_token": "..." }` and no session. The web app
-and the field-tech app then ask for a code and send:
+and the field-tech app then ask for a code and send (`POST /api/auth/google`
+works the same way):
 
 `POST /api/auth/totp/verify`
 

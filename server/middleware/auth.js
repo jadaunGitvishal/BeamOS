@@ -46,9 +46,16 @@ function generateToken(user, currentWorkspaceId, { authMethod = null, sid = null
 // be decorative. Short-lived.
 // via_mobile: the password step used the mobile number, so the session issued after
 // the code step is audited the same way as a mobile sign-in without two-factor.
-function generateMfaPendingToken(user, { viaMobile = false } = {}) {
+// authMethod: the first step when it wasn't a password ('google'), so the session issued
+// after the code step records it as its sign-in method.
+function generateMfaPendingToken(user, { viaMobile = false, authMethod = null } = {}) {
   return jwt.sign(
-    { id: user.id, mfa_pending: true, ...(viaMobile ? { via_mobile: true } : {}) },
+    {
+      id: user.id,
+      mfa_pending: true,
+      ...(viaMobile ? { via_mobile: true } : {}),
+      ...(authMethod ? { auth_method: authMethod } : {}),
+    },
     config.jwtSecret,
     { algorithm: 'HS256', expiresIn: '5m' }
   );
