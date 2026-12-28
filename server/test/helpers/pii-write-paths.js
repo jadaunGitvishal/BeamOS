@@ -257,6 +257,7 @@ function runWritePaths({ keys }) {
     await user('boss@pii.test');
     const again = go();
     assert.equal(again.status, 1);
+    assert.match(ok.stdout, /with this email and password/);
     for (const out of [ok.stdout, ok.stderr, again.stdout, again.stderr]) assert.doesNotMatch(out, new RegExp(`boss|\\${phone}|${phone.slice(-10)}`, 'i'));
   });
 

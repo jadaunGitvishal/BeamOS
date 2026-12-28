@@ -10,4 +10,15 @@ function maskPhone(p) {
   return p ? '***' + String(p).replace(/\D/g, '').slice(-3) : 'none';
 }
 
-module.exports = { maskPhone };
+// An email address as its first character + '***' + the domain ('ann@example.com' ->
+// 'a***@example.com'). Anything without an "@" is '***'; a missing value is 'none'.
+function maskEmail(e) {
+  if (!e) return 'none';
+  const s = String(e), at = s.lastIndexOf('@');
+  return at > 0 ? `${[...s][0]}***${s.slice(at)}` : '***';
+}
+
+// Free text (a subject, an error message) with every email address in it masked.
+const maskEmailsIn = (text) => String(text).replace(/[^\s<>"'(),;:]+@[^\s<>"'(),;:]+/g, maskEmail);
+
+module.exports = { maskPhone, maskEmail, maskEmailsIn };

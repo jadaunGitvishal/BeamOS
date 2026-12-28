@@ -17,8 +17,8 @@
  *   node scripts/create-platform-admin.js admin@example.com admin MyS3curePass! "+91 98765 43210"
  *
  * <mobile> is required. A number typed without "+" gets the server's default
- * country code (FIELD_AUTH_DEFAULT_CC, 91 if unset). The admin can then sign in
- * with either the email or the mobile number.
+ * country code (FIELD_AUTH_DEFAULT_CC, 91 if unset). The admin signs in with the email
+ * and password. The mobile number signs in only with a one-time code.
  *
  * Safe to run only once per email - it refuses to overwrite an existing
  * account. To replace an existing admin, delete their row from the
@@ -115,8 +115,8 @@ Platform admin created successfully.
   User ID: ${id}
   Role:    platform_admin
 
-You can now log in at your BeamOS URL with the email or mobile number and the
-password you gave.
+You can now log in at your BeamOS URL with this email and password. The mobile
+number signs in only with a one-time code.
 
 IMPORTANT: make sure DISABLE_REGISTRATION=true is set as an environment
 variable on your server, so no one else can ever self-register.

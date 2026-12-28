@@ -32,6 +32,7 @@ const { resolveWorkspaceAdmins } = require('./report-digest');
 const { buildAlertHtml } = require('./alerts');
 const { isDuplicateKeyError, humanOutage } = require('../lib/outage-format');
 const piiFields = require('../lib/pii-fields');
+const { maskEmail, maskEmailsIn } = require('../lib/mask');
 
 function ticketUrl() {
   return `${config.publicBaseUrl}/dashboard#/operations`;
@@ -124,7 +125,7 @@ async function runTicketEscalations(dbh = defaultDb, opts = {}) {
           text: body,
           html: buildAlertHtml(admin.name, subject, body),
         }).catch((err) =>
-          console.error(`[ticket-escalation] sendEmail rejected unexpectedly for ${admin.email}: ${err.message}`),
+          console.error(`[ticket-escalation] sendEmail rejected unexpectedly for ${maskEmail(admin.email)}: ${maskEmailsIn(err.message)}`),
         );
       }
       sent++;

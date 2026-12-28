@@ -35,6 +35,7 @@ const { resolveWorkspaceAdmins } = require('./report-digest');
 const { buildAlertHtml } = require('./alerts');
 const { isDuplicateKeyError } = require('../lib/outage-format');
 const piiFields = require('../lib/pii-fields');
+const { maskEmail, maskEmailsIn } = require('../lib/mask');
 
 function deviceUrl(deviceId) {
   return `${config.publicBaseUrl}/dashboard#/device/${encodeURIComponent(deviceId)}`;
@@ -140,7 +141,7 @@ async function runWarrantyAlerts(dbh = defaultDb, opts = {}) {
           text: body,
           html: buildAlertHtml(admin.name, subject, body),
         }).catch((err) =>
-          console.error(`[warranty-alert] sendEmail rejected unexpectedly for ${admin.email}: ${err.message}`),
+          console.error(`[warranty-alert] sendEmail rejected unexpectedly for ${maskEmail(admin.email)}: ${maskEmailsIn(err.message)}`),
         );
       }
       sent++;

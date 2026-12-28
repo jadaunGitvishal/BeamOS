@@ -37,6 +37,7 @@ const { buildAlertHtml } = require('./alerts');
 const { autoCreateBreachTickets } = require('./sla-breach-ticket');
 const { isDuplicateKeyError, humanOutage } = require('../lib/outage-format');
 const piiFields = require('../lib/pii-fields');
+const { maskEmail, maskEmailsIn } = require('../lib/mask');
 
 function deviceUrl(deviceId) {
   return `${config.publicBaseUrl}/dashboard#/device/${encodeURIComponent(deviceId)}`;
@@ -159,7 +160,7 @@ async function runOutageEscalations(dbh = defaultDb, opts = {}) {
           text: body,
           html: buildAlertHtml(admin.name, subject, body),
         }).catch((err) =>
-          console.error(`[outage-escalation] sendEmail rejected unexpectedly for ${admin.email}: ${err.message}`),
+          console.error(`[outage-escalation] sendEmail rejected unexpectedly for ${maskEmail(admin.email)}: ${maskEmailsIn(err.message)}`),
         );
       }
       sent++;
