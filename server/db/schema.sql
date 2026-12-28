@@ -911,8 +911,9 @@ CREATE TABLE IF NOT EXISTS activity_log (
     acting_user_id  VARCHAR(64),
     was_acting_as   TINYINT(1) DEFAULT 0,
     action          VARCHAR(255) NOT NULL,
-    details         TEXT,
-    ip_address      VARCHAR(45),
+    -- Encrypted: lib/pii-fields.js. entry_hash is made from the original text of both.
+    details_enc     MEDIUMTEXT CHARACTER SET ascii COLLATE ascii_bin NULL,
+    ip_address_enc  VARCHAR(320) CHARACTER SET ascii COLLATE ascii_bin NULL,
     created_at      BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     -- Ref 17: tamper-evident hash chain. entry_hash = SHA-256 over EXACTLY
     -- (prev_hash, user_id, action, details, ip_address, created_at) - see

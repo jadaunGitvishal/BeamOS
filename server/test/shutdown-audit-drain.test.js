@@ -19,6 +19,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { db } = require('../db/database');
+const { readAudit } = require('./helpers/pii-rows');
 const { randTag } = require('./helpers/disposable');
 const { startServer } = require('./helpers/spawn-server');
 
@@ -44,9 +45,7 @@ async function failedLogin(srv, email) {
   assert.equal(r.status, 401, 'unknown email is refused');
 }
 
-const auditRows = (email) => db.prepare(
-  "SELECT id FROM activity_log WHERE action = 'auth:login_failed' AND details = ?",
-).all(`${email} - User not found`);
+const auditRows = (email) => readAudit(db, "action = 'auth:login_failed'", [], `${email} - User not found`);
 
 // The child's exit, or null if it is still running after ms.
 async function exitWithin(srv, ms) {

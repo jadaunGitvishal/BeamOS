@@ -11,6 +11,7 @@
 // Covers: enforcement on /login and /google, account linking on /microsoft,
 // the platform-admin exemption, audit rows, and GET/PATCH /auth-policy.
 
+const { readAudit } = require('./helpers/pii-rows');
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -127,7 +128,7 @@ const addWsMember = (wsId, userId, role) =>
   app.db.prepare('INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, ?)').run(wsId, userId, role);
 const userRow = (id) => require('./helpers/pii-rows').userById(app.db, id);
 const failedLogins = (email) =>
-  app.db.prepare("SELECT details FROM activity_log WHERE action = 'auth:login_failed' AND details LIKE ? ORDER BY id").all(`${email} - %`);
+  readAudit(app.db, "action = 'auth:login_failed'", [], (d) => d.startsWith(`${email} - `));
 const login = (email, password = PASSWORD) => j('POST', '/api/auth/login', { body: { email, password } });
 
 // owner: org_owner of the SSO-only org under test. member: workspace member of it.
@@ -314,9 +315,7 @@ test('microsoft: verified tenant id_token for an existing PASSWORD user in an SS
   const row = await userRow(u.id);
   assert.equal(row.auth_provider, 'microsoft');
   assert.equal(row.provider_id, oid);
-  const audit = await app.db
-    .prepare("SELECT user_id, details FROM activity_log WHERE action = 'account_linked_microsoft' AND user_id = ?")
-    .all(u.id);
+  const audit = await readAudit(app.db, "action = 'account_linked_microsoft' AND user_id = ?", [u.id]);
   assert.equal(audit.length, 1);
   assert.equal(audit[0].details, u.email);
 
@@ -434,9 +433,7 @@ test('auth-policy: Microsoft-authenticated org admin enables (200 + audit); the 
   assert.equal((await login(member.email)).status, 200);
   assert.equal((await j('GET', policyPath(owner.orgId), { token: owner.token })).status, 200, 'owner session usable again');
 
-  const audit = await app.db
-    .prepare("SELECT user_id, details FROM activity_log WHERE action = 'org_sso_only_changed' AND details LIKE ? ORDER BY id")
-    .all(`%(${owner.orgId})%`);
+  const audit = await readAudit(app.db, "action = 'org_sso_only_changed'", [], (d) => d.includes(`(${owner.orgId})`));
   assert.deepEqual(audit.map((r) => [r.user_id, r.details.split(', sso_only: ')[1]]), [
     [ms.id, 'false -> true'],
     [ms.id, 'true -> false'],

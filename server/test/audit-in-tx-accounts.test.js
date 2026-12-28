@@ -27,7 +27,7 @@ const failHook = require('./helpers/fail-audit-in-tx'); // before services/activ
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { insertUser, usersWhereEmail, emailCode } = require('./helpers/pii-rows');
+const { insertUser, usersWhereEmail, emailCode, readAudit } = require('./helpers/pii-rows');
 const https = require('node:https');
 const crypto = require('node:crypto');
 const { PassThrough } = require('node:stream');
@@ -179,9 +179,7 @@ async function call(method, path, token, body, headers = {}) {
   return { status: r.status, json, text };
 }
 const scim = (method, path, body) => call(method, `/scim/v2${path}`, scimToken, body, { 'content-type': 'application/scim+json' });
-const rowsSince = (since) => app.db.prepare(
-  'SELECT id, user_id, action, details, workspace_id, organization_id FROM activity_log WHERE id > ? ORDER BY id',
-).all(since);
+const rowsSince = (since) => readAudit(app.db, 'id > ?', [since]);
 const rowsOf = async (since, action) => (await rowsSince(since)).filter((r) => r.action === action);
 async function oneRow(since, action) {
   const rows = await rowsOf(since, action);

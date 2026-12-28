@@ -11,7 +11,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { insertUser, userById, userByEmail, emailCode, phoneCode } = require('./helpers/pii-rows');
+const { insertUser, userById, userByEmail, emailCode, phoneCode, readAudit } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -561,7 +561,7 @@ test('Settings: adding, changing and removing a number (current password, no rem
   const taken = await call('PUT', '/api/auth/me', { token, body: { phone: U.editor.phone, current_password: PASSWORD } });
   assert.deepEqual([taken.status, taken.body], [409, { error: 'That mobile number is already used by another account', code: 'PHONE_IN_USE' }]);
 
-  const audit = await app.db.prepare("SELECT details FROM activity_log WHERE action = 'phone_changed' AND user_id = ? ORDER BY id").all(u.id);
+  const audit = await readAudit(app.db, "action = 'phone_changed' AND user_id = ?", [u.id]);
   assert.equal(audit.length, 2);
   assert.equal(audit[0].details, `phone: none -> ***${first.slice(-3)}`);
   assert.equal(audit[1].details, `phone: ***${first.slice(-3)} -> ***${second.slice(-3)}`);
@@ -596,7 +596,7 @@ test('PUT /api/admin/users/:id/phone: platform_admin sets, corrects and clears; 
   assert.deepEqual(cleared.body, { id: target.id, phone: null, changed: true });
   assert.equal((await login(target.email)).status, 200, 'clearing never blocks email sign-in');
 
-  const audit = await app.db.prepare("SELECT user_id, details FROM activity_log WHERE action = 'admin_phone_changed' AND details LIKE ? ORDER BY id").all(`target: ${target.email},%`);
+  const audit = await readAudit(app.db, "action = 'admin_phone_changed'", [], (d) => d.startsWith(`target: ${target.email},`));
   assert.deepEqual(audit.map((a) => a.details), [
     `target: ${target.email}, phone: none -> ***${n1.slice(-3)}`,
     `target: ${target.email}, phone: ***${n1.slice(-3)} -> ***${n2.slice(-3)}`,
@@ -680,7 +680,7 @@ test('no full mobile number in server output, audit rows or error bodies', async
   await login(U.editor.phone, 'wrong-pass-1', freshIp());
   await login(testPhone(), 'wrong-pass-1', freshIp());
 
-  const rows = await app.db.prepare('SELECT action, details FROM activity_log WHERE id > ?').all(auditStart);
+  const rows = await readAudit(app.db, 'id > ?', [auditStart]);
   const failedByMobile = rows.filter((r) => r.action === 'auth:login_failed' && /\(mobile\)/.test(r.details || ''));
   assert.ok(failedByMobile.length > 0, 'mobile sign-in failures are audited (masked)');
 

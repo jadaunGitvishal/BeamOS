@@ -15,7 +15,7 @@
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { updateUser } = require('./helpers/pii-rows');
+const { updateUser, readAudit } = require('./helpers/pii-rows');
 const http = require('node:http');
 const https = require('node:https');
 const crypto = require('node:crypto');
@@ -109,10 +109,8 @@ test('setUserDeactivated: idempotent (keeps the original timestamp) and audited 
   const again = await setUserDeactivated(app.db, u.id, true, { via: 'test' });
   assert.equal(again.changed, false);
   assert.equal(again.deactivated_at, first.deactivated_at);
-  const logs = await app.db.prepare(
-    "SELECT COUNT(*) AS n FROM activity_log WHERE action = 'user:deactivated' AND details LIKE ?",
-  ).get(`${u.email}%`);
-  assert.equal(Number(logs.n), 1);
+  const logs = await readAudit(app.db, "action = 'user:deactivated'", [], (d) => d.startsWith(u.email));
+  assert.equal(logs.length, 1);
   assert.equal((await setUserDeactivated(app.db, 'no-such-user', true)).notFound, true);
 });
 

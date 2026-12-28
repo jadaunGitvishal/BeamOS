@@ -10,6 +10,7 @@
 //   4. Changes apply on the next request; tenancy isolation; fail-safe on bad data.
 //   5. The security fixes: screenshots, content files, sockets, stale and pre-TOTP tokens.
 
+const { readAudit } = require('./helpers/pii-rows');
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -266,7 +267,7 @@ test('roles API: validation, duplicate names, edit, audit rows', async () => {
   assert.equal(e.status, 200, JSON.stringify(e.body));
   assert.deepEqual([e.body.name, e.body.description, e.body.permissions], [a.name, 'd', ['playlists.edit', 'playlists.publish']]);
   assert.equal((await j('DELETE', roles(ORG, a.id), { token: owner.token })).status, 200);
-  const audit = await db.prepare("SELECT action, details FROM activity_log WHERE user_id = ? AND action LIKE 'custom_role_%' AND details LIKE ? ORDER BY id").all(owner.id, `%${a.id}%`);
+  const audit = await readAudit(db, "user_id = ? AND action LIKE 'custom_role_%'", [owner.id], (d) => d.includes(a.id));
   assert.deepEqual(audit.map((r) => r.action), ['custom_role_created', 'custom_role_updated', 'custom_role_deleted']);
   assert.match(audit[1].details, /added: playlists\.publish, removed: content\.create/);
 });
@@ -300,7 +301,7 @@ test('assigning: stored fail-safe, listed by name, other org\'s role refused, ba
   assert.deepEqual({ ...(await row(member2.id)) }, { role: 'workspace_viewer', custom_role_id: r.id, source: null });
   const listed = (await j('GET', `/api/workspaces/${W}/members`, { token: owner.token })).body.find((m) => m.user_id === member2.id);
   assert.equal(listed.custom_role_name, r.name);
-  const audit = await db.prepare("SELECT details FROM activity_log WHERE action = 'workspace_member_role_changed' AND details LIKE ? ORDER BY id DESC LIMIT 1").get(`%${r.id}%`);
+  const audit = (await readAudit(db, "action = 'workspace_member_role_changed'", [], (d) => d.includes(r.id))).at(-1);
   assert.match(audit.details, /role: workspace_viewer -> custom "/);
   assert.equal((await j('PUT', url, { token: owner.token, body: { role: 'workspace_editor' } })).status, 200);
   assert.equal((await row(member2.id)).custom_role_id, null);

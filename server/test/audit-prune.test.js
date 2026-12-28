@@ -10,6 +10,7 @@
 // logActivity and the in-process app all use it - the shared dev database's audit
 // log is never pruned or read. Each test resets the scratch chain to empty first.
 
+const { readAudit } = require('./helpers/pii-rows');
 const { testPhone } = require('./helpers/test-phone');
 const crypto = require('node:crypto');
 
@@ -25,6 +26,7 @@ const mysqlTls = require('../lib/mysql-tls');
 const { assertSafeTestDb, isAllowedTestDbName } = require('../lib/test-db-guard');
 const { initDb, db } = require('../db/database');
 const { GENESIS_PREV_HASH, PRUNED_ACTION, appendEntry, pruneChain, backfillChain, verifyChain } = require('../lib/activity-chain');
+const { write } = require('../lib/pii-fields');
 const { verifyAndRepairSchema } = require('../lib/schema-check');
 const { logActivity, pruneActivityLog } = require('../services/activity');
 
@@ -89,7 +91,7 @@ async function seed(timestamps) {
 
 const chainRow = () => db.prepare('SELECT last_hash, entry_count, anchor_id, anchor_hash, pruned_count FROM activity_log_chain WHERE id = 1').get();
 const ids = async () => (await db.prepare('SELECT id FROM activity_log ORDER BY id').all()).map((r) => Number(r.id));
-const prunedRows = () => db.prepare('SELECT id, user_id, details, prev_hash FROM activity_log WHERE action = ? ORDER BY id').all(PRUNED_ACTION);
+const prunedRows = () => readAudit(db, 'action = ?', [PRUNED_ACTION]);
 const types = (report) => report.failures.map((f) => f.type);
 
 // Injected failure for the audit:pruned append: a CHECK constraint (no SUPER
@@ -308,10 +310,10 @@ test('tamper: editing the checkpoint -> checkpoint_mismatch', async () => {
 
 test("tamper: editing the audit:pruned entry's details -> content_altered", async () => {
   const { entryId } = await prunedFixture();
-  const row = await db.prepare('SELECT details FROM activity_log WHERE id = ?').get(entryId);
+  const [row] = await readAudit(db, 'id = ?', [entryId]);
   const d = JSON.parse(row.details);
   d.removed = 1;
-  await db.prepare('UPDATE activity_log SET details = ? WHERE id = ?').run(JSON.stringify(d), entryId);
+  await db.prepare('UPDATE activity_log SET details_enc = ? WHERE id = ?').run(write('activity_log', { details: JSON.stringify(d) }).values[0], entryId);
   const report = await verifyChain(db);
   assert.equal(report.ok, false);
   assert.ok(report.failures.some((f) => f.type === 'content_altered' && f.id === entryId), JSON.stringify(report.failures));

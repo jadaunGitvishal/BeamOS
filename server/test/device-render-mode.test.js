@@ -10,6 +10,7 @@
 // In-process against the real MySQL database (test/helpers/inprocess-app.js), same
 // pattern as device-command-route.test.js: a recording fake stands in for the app's 'io'.
 
+const { readAudit } = require('./helpers/pii-rows');
 const { testPhone } = require('./helpers/test-phone');
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
@@ -132,7 +133,7 @@ test('workspace admin switches to auto: stored, audited, pushed to the online de
   assert.equal(r.body.delivered, true);
   assert.equal(await stored(deviceId), 'auto');
   const rows = await waitForAuditRows(db, { sinceId, userId: ids.wsadmin, actions: ['device_render_mode_changed'] });
-  const row = await db.prepare('SELECT details, device_id FROM activity_log WHERE id = ?').get(rows[0].id);
+  const [row] = await readAudit(db, 'id = ?', [rows[0].id]);
   assert.equal(row.details, 'render_mode: legacy -> auto');
   assert.equal(row.device_id, deviceId);
   assert.equal(emitted.length, 1);

@@ -16,7 +16,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { insertUser } = require('./helpers/pii-rows');
+const { insertUser, readAudit } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const { db } = require('../db/database');
 const { generateToken } = require('../middleware/auth');
@@ -143,7 +143,7 @@ test('platform_admin, org_owner and org_admin can create a workspace; no members
     assert.deepEqual(members, [], `${key}: no workspace_members row for the creator`);
 
     // Read straight after the response: the row was written in the request's transaction.
-    const rows = await app.db.prepare("SELECT user_id, details, workspace_id, organization_id FROM activity_log WHERE id > ? AND action = 'workspace_created'").all(since);
+    const rows = await readAudit(app.db, "id > ? AND action = 'workspace_created'", [since]);
     assert.equal(rows.length, 1, `${key}: exactly one workspace_created row`);
     assert.equal(rows[0].user_id, U[key]);
     assert.equal(rows[0].workspace_id, r.json.id);
@@ -214,7 +214,7 @@ test('region_id of this org is saved; null and "" mean no region', async () => {
   assert.equal(r.status, 201, r.text);
   assert.equal(r.json.region_id, REG.a);
   assert.equal((await wsRow(r.json.id)).region_id, REG.a);
-  const row = await app.db.prepare("SELECT details FROM activity_log WHERE id > ? AND action = 'workspace_created'").get(since);
+  const [row] = await readAudit(app.db, "id > ? AND action = 'workspace_created'", [since]);
   assert.ok(row.details.endsWith(`region: ${REG.a}`), row.details);
 
   for (const region_id of [null, '']) {

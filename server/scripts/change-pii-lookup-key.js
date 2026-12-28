@@ -18,7 +18,7 @@
 const { FIELDS, encOf, lookupOf, contextOf } = require('../lib/pii-fields');
 const { piiCrypto, withNewLookupKey } = require('../lib/pii-crypto');
 const { batches, verifyCopies } = require('../lib/pii-copies');
-const { parseArgs, otherConnections, requireAlone, requireRight, locked, withDatabase, runScript } = require('../lib/pii-maintenance');
+const { parseArgs, otherConnections, requireAlone, progress, requireRight, locked, withDatabase, runScript } = require('../lib/pii-maintenance');
 
 const USAGE = 'node scripts/change-pii-lookup-key.js [--apply --database=<name> [--backup-dir=<folder>]]';
 const NEXT = `Next, BEFORE any server starts: on every server, set PII_LOOKUP_KEY to the new key (the value of
@@ -37,7 +37,7 @@ async function changeLookupKey(db, pii, next, { backup, log = console.log, befor
   log('Making the lookup codes again...');
   return locked(db, [...Object.keys(FIELDS), 'pii_key_checks'], async () => {
     await requireAlone(db);
-    requireRight(await verifyCopies(db, pii));
+    requireRight(await verifyCopies(db, pii, { onProgress: progress('checked', log) }));
     let codes = 0;
     for (const table of TABLES) {
       const fields = lookupColumns(table);
@@ -52,7 +52,7 @@ async function changeLookupKey(db, pii, next, { backup, log = console.log, befor
     }
     await db.prepare("UPDATE pii_key_checks SET check_value = ?, created_at = UNIX_TIMESTAMP() WHERE purpose = 'lookup'").run(next.lookupCheck());
     log('Checking every encrypted value with the new key...');
-    requireRight(await verifyCopies(db, next));
+    requireRight(await verifyCopies(db, next, { onProgress: progress('checked', log) }));
     await beforeCommit();
     return codes;
   }, { atomic: true });
@@ -74,7 +74,7 @@ async function main(argv) {
       console.log(`${table}: ${Object.entries(counts).map(([c, n]) => `${Number(n)} ${c} code(s)`).join(', ')}`);
     }
     if (!args.apply) {
-      const r = await verifyCopies(db, pii);
+      const r = await verifyCopies(db, pii, { onProgress: progress('checked') });
       console.log(`\nEncrypted values and lookup codes that are missing or wrong: ${r.bad}`);
       console.log(`Other connections to this database: ${await otherConnections(db)}`);
       console.log(`\nDry run complete. Both must be 0. Then: node scripts/change-pii-lookup-key.js --apply --database=${name}`);

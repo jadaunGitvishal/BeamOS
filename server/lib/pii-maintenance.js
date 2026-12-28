@@ -33,10 +33,20 @@ async function requireAlone(db) {
   if (n) throw new Stop(`${n} other connection(s) to this database. Stop every BeamOS server, and close other tools that use it, then run this again`);
 }
 
+// For the onProgress of a long run: a line at most every 5 seconds.
+function progress(what, log = console.log) {
+  let last = Date.now();
+  return (table, rows) => {
+    if (Date.now() - last < 5000) return;
+    last = Date.now();
+    log(`  ... ${table}: ${rows} row(s) ${what}`);
+  };
+}
+
 // result: from verifyCopies() (lib/pii-copies.js).
 function requireRight(result, before = '') {
   if (!result.bad) return;
-  const where = Object.entries(result.problems).map(([column, kinds]) => `${column}: ${Object.entries(kinds).map(([k, ids]) => `${ids.length} ${k}`).join(', ')}`);
+  const where = Object.entries(result.counts).map(([column, kinds]) => `${column}: ${Object.entries(kinds).map(([k, n]) => `${n} ${k}`).join(', ')}`);
   throw new Stop(`${result.bad} encrypted value(s) or lookup code(s) are missing or wrong (${where.join('; ')}). `
     + `Run ${before}scripts/verify-pii-copies.js for the row IDs`);
 }
@@ -116,4 +126,4 @@ function runScript(main, again) {
     });
 }
 
-module.exports = { Stop, parseArgs, otherConnections, requireAlone, requireRight, locked, backupTo, withDatabase, runScript };
+module.exports = { Stop, parseArgs, otherConnections, requireAlone, progress, requireRight, locked, backupTo, withDatabase, runScript };

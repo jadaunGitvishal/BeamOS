@@ -21,7 +21,7 @@ const mysqlTls = require('../lib/mysql-tls');
 const { assertSafeTestDb } = require('../lib/test-db-guard');
 const { FIELDS, encOf, lookupOf, contextOf } = require('../lib/pii-fields');
 const { decrypt, lookup } = require('../lib/pii-crypto');
-const { openRow } = require('./helpers/pii-rows');
+const { openRow, readAudit } = require('./helpers/pii-rows');
 const { startInProcessApp } = require('./helpers/inprocess-app');
 const { startFakeGoogle } = require('./helpers/fake-google');
 const { testPhone } = require('./helpers/test-phone');
@@ -264,17 +264,21 @@ test('scripts/migrate-sqlite-to-mysql.js', async () => {
       CREATE TABLE workspace_invites (id TEXT, workspace_id TEXT, email TEXT, invited_by TEXT, expires_at INTEGER);
       INSERT INTO workspace_invites VALUES ('imp-inv', 'imp-ws', 'Inv@PII.test', 'imp-1', 1);
       CREATE TABLE team_invites (id TEXT, team_id TEXT, email TEXT, invited_by TEXT, expires_at INTEGER);
-      INSERT INTO team_invites VALUES ('imp-ti', 'team', 'Team@PII.test', 'imp-1', 1);`);
+      INSERT INTO team_invites VALUES ('imp-ti', 'team', 'Team@PII.test', 'imp-1', 1);
+      CREATE TABLE activity_log (id INTEGER, user_id TEXT, action TEXT, details TEXT, ip_address TEXT, created_at INTEGER, prev_hash TEXT, entry_hash TEXT);
+      INSERT INTO activity_log VALUES (900001, 'imp-1', 'x:imported', 'email: imp1@pii.test', '203.0.113.5', 1, '${'0'.repeat(64)}', '${'a'.repeat(64)}'), (900002, NULL, 'x:imported', NULL, NULL, 2, NULL, NULL);`);
     await conn.query('SET FOREIGN_KEY_CHECKS = 0');
     for (let again = 0; again < 2; again++) {
       await checkUsers(old, conn, piiCrypto());
-      for (const t of ['users', 'workspaces', 'workspace_invites', 'team_invites']) await migrateTable(old, conn, t, { dryRun: false });
+      for (const t of ['users', 'workspaces', 'workspace_invites', 'team_invites', 'activity_log']) await migrateTable(old, conn, t, { dryRun: false });
       assert.equal((await user('imp1@pii.test')).id, 'imp-1');
       await user('imp2@pii.test');
       assert.equal((await saved('workspaces', "id = 'imp-ws'")).billing_notes, 'Call Ann');
       await saved('workspaces', "id = 'imp-ws2'");
       await saved('workspace_invites', "id = 'imp-inv'");
       assert.equal((await saved('team_invites', "id = 'imp-ti'")).email, 'team@pii.test');
+      const audit = await readAudit(db, "action = 'x:imported'");
+      assert.deepEqual(audit.map((r) => [r.details, r.ip_address, r.entry_hash]), [['email: imp1@pii.test', '203.0.113.5', 'a'.repeat(64)], [null, null, null]]);
     }
     // Would overwrite the account that has this email now.
     old.exec("INSERT INTO users VALUES ('imp-3', 'Admin@PII.test', '', NULL)");

@@ -5,6 +5,7 @@
 // REAL MySQL database (helpers/inprocess-app.js, which mounts the activityLogger).
 // Disposable fixtures, deleted in after().
 
+const { readAudit } = require('./helpers/pii-rows');
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -147,9 +148,7 @@ test('changing the role away from regional_viewer deletes the scopes; switching 
     sinceId: start, userId: owner.id, count: 8,
     actions: ['PUT /api/organizations/:orgId/members/:userId/region-scopes', 'region_scopes_set', 'PUT /api/organizations/:id/members/:userId', 'org_member_role_changed'],
   });
-  const rows = await app.db
-    .prepare('SELECT action, details FROM activity_log WHERE id > ? AND user_id = ? ORDER BY id')
-    .all(start, owner.id);
+  const rows = await readAudit(app.db, 'id > ? AND user_id = ?', [start, owner.id]);
   const actions = rows.map((r) => r.action);
   assert.ok(actions.includes('PUT /api/organizations/:orgId/members/:userId/region-scopes'), actions.join(' | '));
   assert.ok(actions.includes('region_scopes_set'));

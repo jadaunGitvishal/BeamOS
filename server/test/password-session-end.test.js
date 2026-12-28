@@ -17,7 +17,7 @@
 const failAudit = require('./helpers/fail-audit-in-tx');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { insertUser } = require('./helpers/pii-rows');
+const { insertUser, readAudit } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -135,7 +135,7 @@ async function mintApiToken(sessionToken) {
   return body.token;
 }
 const auditRows = (sinceId, action) =>
-  db.prepare('SELECT user_id, details FROM activity_log WHERE id > ? AND action = ? ORDER BY id').all(sinceId, action);
+  readAudit(db, 'id > ? AND action = ?', [sinceId, action]);
 
 test.before(async () => {
   srv = await startServer({ name: 'password-session-end', env: { JWT_SECRET: config.jwtSecret } });

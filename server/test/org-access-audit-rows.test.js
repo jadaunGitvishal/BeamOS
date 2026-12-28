@@ -19,7 +19,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { insertUser, emailCode } = require('./helpers/pii-rows');
+const { insertUser, emailCode, readAudit } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const config = require('../config');
 const email = require('../services/email');
@@ -100,9 +100,7 @@ async function call(method, path, token, body) {
   return { status: r.status, json, text };
 }
 
-const rowsSince = (since) => app.db.prepare(
-  'SELECT id, user_id, action, details, workspace_id, organization_id FROM activity_log WHERE id > ? ORDER BY id',
-).all(since);
+const rowsSince = (since) => readAudit(app.db, 'id > ?', [since]);
 async function oneRow(since, action) {
   const rows = (await rowsSince(since)).filter((r) => r.action === action);
   assert.equal(rows.length, 1, `exactly one ${action} row, read immediately after the response (got ${rows.length})`);

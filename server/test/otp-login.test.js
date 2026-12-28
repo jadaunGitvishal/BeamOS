@@ -9,7 +9,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { insertUser, updateUser } = require('./helpers/pii-rows');
+const { insertUser, updateUser, readAudit } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -88,9 +88,9 @@ async function turnOnTotp(user) {
   return setup.body.secret;
 }
 // Failed sign-ins write their audit row in the background.
-async function auditRow(since, action, like = '%') {
+async function auditRow(since, action, like = () => true) {
   for (let i = 0; i < 60; i++) {
-    const r = await row('SELECT * FROM activity_log WHERE id > ? AND action = ? AND details LIKE ? ORDER BY id DESC LIMIT 1', since, action, like);
+    const r = (await readAudit(app.db, 'id > ? AND action = ?', [since, action], like)).at(-1);
     if (r) return r;
     await new Promise((ok) => setTimeout(ok, 50));
   }
@@ -172,7 +172,7 @@ test('platform admin: only with two-factor on, and the session is still recorded
     assert.equal(refused.status, 403);
     assert.equal(refused.body.code, 'OTP_TWO_FACTOR_REQUIRED');
   }
-  assert.ok(await auditRow(since, 'auth:login_failed', '%without two-factor'));
+  assert.ok(await auditRow(since, 'auth:login_failed', (d) => d.endsWith('without two-factor')));
 
   const secret = await turnOnTotp(u);
   const step1 = await otpSignIn(app, u.phone);
@@ -480,8 +480,7 @@ test('server.js: the dummy refuses to start in production; otherwise the routes 
 test('no code or full number in the audit log, and no fixed code in the source', async () => {
   await new Promise((ok) => setTimeout(ok, 200)); // background writes
   for (const text of [CODE, ...phones.map((p) => p.slice(1))]) {
-    const r = await row('SELECT COUNT(*) AS n FROM activity_log WHERE id > ? AND details LIKE ?', auditFloor, `%${text}%`);
-    assert.equal(Number(r.n), 0);
+    assert.equal((await readAudit(app.db, 'id > ?', [auditFloor], (d) => d.includes(text))).length, 0);
   }
   for (const f of ['routes/field-auth.js', 'routes/auth.js', 'lib/otp.js', 'lib/otp-senders.js', 'config.js']) {
     assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', f), 'utf8'), /['"]\d{6}['"]/, f);

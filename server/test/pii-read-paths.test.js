@@ -63,12 +63,13 @@ const { extractCells } = require('../scripts/pdf-text-dump');
 const { startInProcessApp } = require('./helpers/inprocess-app');
 const { startFakeGoogle } = require('./helpers/fake-google');
 const { testPhone } = require('./helpers/test-phone');
+const { readAudit } = require('./helpers/pii-rows');
 const otp = require('./helpers/otp');
 
 const NAME = config.mysqlDatabase;
 const PASSWORD = 'pii-test-pass-1';
 // Personal data that is not covered: docs/encryption.md, section 4d.
-const OTHER_PLACES = ['activity_log', 'organizations'];
+const OTHER_PLACES = ['organizations'];
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pii-read-'));
 let server, db, app, google, graphProfile, boss, ann, guest, ws, org, scimToken, device;
 const run = (sql, ...p) => db.prepare(sql).run(...p);
@@ -420,7 +421,7 @@ test('alerts, digests, reports and other emails go to the right addresses', asyn
 });
 
 test('changes to a user are audited with the right email; scripts find users by the code', async () => {
-  const last = async (action) => (await row('SELECT details FROM activity_log WHERE action = ? ORDER BY id DESC LIMIT 1', action)).details;
+  const last = async (action) => (await readAudit(db, 'action = ?', [action])).at(-1).details;
   ok(await api('PUT', `/api/organizations/${org.id}/members/${ann.id}`, boss, { role: 'org_owner' }));
   assert.match(await last('org_member_role_changed'), /ann@pii\.test/);
   ok(await api('PUT', `/api/workspaces/${ws}/members/${ann.id}`, boss, { role: 'workspace_editor' }));
@@ -477,12 +478,12 @@ test('a damaged or missing value: neutral text, one log line, never saved, a sig
 
   // The audit log names the user by ID, and no mail is sent to the text.
   ok(await api('PUT', `/api/organizations/${org.id}/members/${ann.id}`, boss, { role: 'org_admin' }));
-  assert.match((await row("SELECT details FROM activity_log WHERE action = 'org_member_role_changed' ORDER BY id DESC LIMIT 1")).details, new RegExp(`target: user ${ann.id},`));
+  assert.match((await readAudit(db, "action = 'org_member_role_changed'")).at(-1).details, new RegExp(`target: user ${ann.id},`));
   assert.deepEqual((await require('../services/report-digest').resolveWorkspaceAdmins(db, ws)).map((u) => u.email), [boss.email]);
 
   await run('UPDATE users SET name_enc = ?, email_enc = ?, phone_enc = ? WHERE id = ?', keep.name_enc, keep.email_enc, keep.phone_enc, ann.id);
   assert.ok(![...savedValues].includes(UNAVAILABLE));
-  assert.equal(Number((await row('SELECT COUNT(*) AS n FROM activity_log WHERE details LIKE ?', '%[unavailable]%')).n), 0);
+  assert.deepEqual(await readAudit(db, '1 = 1', [], (d) => d.includes(UNAVAILABLE)), []);
 });
 
 test('a full mysqldump has no email, name or phone in these tables', async (t) => {

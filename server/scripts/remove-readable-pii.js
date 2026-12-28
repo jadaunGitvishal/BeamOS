@@ -23,7 +23,7 @@
 
 const { FIELDS, copyColumns } = require('../lib/pii-fields');
 const { readableColumns, verifyCopies } = require('../lib/pii-copies');
-const { Stop, parseArgs, otherConnections, requireAlone, requireRight: requireNoProblems, locked, withDatabase, runScript } = require('../lib/pii-maintenance');
+const { Stop, parseArgs, otherConnections, requireAlone, progress, requireRight: requireNoProblems, locked, withDatabase, runScript } = require('../lib/pii-maintenance');
 
 const USAGE = 'node scripts/remove-readable-pii.js [--apply --database=<name> [--backup-dir=<folder>]]';
 
@@ -48,7 +48,8 @@ const removalSql = (table, columns) => `ALTER TABLE ${table} ${[
 async function removeReadable(db, pii, { backup, stopped = () => false, log = console.log, beforeTable = async () => {} }) {
   await requireAlone(db);
   log('Checking every encrypted value...');
-  requireRight(await verifyCopies(db, pii));
+  const check = async (options) => requireRight(await verifyCopies(db, pii, { ...options, onProgress: progress('checked', log) }));
+  await check();
   if (!Number((await db.prepare('SELECT @@innodb_file_per_table AS v').get()).v)) {
     throw new Stop('innodb_file_per_table is OFF: old values would stay in the shared table file. Turn it on first');
   }
@@ -59,7 +60,7 @@ async function removeReadable(db, pii, { backup, stopped = () => false, log = co
     await requireAlone(db);
     // Locked from the check to the end of the removal: nothing can be saved in between.
     await locked(db, [table], async () => {
-      requireRight(await verifyCopies(db, pii, { tables: [table] }));
+      await check({ tables: [table] });
       const columns = (await readableColumns(db))[table];
       await db.exec(removalSql(table, columns));
       log(`  ${table}: removed ${columns.join(', ')}`);
@@ -68,7 +69,7 @@ async function removeReadable(db, pii, { backup, stopped = () => false, log = co
   const left = await readableColumns(db);
   if (Object.keys(left).length) throw new Stop(`readable columns are back in ${Object.keys(left).join(', ')}: an older BeamOS server must have started. Stop it and run this again`);
   log('Checking every encrypted value again...');
-  requireRight(await verifyCopies(db, pii));
+  await check();
 }
 
 async function main(argv) {
@@ -86,7 +87,7 @@ async function main(argv) {
       console.log(`${table}: ${Number(n)} row(s), ${columns.length ? `to remove: ${columns.join(', ')}` : 'done already'}`);
     }
     if (!args.apply) {
-      const r = await verifyCopies(db, pii);
+      const r = await verifyCopies(db, pii, { onProgress: progress('checked') });
       console.log(`\nEncrypted values and lookup codes that are missing or wrong: ${r.bad}`);
       console.log(`Other connections to this database: ${await otherConnections(db)}`);
       console.log(`\nDry run complete. Both must be 0. Then: node scripts/remove-readable-pii.js --apply --database=${name}`);

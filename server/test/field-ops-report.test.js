@@ -10,6 +10,7 @@
 // Org B (owner ownerB): wsB (must never leak either).
 // Period under test: ISO week 2026-W40 (Mon 2026-09-28 .. Mon 2026-10-05 UTC).
 
+const { readAudit } = require('./helpers/pii-rows');
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -103,7 +104,7 @@ async function addTicket(key, wsKey, { owner = FIELD_OPS_CONFIG.OEM_TICKET_OWNER
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const maxActivityId = async () => Number((await app.db.prepare('SELECT COALESCE(MAX(id), 0) AS m FROM activity_log').get()).m);
 async function exportRowsSince(marker, userId, expected) {
-  const q = () => app.db.prepare("SELECT action, details, workspace_id FROM activity_log WHERE id > ? AND user_id = ? AND action LIKE 'EXPORT %' ORDER BY id").all(marker, userId);
+  const q = () => readAudit(app.db, "id > ? AND user_id = ? AND action LIKE 'EXPORT %'", [marker, userId]);
   const deadline = Date.now() + 8000;
   let rows = await q();
   while (rows.length < expected && Date.now() < deadline) { await sleep(50); rows = await q(); }

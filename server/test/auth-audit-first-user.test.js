@@ -65,7 +65,8 @@ test('first registration on an empty install: user_registered records role platf
     assert.equal(body.user.role, 'platform_admin');
 
     // Awaited before the 201, so it is there now.
-    const [rows] = await conn.query("SELECT user_id, details, workspace_id, organization_id FROM activity_log WHERE action = 'user_registered'");
+    const all = (await conn.query('SELECT * FROM activity_log ORDER BY id'))[0].map((r) => require('./helpers/pii-rows').openRow('activity_log', r));
+    const rows = all.filter((r) => r.action === 'user_registered');
     assert.equal(rows.length, 1);
     const [[org]] = await conn.query('SELECT id, name FROM organizations WHERE owner_user_id = ?', [body.user.id]);
     assert.ok(org, 'the first user always gets an org');
@@ -74,7 +75,6 @@ test('first registration on an empty install: user_registered records role platf
     assert.equal(rows[0].organization_id, org.id);
     assert.equal(rows[0].workspace_id, body.current_workspace_id);
 
-    const [all] = await conn.query('SELECT details FROM activity_log');
     assert.ok(all.every((x) => !String(x.details ?? '').includes(PW)), 'no audit row contains the password');
   } finally {
     await conn.end();

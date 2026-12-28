@@ -45,7 +45,16 @@ const userByEmail = async (db, email) => {
 // The rows whose email passes test(email): an encrypted email can't be found with LIKE.
 const usersWhereEmail = async (db, test) => (await db.prepare('SELECT * FROM users').all()).map((r) => openRow('users', r)).filter((u) => test(u.email));
 
+// Audit entries in ID order, whole rows with the plain details and ip_address.
+//   readAudit(db, 'action = ?', ['x'], 'the details')   or a test: (details) => details.includes('y')
+// Encrypted details can't be compared in SQL. A row without details never passes the test.
+async function readAudit(db, sql = '1 = 1', params = [], details = null) {
+  const rows = (await db.prepare(`SELECT * FROM activity_log WHERE ${sql} ORDER BY id`).all(...params)).map((r) => openRow('activity_log', r));
+  if (details === null) return rows;
+  return rows.filter((r) => r.details !== null && (typeof details === 'string' ? r.details === details : details(r.details)));
+}
+
 // The encrypted columns of a table, for a stand-in's CREATE TABLE.
 const sqliteColumns = (table) => fields().copyColumns(table).map((c) => `${c.column} TEXT${c.required ? ' NOT NULL' : ''}${/^(email|phone)_lookup$/.test(c.column) && table === 'users' ? ' UNIQUE' : ''}`).join(', ');
 
-module.exports = { insertRow, insertUser, updateUser, userById, userByEmail, usersWhereEmail, sqliteColumns, openRow, emailCode, phoneCode };
+module.exports = { insertRow, insertUser, updateUser, userById, userByEmail, usersWhereEmail, readAudit, sqliteColumns, openRow, emailCode, phoneCode };
