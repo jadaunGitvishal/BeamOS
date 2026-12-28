@@ -224,6 +224,10 @@ async function renderEditor(container, layoutId) {
               <option value="fill">${t('layout.fit_fill')}</option>
             </select>
             <div style="font-size:11px;color:var(--text-muted);margin-top:4px">${t('layout.fit_hint')}</div>
+            <div id="fitNotApplied" style="display:none;font-size:12px;margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:var(--radius)">
+              ${t('layout.fit_not_applied')}
+              <label style="display:flex;align-items:center;gap:6px;margin-top:6px;cursor:pointer"><input type="checkbox" id="applyZoneFit"> ${t('layout.fit_apply')}</label>
+            </div>
           </div>
           <button class="btn btn-danger btn-sm" id="deleteZoneBtn" data-perm="layouts.edit" style="width:100%;justify-content:center;margin-top:8px">${t('layout.delete_zone')}</button>
         </div>
@@ -367,6 +371,8 @@ async function renderEditor(container, layoutId) {
     document.getElementById('propH').value = z.height_percent;
     document.getElementById('propType').value = z.zone_type;
     document.getElementById('propFit').value = z.fit_mode || 'cover';
+    // Ref 46: a one-zone layout from before its fit was applied on Android and web screens.
+    document.getElementById('fitNotApplied').style.display = zones.length === 1 && layout.use_zone_fit === 0 ? 'block' : 'none';
   }
 
   ['propName', 'propX', 'propY', 'propW', 'propH', 'propType', 'propFit'].forEach(id => {
@@ -407,10 +413,11 @@ async function renderEditor(container, layoutId) {
       // device->zone assignments survive.
       const updated = await API(`/layouts/${layoutId}`, {
         method: 'PUT',
-        body: JSON.stringify({ zones }),
+        body: JSON.stringify({ zones, ...(document.getElementById('applyZoneFit').checked ? { use_zone_fit: true } : {}) }),
       });
       if (updated && updated.error) { showToast(updated.error, 'error'); return; }
       layout = updated;
+      document.getElementById('applyZoneFit').checked = false;
       zones = layout.zones || [];
       selectedZone = null;
       showToast(t('layout.toast.saved'), 'success');

@@ -131,6 +131,53 @@ function RenderModeControl({ d }) {
   );
 }
 
+// Ref 46: how full-screen images and videos fit this screen, via PUT /api/devices/:id.
+// Applied live on an online screen; an offline one applies it when it next connects.
+const FIT_LABELS = { contain: "Whole image", cover: "Fill and crop", fill: "Stretch" };
+
+function FitModeControl({ d }) {
+  const { toast } = useToast();
+  const [fit, setFit] = useState(FIT_LABELS[d.fit_mode] ? d.fit_mode : "contain");
+  const [saving, setSaving] = useState(false);
+
+  async function change(next) {
+    setSaving(true);
+    try {
+      const resp = await fetch(`/api/devices/${encodeURIComponent(d.id)}`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${localStorage.getItem("token")}`,
+        },
+        body: JSON.stringify({ fit_mode: next }),
+      });
+      if (resp.status === 401) throw await unauthenticated(resp);
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json.error || `PUT -> ${resp.status}`);
+      setFit(json.fit_mode);
+      toast(`Fit set to ${FIT_LABELS[json.fit_mode]}.`);
+    } catch (err) {
+      toast(`Changing the fit failed: ${err.message || "could not reach the server"}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <label
+      style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}
+      title="How full-screen images and videos fit the screen, on Android and web players. A layout's zones and video walls use their own fit."
+    >
+      Fit
+      <select value={fit} disabled={saving} onChange={(e) => change(e.target.value)}>
+        {Object.entries(FIT_LABELS).map(([value, label]) => (
+          <option key={value} value={value}>{label}</option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 // Ref 31: render one captured hardware field. The device deliberately sends an
 // honest marker string ("unavailable (requires Device Owner)", "no SIM hardware",
 // …) rather than a blank, so we only dim those and the never-captured (null) case
@@ -302,6 +349,7 @@ export default function DeviceDetailView() {
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <ScreenControls d={d} />
+          {can(me, "devices.edit") && <FitModeControl key={d.id} d={d} />}
           {showRenderControl && <RenderModeControl d={d} />}
           <StatusTag status={d.status} />
         </div>

@@ -312,6 +312,7 @@ class MainActivity : AppCompatActivity() {
             onLiveStreamStarted = { playlistController.onLiveStreamStarted() },
             // Proof-of-play: the item is on screen, log its play now.
             onShowing = { playlistController.onItemShowing() },
+            stageSize = { stageSize() },
             onImageError = {
                 Log.w("MainActivity", "Image failed to load, skipping to next item")
                 handler.postDelayed({ playlistController.next() }, 500)
@@ -404,6 +405,15 @@ class MainActivity : AppCompatActivity() {
         com.remotedisplay.player.player.stats.StatsRegistry.screen = orientation
         Log.i("MainActivity", "Applied orientation: $orientation (rotation=$rot, swap=$swap)")
         applyRenderTargets()
+        if (::mediaPlayer.isInitialized) mediaPlayer.stageChanged()
+    }
+
+    // The stage's size as set by applyOrientation()/applyWallTransform() - right even before
+    // the views have been laid out again.
+    private fun stageSize(): Pair<Int, Int> {
+        val lp = rootView.layoutParams
+        val m = resources.displayMetrics
+        return (if (lp.width > 0) lp.width else m.widthPixels) to (if (lp.height > 0) lp.height else m.heightPixels)
     }
 
     // #109: pipLayout was reparented out of rootView (to draw above the WebView), so it no
@@ -509,6 +519,7 @@ class MainActivity : AppCompatActivity() {
         Log.i("MainActivity", "Wall transform: size=${lp.width}x${lp.height} tx=${rootView.translationX} ty=${rootView.translationY}")
         lastWallConfig = cfg
         applyRenderTargets()
+        if (::mediaPlayer.isInitialized) mediaPlayer.stageChanged()
     }
 
     private fun setupServiceCallbacks() {
@@ -726,6 +737,10 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val assignments = data.getJSONArray("assignments")
+
+        // Ref 46: how full-screen images and videos fit. Part of the saved payload, so an
+        // offline restart keeps it; missing from older servers and payloads = whole image.
+        mediaPlayer.setFitMode(com.remotedisplay.player.util.Fit.parse(data.optString("fit_mode", ""), com.remotedisplay.player.util.Fit.CONTAIN))
 
         // #74/#75: device-effective IANA timezone for per-item schedule evaluation
         val effectiveTz = timezoneOf(data)

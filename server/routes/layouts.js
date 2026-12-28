@@ -213,7 +213,7 @@ router.put('/:id', asyncHandler(async (req, res) => {
   if (!layout) return;
   if (layout.is_template && !PLATFORM_ROLES.includes(req.user.role)) return res.status(403).json({ error: 'Cannot edit templates' });
 
-  const { name, width, height, zones } = req.body;
+  const { name, width, height, zones, use_zone_fit } = req.body;
   const txn = db.transaction(async (tx) => {
     if (name) await tx.prepare('UPDATE layouts SET name = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?').run(name, req.params.id);
     if (width) await tx.prepare('UPDATE layouts SET width = ? WHERE id = ?').run(width, req.params.id);
@@ -223,7 +223,13 @@ router.put('/:id', asyncHandler(async (req, res) => {
     // ends up with EXACTLY those zones - no accumulation from a per-zone
     // delete/add loop. Reuse each zone's id when supplied so device->zone
     // assignments survive an edit (a fresh uuid per save would orphan them).
+    // Ref 46: a fit that was chosen now counts for a layout from before it was applied
+    // (use_zone_fit = 0): either a zone's fit changed, or the caller says so.
+    let fitChosen = use_zone_fit === true || use_zone_fit === 1;
     if (Array.isArray(zones)) {
+      const before = await tx.prepare('SELECT id, fit_mode FROM layout_zones WHERE layout_id = ?').all(req.params.id);
+      const was = new Map(before.map((z) => [z.id, z.fit_mode]));
+      if (zones.some((z) => z.fit_mode && was.has(z.id) && was.get(z.id) !== z.fit_mode)) fitChosen = true;
       await tx.prepare('DELETE FROM layout_zones WHERE layout_id = ?').run(req.params.id);
       const stmt = tx.prepare(`
         INSERT INTO layout_zones (id, layout_id, name, x_percent, y_percent, width_percent, height_percent, z_index, zone_type, fit_mode, background_color, sort_order)
@@ -238,6 +244,7 @@ router.put('/:id', asyncHandler(async (req, res) => {
       }
       await tx.prepare('UPDATE layouts SET updated_at = UNIX_TIMESTAMP() WHERE id = ?').run(req.params.id);
     }
+    if (fitChosen) await tx.prepare('UPDATE layouts SET use_zone_fit = 1 WHERE id = ?').run(req.params.id);
   });
   await txn();
 
@@ -297,7 +304,8 @@ router.put('/:id/zones/:zoneId', asyncHandler(async (req, res) => {
   if (updates.length > 0) {
     values.push(req.params.zoneId);
     await db.prepare(`UPDATE layout_zones SET ${updates.join(', ')} WHERE id = ?`).run(...values);
-    await db.prepare("UPDATE layouts SET updated_at = UNIX_TIMESTAMP() WHERE id = ?").run(req.params.id);
+    // Ref 46: setting a zone's fit makes it count (see PUT /:id).
+    await db.prepare(`UPDATE layouts SET ${req.body.fit_mode !== undefined ? 'use_zone_fit = 1, ' : ''}updated_at = UNIX_TIMESTAMP() WHERE id = ?`).run(req.params.id);
   }
 
   const updated = await db.prepare('SELECT * FROM layout_zones WHERE id = ?').get(req.params.zoneId);
@@ -330,8 +338,9 @@ router.post('/:id/duplicate', asyncHandler(async (req, res) => {
   const newId = uuidv4();
   const name = req.body.name || `${source.name} (Copy)`;
 
-  await db.prepare('INSERT INTO layouts (id, user_id, workspace_id, name, width, height) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(newId, req.user.id, req.workspaceId, name, source.width, source.height);
+  // use_zone_fit is copied so the copy looks like the original (Ref 46).
+  await db.prepare('INSERT INTO layouts (id, user_id, workspace_id, name, width, height, use_zone_fit) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(newId, req.user.id, req.workspaceId, name, source.width, source.height, source.use_zone_fit);
 
   // Copy zones, keeping an old->new zone-id map. The copy gets fresh zone ids, so any
   // playlist_items still pointing at the SOURCE zones would be orphaned if a device is

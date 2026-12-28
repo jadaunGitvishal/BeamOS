@@ -25,7 +25,7 @@ class PlaylistSwitcherTest {
     private fun restart(): JSONObject? { sw = create(); return sw.restore(saved.first, saved.second) }
 
     private fun payload(name: String, vararg ids: String) = JSONObject()
-        .put("name", name).put("orientation", "portrait").put("timezone", "Asia/Kolkata")
+        .put("name", name).put("orientation", "portrait").put("timezone", "Asia/Kolkata").put("fit_mode", "cover")
         .put("layout", JSONObject().put("id", "layout-$name").put("zones", JSONArray().put(JSONObject().put("id", "z1")).put(JSONObject().put("id", "z2"))))
         .put("wall_config", JSONObject.NULL)
         .put("assignments", JSONArray(ids.map { JSONObject().put("content_id", it).put("mime_type", "video/mp4").put("remote_url", JSONObject.NULL) }))
@@ -68,6 +68,7 @@ class PlaylistSwitcherTest {
         assertEquals("A", name(shown))
         assertEquals("layout-A", shown.getJSONObject("layout").getString("id"))
         assertEquals("portrait", shown.getString("orientation"))
+        assertEquals("cover", shown.getString("fit_mode"))
         assertEquals("Asia/Kolkata", shown.getString("timezone"))
         assertTrue(sw.isHolding)
         stored += "b1"

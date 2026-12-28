@@ -50,7 +50,7 @@ class OfflineCacheTest {
             "busy" to (429 to "{}")
         )
         val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
-        Thread {
+        val serving = Thread {
             try {
                 while (true) server.accept().use { s ->
                     val r = s.getInputStream().bufferedReader()
@@ -60,7 +60,7 @@ class OfflineCacheTest {
                     s.getOutputStream().write("HTTP/1.1 $code X\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body".toByteArray())
                 }
             } catch (e: java.io.IOException) { /* closed */ }
-        }.apply { isDaemon = true }.start()
+        }.apply { isDaemon = true; start() }
         val url = "http://127.0.0.1:${server.localPort}"
         try {
             val c = cache()
@@ -68,6 +68,10 @@ class OfflineCacheTest {
             for (id in listOf("nofile", "unassigned", "there")) assertEquals(id, false, c.isDeletedOnServer(url, id))
             assertNull(c.isDeletedOnServer(url, "busy"))
         } finally { server.close() }
+        // On Linux a closed listener can still take one connection while a thread waits in
+        // accept(): the server is only gone once that thread has ended.
+        serving.join(10_000)
+        assertFalse("test server stopped", serving.isAlive)
         assertNull("offline: unknown", cache().isDeletedOnServer(url, "gone"))
     }
 

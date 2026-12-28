@@ -116,6 +116,9 @@ dependencies {
     // Gson for JSON
     implementation("com.google.code.gson:gson:2.10.1")
 
+    // Ref 46: EXIF orientation of photos (already pulled in by Media3 at this version)
+    implementation("androidx.exifinterface:exifinterface:1.3.6")
+
     // OkHttp for file downloads
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 

@@ -115,6 +115,14 @@ components:
           type: string
         orientation:
           type: string
+        fit_mode:
+          type: string
+          enum: [contain, cover, fill]
+          description: >-
+            How full-screen images and videos fit the display on Android and web players.
+            contain = whole image (default), cover = fill and crop, fill = stretch. Video
+            walls and multi-zone layouts don't use it, and a one-zone layout uses its
+            zone's fit_mode (see Layout.use_zone_fit).
         notes:
           type: string
         created_at:
@@ -193,6 +201,12 @@ components:
           type: integer
         is_template:
           type: integer
+        use_zone_fit:
+          type: integer
+          description: >-
+            Only matters with exactly one zone. 1 = Android and web players use the zone's
+            fit_mode (all new layouts). 0 = a layout from before that was applied, so they
+            use the display's fit_mode. Becomes 1 when a zone's fit_mode is changed.
         workspace_id:
           type: [string, "null"]
         zones:
@@ -223,6 +237,7 @@ components:
           type: string
         fit_mode:
           type: string
+          description: contain | cover | fill
         background_color:
           type: string
 
@@ -912,6 +927,10 @@ paths:
                 notes: { type: string }
                 timezone: { type: string }
                 orientation: { type: string }
+                fit_mode:
+                  type: string
+                  enum: [contain, cover, fill]
+                  description: Applied right away on an online display.
                 default_content_id: { type: string }
                 layout_id: { type: [string, "null"] }
       responses:
@@ -1000,6 +1019,7 @@ paths:
                 name: { type: string }
                 width: { type: integer }
                 height: { type: integer }
+                use_zone_fit: { type: boolean, description: "true = apply the zone's fit_mode on Android and web players (see Layout.use_zone_fit)." }
                 zones:
                   type: array
                   items: { $ref: '#/components/schemas/Zone' }
