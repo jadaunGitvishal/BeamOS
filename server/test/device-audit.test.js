@@ -117,6 +117,7 @@ test.after(async () => {
 // --- phraseEvent -----------------------------------------------------
 test('phraseEvent: known types, unknown fallback, with/without message', () => {
   assert.equal(phraseEvent('playlist_resumed', null), 'Playback resumed');
+  assert.equal(phraseEvent('storage_full', 'a.mp4 needs 900 MB, 600 MB free'), 'Not enough storage to download new content: a.mp4 needs 900 MB, 600 MB free');
   assert.equal(phraseEvent('update_installed', '2.4.1'), 'Software update installed — now on 2.4.1');
   assert.equal(phraseEvent('update_failed', 'disk full'), 'Software update failed: disk full');
   assert.equal(phraseEvent('update_failed', null), 'Software update failed');

@@ -584,6 +584,9 @@ class WebSocketService : Service() {
         heartbeatRunnable = null
     }
 
+    /** Send the telemetry now instead of at the next heartbeat. */
+    fun sendTelemetryNow() { handler.post { sendHeartbeat() } }
+
     private fun sendHeartbeat() {
         if (!canSend()) return
         // Idempotent - only does work if not already started (e.g. permission just granted).

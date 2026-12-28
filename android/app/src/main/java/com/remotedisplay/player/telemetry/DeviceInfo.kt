@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.WindowManager
+import com.remotedisplay.player.data.ContentCache
 import com.remotedisplay.player.data.ServerConfig
 import com.remotedisplay.player.service.DeviceAdminReceiver
 import com.remotedisplay.player.service.OtaThrottle
@@ -21,12 +22,16 @@ import org.json.JSONObject
 
 class DeviceInfo(private val context: Context) {
 
+    private companion object { const val MB = 1024L * 1024 }
+
     fun getTelemetry(): JSONObject {
         return JSONObject().apply {
             put("battery_level", getBatteryLevel())
             put("battery_charging", isBatteryCharging())
             put("storage_free_mb", getStorageFreeMB())
             put("storage_total_mb", getStorageTotalMB())
+            // Ref 53: space taken by stored content, rounded up so a few files don't read as 0.
+            put("content_cache_mb", (ContentCache.usedBytes(context) + MB - 1) / MB)
             put("ram_free_mb", getRamFreeMB())
             put("ram_total_mb", getRamTotalMB())
             put("cpu_usage", getCpuUsage())

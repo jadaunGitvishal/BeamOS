@@ -445,6 +445,8 @@ CREATE TABLE IF NOT EXISTS device_telemetry (
     battery_temperature_c DOUBLE,
     storage_free_mb INT,
     storage_total_mb INT,
+    -- Ref 53: space taken by stored BeamOS content. NULL = not reported (older app, web, Tizen).
+    content_cache_mb INT,
     ram_free_mb     INT,
     ram_total_mb    INT,
     cpu_usage       DOUBLE,

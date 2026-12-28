@@ -14,8 +14,8 @@ info:
     Tokens carry one of three scopes; higher scopes subsume lower ones:
     - `read`  — all `GET` endpoints.
     - `write` — all resource mutations (`POST` / `PUT` / `PATCH` / `DELETE`).
-    - `full`  — operational fleet commands (currently only
-      `POST /groups/{id}/command`: reboot / shutdown / screen on/off).
+    - `full`  — operational commands (`POST /devices/{id}/command` and
+      `POST /groups/{id}/command`: reboot / shutdown / screen on/off / clear cache).
 
     Each operation advertises its minimum scope via the `x-required-scope` extension
     and restates it in the operation description. A token with insufficient scope is
@@ -123,6 +123,12 @@ components:
             contain = whole image (default), cover = fill and crop, fill = stretch. Video
             walls and multi-zone layouts don't use it, and a one-zone layout uses its
             zone's fit_mode (see Layout.use_zone_fit).
+        content_cache_mb:
+          type: [integer, "null"]
+          description: >-
+            Space taken by content stored on the display, in MB, from its last telemetry
+            (GET /devices; in GET /devices/{id} it is in the telemetry entries). null = not
+            known: Android apps older than Ref 53, web and Tizen players don't report it.
         notes:
           type: string
         created_at:
@@ -949,6 +955,37 @@ paths:
       responses:
         '200': { description: '{ success }.' }
 
+  /devices/{id}/command:
+    post:
+      tags: [devices]
+      summary: Send an operational command to a device
+      description: |
+        An offline device gets the command only if it reconnects within
+        queue_ttl_seconds. clear_cache makes an Android display delete the stored files
+        that its current playlist, and the previous one if it is still playing, don't need.
+        Playback goes on. Older apps, web and Tizen players ignore it. Requires scope: full.
+      x-required-scope: full
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type]
+              properties:
+                type:
+                  type: string
+                  enum: [screen_on, screen_off, launch, update, reboot, shutdown, clear_cache, enable_kiosk_lockdown, disable_kiosk_lockdown]
+                  description: enable_kiosk_lockdown and disable_kiosk_lockdown require workspace admin access (403 otherwise).
+                payload: { type: object }
+      responses:
+        '200': { description: '{ success, id, type, delivered, queued, queue_ttl_seconds }. queue_ttl_seconds only when the device is offline.' }
+        '400': { description: Missing or unknown command type. }
+        '403': { description: No permission to control this device. }
+        '404': { description: Not found. }
+
   # ------------------------------------------------------------------ layouts
   /layouts:
     get:
@@ -1258,8 +1295,8 @@ paths:
       tags: [groups]
       summary: Send an operational command to every device in a group
       description: |
-        Sends reboot / shutdown / screen on/off / launch / update to all devices
-        in the group. Requires scope: full (the highest scope; tokens with only
+        Sends reboot / shutdown / screen on/off / launch / update / clear_cache to all
+        online devices in the group (clear_cache: see POST /devices/{id}/command). Requires scope: full (the highest scope; tokens with only
         read or write are rejected).
       x-required-scope: full
       parameters:
@@ -1274,7 +1311,7 @@ paths:
               properties:
                 type:
                   type: string
-                  enum: [screen_on, screen_off, launch, update, reboot, shutdown, enable_kiosk_lockdown, disable_kiosk_lockdown]
+                  enum: [screen_on, screen_off, launch, update, reboot, shutdown, clear_cache, enable_kiosk_lockdown, disable_kiosk_lockdown]
                   description: enable_kiosk_lockdown and disable_kiosk_lockdown require workspace admin access (403 otherwise).
                 payload: { type: object }
       responses:

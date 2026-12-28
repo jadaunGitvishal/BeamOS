@@ -5,10 +5,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import android.view.View
-import android.view.ViewGroup
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.media3.common.C
@@ -122,7 +119,7 @@ class ZoneManager(
     // STATE_ENDED, so "successfully started" is the best available success signal).
     private val zoneFailureCounts = mutableMapOf<String, Int>()
     private val handler = Handler(Looper.getMainLooper())
-    private val zoneViews = mutableMapOf<String, View>()
+    private val zoneViews = ZoneViews(container)
     private val zoneExoPlayers = mutableMapOf<String, ExoPlayer>()
     // Ref 46: per zone showing an image, loads it again when the zone grows.
     private val zoneImages = mutableMapOf<String, ImageReloader>()
@@ -218,7 +215,7 @@ class ZoneManager(
         resizeZones(containerWidth, containerHeight)
         // Zones are compared one by one below: only a zone whose items changed is torn
         // down and restarted (ONLY our own views/timers - `container` is the activity
-        // root and also holds the static playerView/imageView/youtubeWebView/statusOverlay).
+        // root and also holds the static playerView/imageView/webHost/statusOverlay).
 
         // Group assignments by zone_id, ordered by sort_order so rotation is stable.
         // Zone-orphan fallback: an item whose zone_id isn't a zone in the ACTIVE layout
@@ -258,7 +255,7 @@ class ZoneManager(
             val plan = if (RenderSettings.auto) "\n#render=${zoneSurface[zone.id]?.label}/${videoZonesAllowed?.contains(zone.id)}" else ""
             val sig = ZoneSig.zone(zoneAssignments.map { ZoneSig.of(it) }) + plan
             val shape = ZoneSig.zone(zoneAssignments.map { ZoneSig.shapeOf(it) }) + plan
-            val running = zoneViews.containsKey(zone.id) || zoneRotators.containsKey(zone.id)
+            val running = zone.id in zoneViews || zoneRotators.containsKey(zone.id)
             if (zoneSigs[zone.id] == sig && running) {
                 com.remotedisplay.player.util.DebugLog.i("Zone", "Zone '${zone.name}' unchanged, kept playing")
                 continue
@@ -472,7 +469,7 @@ class ZoneManager(
     private fun showZoneItem(zone: Zone, assignments: List<JSONObject>, index: Int, params: FrameLayout.LayoutParams, prevCompleted: Boolean = true) {
         cancelZoneRotation(zone.id)
         zoneImages.remove(zone.id)?.clear()
-        zoneViews.remove(zone.id)?.let { container.removeView(it) }
+        zoneViews.remove(zone.id)
         zoneExoPlayers.remove(zone.id)?.release()
 
         // #74/#75: skip items whose schedule excludes them now; blank-idle the zone
@@ -491,7 +488,7 @@ class ZoneManager(
                     gravity = android.view.Gravity.CENTER
                     layoutParams = params
                 }
-                container.addView(msg); zoneViews[zone.id] = msg
+                zoneViews.show(zone.id, msg)
                 scheduleZoneAdvance(zone.id, 60_000L) { showZoneItem(zone, assignments, 0, params) }
                 return
             }
@@ -532,6 +529,16 @@ class ZoneManager(
         var playToken = 0L
         val startPlay = { playToken = plays.prepare(zone.id, contentId, playName, durationSec, System.currentTimeMillis(), prevCompleted) }
         val shown = { plays.showing(zone.id, playToken, System.currentTimeMillis()); Unit }
+        // Ref 53: the zone's WebView process was ended. Show the item again after a pause; in a
+        // rotating zone the next item comes anyway.
+        val onWebGone = { gone: WebView ->
+            if (zoneViews[zone.id] === gone) {
+                zoneViews.remove(zone.id)
+                if (!multi) scheduleZoneAdvance(zone.id, com.remotedisplay.player.util.WebViewSupport.RELOAD_DELAY_MS) {
+                    showZoneItem(zone, assignments, activeIdx, params, prevCompleted = false)
+                }
+            }
+        }
         val tickLonePlays = { if (!multi) schedulePlayTick(zone.id, durationMs) }
 
         when {
@@ -539,23 +546,23 @@ class ZoneManager(
             widgetType != null -> {
                 startPlay(); shown(); tickLonePlays()
                 val widgetId = a.optString("widget_id", "")
-                val webView = createWebView()
+                val webView = createWebView(onWebGone)
                 webView.loadUrl("$renderServerUrl/api/widgets/$widgetId/render")
                 webView.layoutParams = params
-                container.addView(webView); zoneViews[zone.id] = webView
+                zoneViews.show(zone.id, webView)
                 if (multi) scheduleZoneAdvance(zone.id, durationMs, advance)
             }
             // YouTube - render via an embed wrapper with a valid origin (Error 153 fix)
             mimeType == "video/youtube" && !remoteUrl.isNullOrEmpty() -> {
                 startPlay(); shown(); tickLonePlays()
-                val webView = createWebView()
+                val webView = createWebView(onWebGone)
                 // #129: initial mute from the per-item flag (was hardcoded mute=1). Live
                 // per-zone mute isn't wired (device:mute-changed targets the fullscreen item).
                 val html = com.remotedisplay.player.util.WebViewSupport.youtubeEmbedHtml(remoteUrl, isMuted)
                 if (html != null) webView.loadDataWithBaseURL(com.remotedisplay.player.util.WebViewSupport.EMBED_BASE, html, "text/html", "UTF-8", null)
                 else webView.loadUrl(remoteUrl)
                 webView.layoutParams = params
-                container.addView(webView); zoneViews[zone.id] = webView
+                zoneViews.show(zone.id, webView)
                 if (multi) scheduleZoneAdvance(zone.id, durationMs, advance)
             }
             // Video
@@ -645,7 +652,7 @@ class ZoneManager(
                                 } else {
                                     Log.e(TAG, "Zone '${zone.name}' giving up on item after $failures consecutive errors: ${error.message}", error)
                                     zoneFailureCounts.remove(zone.id)
-                                    zoneViews.remove(zone.id)?.let { container.removeView(it) }
+                                    zoneViews.remove(zone.id)
                                     zoneExoPlayers.remove(zone.id)?.release()
                                     scheduleZoneAdvance(zone.id, 30_000L) { showZoneItem(zone, assignments, activeIdx, params) }
                                 }
@@ -656,7 +663,7 @@ class ZoneManager(
                     playWhenReady = true
                 }
                 playerView.player = exoPlayer
-                container.addView(playerView); zoneViews[zone.id] = playerView; zoneExoPlayers[zone.id] = exoPlayer
+                zoneViews.show(zone.id, playerView); zoneExoPlayers[zone.id] = exoPlayer
             }
             // Image
             mimeType.startsWith("image/") -> {
@@ -709,7 +716,7 @@ class ZoneManager(
                         }.start()
                     }
                 }
-                container.addView(imageView); zoneViews[zone.id] = imageView
+                zoneViews.show(zone.id, imageView)
                 if (multi) scheduleZoneAdvance(zone.id, durationMs, advance)
             }
             // Unknown / empty assignment - keep rotating so it doesn't get stuck.
@@ -794,14 +801,14 @@ class ZoneManager(
         zoneShowing.remove(zoneId)
         cancelZoneRotation(zoneId)
         zoneImages.remove(zoneId)?.clear()
-        zoneViews.remove(zoneId)?.let { container.removeView(it) }
+        zoneViews.remove(zoneId)
         zoneExoPlayers.remove(zoneId)?.release()
         plays.end(zoneId, System.currentTimeMillis(), completed = false)
     }
 
-    private fun createWebView(): WebView {
+    private fun createWebView(onGone: (WebView) -> Unit): WebView {
         return WebView(context).apply {
-            com.remotedisplay.player.util.WebViewSupport.configure(this, "Zone")
+            com.remotedisplay.player.util.WebViewSupport.configure(this, "Zone", onGone)
         }
     }
 
@@ -823,7 +830,6 @@ class ZoneManager(
         // Remove ONLY the views we added for zones; the activity's static views live
         // in this same container and must NOT be removed (else single-zone/fullscreen
         // playback, which reuses them, renders black).
-        zoneViews.values.forEach { container.removeView(it) }
         zoneViews.clear()
         zones = listOf()
     }

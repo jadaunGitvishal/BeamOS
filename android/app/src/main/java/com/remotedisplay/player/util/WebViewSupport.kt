@@ -1,7 +1,10 @@
 package com.remotedisplay.player.util
 
 import android.os.Build
+import android.util.Log
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -32,7 +35,26 @@ object WebViewSupport {
     // is what legitimate embeds use.
     const val EMBED_BASE = "https://screentinker.com"
 
-    fun configure(webView: WebView, tag: String) {
+    // How long to wait before loading a page again whose WebView process was ended.
+    const val RELOAD_DELAY_MS = 5_000L
+
+    /** Stop the page and its sound, and free the WebView. It can't be used afterwards. */
+    fun release(webView: WebView) {
+        try {
+            webView.stopLoading()
+            webView.webChromeClient = null
+            webView.webViewClient = WebViewClient()
+            webView.loadUrl("about:blank")
+            (webView.parent as? ViewGroup)?.removeView(webView)
+        } catch (e: Throwable) { Log.w("WebViewSupport", "release: ${e.message}") }
+        try { webView.destroy() } catch (e: Throwable) { Log.w("WebViewSupport", "destroy: ${e.message}") }
+    }
+
+    /**
+     * [onGone]: Android ended the WebView's process, usually because memory ran low (API 26+).
+     * That WebView is dead and has to be released. Without this the whole app would be killed.
+     */
+    fun configure(webView: WebView, tag: String, onGone: (WebView) -> Unit) {
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -56,6 +78,12 @@ object WebViewSupport {
                 if (request?.isForMainFrame == true) {
                     DebugLog.e(tag, "WebView HTTP ${errorResponse?.statusCode} url=${request.url}")
                 }
+            }
+            @RequiresApi(Build.VERSION_CODES.O)
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                DebugLog.e(tag, "WebView process ended (crashed=${detail?.didCrash()})")
+                view?.let(onGone)
+                return true
             }
         }
         webView.webChromeClient = object : WebChromeClient() {

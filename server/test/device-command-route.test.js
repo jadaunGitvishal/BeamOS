@@ -69,7 +69,7 @@ async function fixture() {
   const deviceId = 'devcmd-dev-' + tag;
   await db.prepare("INSERT INTO devices (id, name, status, workspace_id) VALUES (?, 'D', 'offline', ?)").run(deviceId, wsA);
   await db.prepare("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_viewer')").run(wsA, b.user.id);
-  return { owner: a.token, viewer: b.token, deviceId };
+  return { owner: a.token, viewer: b.token, deviceId, wsA };
 }
 
 test('a workspace_viewer cannot send a command (403, nothing emitted or queued)', async () => {
@@ -233,4 +233,31 @@ test('lockdown: group route - admins allowed, editor/operator 403, viewer 403, o
   for (const who of ['editor', 'operator']) assert.equal((await sendGroup(tok[who], groupId, 'screen_on')).status, 200, who);
   assert.equal((await sendGroup(tok.viewer, groupId, 'screen_on')).status, 403);
   assert.equal((await sendGroup(tok.wsadmin, groupId, 'format_disk')).status, 400);
+});
+
+// Ref 53 - "Clear cache" for a display and for a group: the existing control permission,
+// command allowlist and audit entries.
+test('clear_cache: viewer 403; device and group deliver it and write the audit log', async () => {
+  const { owner, viewer, deviceId, wsA } = await fixture();
+  online.add(deviceId);
+  assert.equal((await jf(`/api/devices/${deviceId}/command`, cmd(viewer, { type: 'clear_cache' }))).status, 403);
+  assert.equal(emitted.length, 0);
+
+  const r = await jf(`/api/devices/${deviceId}/command`, cmd(owner, { type: 'clear_cache' }));
+  assert.equal(r.status, 200);
+  assert.equal(r.body.delivered, true);
+
+  const groupId = 'devcmd-grp-' + randTag();
+  await db.prepare('INSERT INTO device_groups (id, user_id, workspace_id, name) VALUES (?, ?, ?, ?)').run(groupId, created.userIds.at(-1), wsA, 'G');
+  await db.prepare('INSERT INTO device_group_members (device_id, group_id) VALUES (?, ?)').run(deviceId, groupId);
+  assert.equal((await jf(`/api/groups/${groupId}/command`, cmd(viewer, { type: 'clear_cache' }))).status, 403);
+  const g = await jf(`/api/groups/${groupId}/command`, cmd(owner, { type: 'clear_cache' }));
+  assert.equal(g.status, 200);
+  assert.equal(g.body.sent, 1);
+  assert.deepEqual(emitted.map((e) => [e.room, e.data.type]), [[deviceId, 'clear_cache'], [deviceId, 'clear_cache']]);
+
+  // Written after the response (fire-and-forget).
+  const audited = () => db.prepare("SELECT action FROM activity_log WHERE workspace_id = ? AND details LIKE '%type: clear_cache%' ORDER BY action").all(wsA);
+  for (let i = 0; i < 100 && (await audited()).length < 2; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual((await audited()).map((x) => x.action), ['device_command_sent', 'device_group_command_sent']);
 });

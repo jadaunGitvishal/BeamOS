@@ -760,6 +760,9 @@ module.exports = function setupDeviceSocket(io) {
         // for a missing/out-of-range/(0,0) fix, so lat/long land as NULL and the rest
         // of the row is unaffected.
         const coords = sanitizeCoords(telemetry.latitude, telemetry.longitude);
+        // Ref 53: null (shown as Unknown) unless the player reports a real number.
+        const cacheMb = telemetry.content_cache_mb;
+        const contentCacheMb = Number.isFinite(cacheMb) && cacheMb >= 0 ? Math.min(Math.round(cacheMb), 2147483647) : null;
         // Hardening (found during Ref 44 live testing): two overlapping heartbeats for
         // the SAME device_id — an old socket's still-in-flight heartbeat handler
         // racing a just-reconnected new socket's first one, since evictPriorSocket()
@@ -777,15 +780,16 @@ module.exports = function setupDeviceSocket(io) {
         await db.retryOnDeadlock(() =>
           db.transaction(async (tx) => {
             await tx.prepare(`
-              INSERT INTO device_telemetry (device_id, battery_level, battery_charging, storage_free_mb, storage_total_mb,
+              INSERT INTO device_telemetry (device_id, battery_level, battery_charging, storage_free_mb, storage_total_mb, content_cache_mb,
                 ram_free_mb, ram_total_mb, cpu_usage, battery_temperature_c, wifi_ssid, wifi_rssi, uptime_seconds, latitude, longitude)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `).run(
               device_id,
               telemetry.battery_level ?? null,
               telemetry.battery_charging ? 1 : 0,
               telemetry.storage_free_mb ?? null,
               telemetry.storage_total_mb ?? null,
+              contentCacheMb,
               telemetry.ram_free_mb ?? null,
               telemetry.ram_total_mb ?? null,
               telemetry.cpu_usage ?? null,
@@ -813,7 +817,7 @@ module.exports = function setupDeviceSocket(io) {
           status: 'online',
           // Ref 32: hand the dashboard the SAME sanitized coords that were stored, so the
           // live tile and a page reload agree.
-          telemetry: { ...telemetry, latitude: coords ? coords.latitude : null, longitude: coords ? coords.longitude : null }
+          telemetry: { ...telemetry, content_cache_mb: contentCacheMb, latitude: coords ? coords.latitude : null, longitude: coords ? coords.longitude : null }
         });
       }
     });

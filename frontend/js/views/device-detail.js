@@ -336,6 +336,10 @@ async function loadDevice(deviceId, activeTab = null) {
                 : ""
             }
           </div>
+          <div class="info-card">
+            <div class="info-card-label">${t("device.info.content_storage")}</div>
+            <div class="info-card-value small" id="telContentCache">${contentStorageText(latestTelemetry.content_cache_mb)}</div>
+          </div>
           `
               : `
           <div class="info-card">
@@ -490,6 +494,15 @@ async function loadDevice(deviceId, activeTab = null) {
             </svg>
             ${t("device.ctl.screen_on")}
           </button>
+          ${
+            device.android_version && !/^(Web\/|Tizen)/.test(device.android_version)
+              ? `
+          <button class="btn btn-secondary btn-sm" id="clearCacheBtn" data-perm="devices.control" title="${esc(t("device.cache.hint"))}">
+            ${t("device.cache.clear")}
+          </button>
+          `
+              : ""
+          }
           ${
             canAdminDeviceWs
               ? `
@@ -1144,6 +1157,12 @@ async function setupActions(device) {
   // Screen On
   document.getElementById("screenOnBtn")?.addEventListener("click", () => {
     sendWithFeedback("screen_on", "Screen on", "device.toast.screen_on_sent");
+  });
+
+  // Ref 53: delete stored files the display's playlists don't need.
+  document.getElementById("clearCacheBtn")?.addEventListener("click", () => {
+    if (!confirm(t("device.cache.confirm"))) return;
+    sendWithFeedback("clear_cache", t("device.cache.clear"), "device.cache.sent");
   });
 
   // Ref 47: kiosk lockdown - REST route (server requires workspace admin), not the socket.
@@ -1884,6 +1903,11 @@ function renderUptimeTimeline(uptimeData, statusLog = []) {
     .join("");
 }
 
+// Ref 53: older apps don't report the space their stored content takes.
+function contentStorageText(mb) {
+  return mb == null ? t("common.unknown") : formatBytes(mb);
+}
+
 function updateTelemetryDisplay(telemetry) {
   const update = (id, val) => {
     const el = document.getElementById(id);
@@ -1898,6 +1922,7 @@ function updateTelemetryDisplay(telemetry) {
         size: formatBytes(telemetry.storage_free_mb),
       }),
     );
+  update("telContentCache", contentStorageText(telemetry.content_cache_mb));
   if (telemetry.wifi_ssid) update("telWifi", telemetry.wifi_ssid);
   if (telemetry.wifi_rssi) update("telRssi", telemetry.wifi_rssi + " dBm");
   if (telemetry.uptime_seconds)

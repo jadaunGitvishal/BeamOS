@@ -23,7 +23,7 @@ import NetworkUsageHistory from "../components/NetworkUsageHistory";
 // Ref 50: remote Screen off / Screen on via POST /api/devices/:id/command (REST, so
 // the dashboard needs no Socket.IO client). The server write-gates it (viewers get
 // 403) and, if the device is offline, holds the command in a short-lived queue.
-const COMMAND_LABELS = { screen_off: "Screen off", screen_on: "Screen on" };
+const COMMAND_LABELS = { screen_off: "Screen off", screen_on: "Screen on", clear_cache: "Clear cache" };
 
 async function sendDeviceCommand(deviceId, type) {
   const resp = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/command`, {
@@ -46,6 +46,7 @@ function ScreenControls({ d }) {
 
   async function send(type) {
     const label = COMMAND_LABELS[type];
+    if (type === "clear_cache" && !window.confirm(`Delete the stored files that ${d.name}'s playlists don't need? Playback goes on.`)) return;
     setSending(type);
     try {
       const r = await sendDeviceCommand(d.id, type);
@@ -62,7 +63,10 @@ function ScreenControls({ d }) {
 
   return (
     <div style={{ display: "flex", gap: 8 }}>
-      {Object.entries(COMMAND_LABELS).map(([type, label]) => (
+      {Object.entries(COMMAND_LABELS)
+        // Ref 53: only the Android app stores files it can clear.
+        .filter(([type]) => type !== "clear_cache" || (d.android_version && !/^(Web\/|Tizen)/.test(d.android_version)))
+        .map(([type, label]) => (
         <button key={type} className="btn" disabled={sending !== null} onClick={() => send(type)}>
           {sending === type ? "Sending…" : label}
         </button>
@@ -375,6 +379,13 @@ export default function DeviceDetailView() {
           label="Storage free"
           value={d.storage_free_mb !== null && d.storage_free_mb !== undefined ? n0(d.storage_free_mb) + " MB" : "—"}
           sub={d.storage_total_mb ? "of " + n0(d.storage_total_mb) + " MB" : null}
+          card
+        />
+        {/* Ref 53: older apps, web and Tizen players don't report it. */}
+        <StatTile
+          label="BeamOS content"
+          value={d.content_cache_mb !== null && d.content_cache_mb !== undefined ? n0(d.content_cache_mb) + " MB" : "Unknown"}
+          sub="stored on the display"
           card
         />
         <StatTile

@@ -5,4 +5,5 @@
     <string name="nothing_scheduled">Rien de programmé pour le moment</string>
     <string name="waiting_for_content">En attente de contenu…</string>
     <string name="content_unavailable">Contenu indisponible</string>
+    <string name="not_enough_storage">Espace de stockage insuffisant sur cet écran</string>
 </resources>

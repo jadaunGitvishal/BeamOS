@@ -3,9 +3,6 @@ package com.remotedisplay.player.player
 import android.content.Context
 import android.net.Uri
 import android.util.Log
-import android.webkit.WebChromeClient
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.ImageView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -27,7 +24,8 @@ class MediaPlayerManager(
     private val context: Context,
     private val playerView: PlayerView,
     private val imageView: ImageView,
-    private val youtubeWebView: WebView? = null,
+    // Full-screen widgets and YouTube.
+    private val web: WebStage? = null,
     private val onVideoComplete: () -> Unit,
     private val onImageError: (() -> Unit)? = null,
     // Player error (decode failure, etc). Distinct from onVideoComplete so callers can
@@ -133,21 +131,18 @@ class MediaPlayerManager(
         activeView.visibility = android.view.View.GONE
         imageView.visibility = android.view.View.GONE
         dropImage()
-        youtubeWebView?.visibility = android.view.View.VISIBLE
-
         exoPlayer?.stop()
 
-        youtubeWebView?.apply {
-            com.remotedisplay.player.util.WebViewSupport.configure(this, "YouTube")
-            setBackgroundColor(android.graphics.Color.BLACK)
+        val showing = web?.show("YouTube") { wv ->
+            wv.setBackgroundColor(android.graphics.Color.BLACK)
             // Load via an embed wrapper with a valid youtube.com origin (Error 153 fix).
             // #129: initial mute comes from the per-item flag (no longer hardcoded).
             val html = com.remotedisplay.player.util.WebViewSupport.youtubeEmbedHtml(embedUrl, youtubeMuted)
-            if (html != null) loadDataWithBaseURL(com.remotedisplay.player.util.WebViewSupport.EMBED_BASE, html, "text/html", "UTF-8", null)
-            else loadUrl(embedUrl)
+            if (html != null) wv.loadDataWithBaseURL(com.remotedisplay.player.util.WebViewSupport.EMBED_BASE, html, "text/html", "UTF-8", null)
+            else wv.loadUrl(embedUrl)
         }
         // No reliable on-screen signal from inside the embed: the video counts from here.
-        onShowing?.invoke()
+        if (showing == true) onShowing?.invoke()
     }
 
     // #129: live mute for the YouTube embed via the IFrame API postMessage bridge
@@ -159,7 +154,7 @@ class MediaPlayerManager(
         val js = "(function(){try{var f=document.querySelector('iframe');" +
             "if(f&&f.contentWindow){f.contentWindow.postMessage(" +
             "JSON.stringify({event:'command',func:'$func',args:[]}),'*');}}catch(e){}})()"
-        youtubeWebView?.let { wv -> wv.post { try { wv.evaluateJavascript(js, null) } catch (_: Throwable) {} } }
+        web?.webView?.let { wv -> wv.post { try { wv.evaluateJavascript(js, null) } catch (_: Throwable) {} } }
     }
 
     // Fullscreen widget render (single-zone / "fullscreen" layouts). Reuses the
@@ -171,17 +166,12 @@ class MediaPlayerManager(
         activeView.visibility = android.view.View.GONE
         imageView.visibility = android.view.View.GONE
         dropImage()
-        youtubeWebView?.visibility = android.view.View.VISIBLE
-
         exoPlayer?.stop()
 
-        youtubeWebView?.apply {
-            com.remotedisplay.player.util.WebViewSupport.configure(this, "Widget")
-            loadUrl(url)
-        }
+        val showing = web?.show("Widget") { it.loadUrl(url) }
         showGen++
         // No reliable on-screen signal from inside a WebView: the widget counts from here.
-        onShowing?.invoke()
+        if (showing == true) onShowing?.invoke()
     }
 
     fun playVideoFromUrl(url: String, muted: Boolean = false) {
@@ -192,7 +182,7 @@ class MediaPlayerManager(
         activeView.visibility = android.view.View.VISIBLE
         imageView.visibility = android.view.View.GONE
         dropImage()
-        youtubeWebView?.visibility = android.view.View.GONE
+        web?.hide()
 
         exoPlayer?.apply {
             volume = if (muted || wallMute) 0f else 1f
@@ -209,7 +199,7 @@ class MediaPlayerManager(
 
         activeView.visibility = android.view.View.GONE
         imageView.visibility = android.view.View.VISIBLE
-        youtubeWebView?.visibility = android.view.View.GONE
+        web?.hide()
 
         exoPlayer?.stop()
         val gen = ++showGen
@@ -242,7 +232,7 @@ class MediaPlayerManager(
         activeView.visibility = android.view.View.VISIBLE
         imageView.visibility = android.view.View.GONE
         dropImage()
-        youtubeWebView?.visibility = android.view.View.GONE
+        web?.hide()
 
         exoPlayer?.apply {
             volume = if (muted || wallMute) 0f else 1f
@@ -260,7 +250,7 @@ class MediaPlayerManager(
 
         activeView.visibility = android.view.View.GONE
         imageView.visibility = android.view.View.VISIBLE
-        youtubeWebView?.visibility = android.view.View.GONE
+        web?.hide()
 
         exoPlayer?.stop()
 
@@ -304,12 +294,17 @@ class MediaPlayerManager(
         showGen++
         exoPlayer?.stop()
         dropImage()
-        youtubeWebView?.loadUrl("about:blank")
-        youtubeWebView?.visibility = android.view.View.GONE
+        web?.hide()
         currentType = MediaType.NONE
     }
 
+    /** Ref 53: memory is low, give up what isn't on screen. */
+    fun trimMemory() { web?.trim() }
+
     fun release() {
+        showGen++
+        web?.close()
+        dropImage()
         exoPlayer?.release()
         exoPlayer = null
     }

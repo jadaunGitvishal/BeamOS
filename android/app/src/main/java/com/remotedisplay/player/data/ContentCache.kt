@@ -6,6 +6,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -37,7 +39,52 @@ class ContentCache(
     // evicted until back above it. Defaults to 500 MB; MainActivity can override it from
     // the "content_cache_min_free_mb" pref for field tuning.
     private val minFreeBytes: Long = CacheEviction.DEFAULT_MIN_FREE_BYTES,
+    private val usableSpace: (File) -> Long = { it.usableSpace },
 ) {
+    // Ref 53: a file that a playlist needs ([protectedIds]) may use the space down to this.
+    private val neededMinFreeBytes = minOf(minFreeBytes, CacheEviction.NEEDED_MIN_FREE_BYTES)
+    private fun limitFor(contentId: String) = if (contentId in protectedIds) neededMinFreeBytes else minFreeBytes
+
+    companion object {
+        private const val DIR = "content_cache"
+        private const val PARTIAL = ".partial-"
+        private const val SRC = ".src-"
+        // While downloading a file of unknown size: how often the free space is checked.
+        private const val CHECK_EVERY_BYTES = 4L * 1024 * 1024
+
+        // Ref 53: shared by every instance, because downloads of a player screen that was
+        // recreated go on while the new one starts. [lock] guards [running] and every deletion
+        // that makes room; [running] is scratch file path -> size of the file being fetched
+        // (0 = unknown), so parallel downloads don't count on the same free space.
+        private val lock = Any()
+        private val running = HashMap<String, Long>()
+
+        // One lock per content file, so the proactive prefetch loop and the reactive "play now"
+        // path never run two downloads of the SAME content at once (they used to race on the
+        // scratch file - each FileOutputStream truncates it - so under a slow link neither ever
+        // finished). Interned for the life of the process; the set is bounded by distinct
+        // content ever fetched on this device (tens-hundreds), so it is not worth evicting.
+        private val downloadLocks = ConcurrentHashMap<String, Any>()
+
+        /** Bytes the stored content takes, downloads in progress included. */
+        fun usedBytes(context: Context): Long = File(context.filesDir, DIR).listFiles()?.sumOf { it.length() } ?: 0L
+    }
+
+    // Ref 53: files that didn't fit. [need] is the size as far as it is known, [blocked] whether
+    // the last try was refused for lack of space, [reported] whether the dashboard was told.
+    private class NoRoom(val filepath: String?, var need: Long, var blocked: Boolean = false, var reported: Boolean = false)
+    private class NoRoomException : java.io.IOException("not enough storage")
+    private val noRoom = ConcurrentHashMap<String, NoRoom>()
+
+    /**
+     * Ref 53: called (on the download thread) when a file doesn't fit: filename, bytes needed,
+     * bytes free. Returns whether the report went out; if not it is called again at the next
+     * try. Once per file until it is stored.
+     */
+    @Volatile var onNoRoom: ((String, Long, Long) -> Boolean)? = null
+
+    /** Whether the last download of [contentId] was refused because it doesn't fit. */
+    fun isOutOfRoom(contentId: String): Boolean = noRoom[contentId]?.blocked == true
 
     /**
      * Ref 39: content ids that are never evicted, whoever asks for space: everything the
@@ -45,14 +92,8 @@ class ContentCache(
      */
     @Volatile var protectedIds: Set<String> = emptySet()
 
-    private val cacheDir = File(context.filesDir, "content_cache").also { it.mkdirs() }
+    private val cacheDir = File(context.filesDir, DIR).also { it.mkdirs() }
 
-    // One lock per content id, so the proactive prefetch loop and the reactive "play now"
-    // path never run two downloads of the SAME content at once (they used to race on the
-    // scratch file - each FileOutputStream truncates it - so under a slow link neither ever
-    // finished). Interned for the life of the process; the set is bounded by distinct
-    // content ever fetched on this device (tens-hundreds), so it is not worth evicting.
-    private val downloadLocks = ConcurrentHashMap<String, Any>()
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.MINUTES)
@@ -60,7 +101,7 @@ class ContentCache(
 
     // Sidecar holding the server filepath a cached copy came from. Dot-prefixed and not
     // starting with the content id, so the startsWith(contentId) lookups never see it.
-    private fun srcFile(contentId: String) = File(cacheDir, ".src-$contentId")
+    private fun srcFile(contentId: String) = File(cacheDir, SRC + contentId)
     private fun storedSrc(contentId: String): String? =
         srcFile(contentId).takeIf { it.exists() }?.let { runCatching { it.readText() }.getOrNull() }
 
@@ -127,7 +168,7 @@ class ContentCache(
     fun downloadContent(serverUrl: String, contentId: String, filename: String, filepath: String? = null, fileSize: Long = 0): File? {
         // Serialize downloads of the same content (see downloadLocks). A caller that was
         // waiting behind another almost always finds the file already fetched.
-        synchronized(downloadLocks.computeIfAbsent(contentId) { Any() }) {
+        synchronized(downloadLocks.computeIfAbsent(File(cacheDir, contentId).path) { Any() }) {
             getCachedFile(contentId, filepath, fileSize)?.let { return it }
             return downloadContentLocked(serverUrl, contentId, filename, filepath, fileSize)
         }
@@ -145,8 +186,13 @@ class ContentCache(
         // it and threw FileDataSourceException past the downloaded bytes, and PlaylistController
         // fell into a "Playback error, retry" loop instead of showing the clean
         // "Downloading <file>..." status (which only fires when getCachedFile() returns null).
-        val partFile = File(cacheDir, ".partial-$contentId")
+        val partFile = File(cacheDir, PARTIAL + contentId)
+        // Ref 53: what an earlier try learned about this same file, e.g. its size.
+        val earlier = noRoom[contentId]?.takeIf { it.filepath == filepath }
+        val size = if (fileSize > 0) fileSize else earlier?.need ?: 0L
         try {
+            if (!reserve(partFile, contentId, size)) { refused(contentId, filename, filepath, size); return null }
+            earlier?.blocked = false
             val url = "${serverUrl}/api/content/${contentId}/file"
             val request = Request.Builder().url(url).build()
             val response = client.newCall(request).execute()
@@ -160,10 +206,16 @@ class ContentCache(
             // Content-Length lets us detect a connection that drops mid-transfer -
             // without it, a truncated scratch file could still be renamed into place.
             val expectedLength = response.body?.contentLength()?.takeIf { it >= 0 }
+            if (expectedLength != null && expectedLength > size && !reserve(partFile, contentId, expectedLength)) {
+                response.close()
+                refused(contentId, filename, filepath, expectedLength)
+                return null
+            }
 
             response.body?.byteStream()?.use { input ->
                 FileOutputStream(partFile).use { output ->
-                    input.copyTo(output)
+                    if (expectedLength != null) input.copyTo(output)
+                    else copyWhileRoom(input, output, partFile, contentId)
                 }
             }
 
@@ -209,12 +261,18 @@ class ContentCache(
             if (!filepath.isNullOrEmpty()) runCatching { srcFile(contentId).writeText(filepath) }
             else srcFile(contentId).delete()
 
+            noRoom.remove(contentId)
             Log.i("ContentCache", "Stored $contentId (${filepath ?: "?"}, ${finalFile.length()} bytes)")
             // Ref 39: the cache just grew - reclaim space if we've dropped below the floor.
             // keepIds protects the file we just fetched from being the one evicted.
             enforceStorageLimit(keepIds = setOf(contentId))
             try { onStored?.invoke(contentId, filepath) } catch (t: Throwable) { Log.w("ContentCache", "onStored: ${t.message}") }
             return finalFile
+        } catch (e: NoRoomException) {
+            val got = partFile.length()
+            partFile.delete()
+            refused(contentId, filename, filepath, got + CHECK_EVERY_BYTES)
+            return null
         } catch (e: Exception) {
             Log.e("ContentCache", "Download error: ${e.message}")
             // Interrupted / failed transfer: drop the scratch file so a retry starts clean
@@ -222,11 +280,117 @@ class ContentCache(
             // is no resume logic that would reuse it.
             partFile.delete()
             return null
+        } finally {
+            synchronized(lock) { running.remove(partFile.path) }
         }
     }
 
+    // For a server that doesn't send the size: stop at the free-space limit.
+    private fun copyWhileRoom(input: InputStream, output: OutputStream, partFile: File, contentId: String) {
+        val buffer = ByteArray(64 * 1024)
+        var sinceCheck = 0L
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) return
+            output.write(buffer, 0, n)
+            sinceCheck += n
+            if (sinceCheck < CHECK_EVERY_BYTES) continue
+            sinceCheck = 0
+            if (!reserve(partFile, contentId, 0)) throw NoRoomException()
+        }
+    }
+
+    // Ref 53: register the download of [size] bytes (0 = unknown) into [partFile] if it fits
+    // above its free-space limit ([limitFor]), next to what the other running downloads still have to write.
+    private fun reserve(partFile: File, contentId: String, size: Long): Boolean = synchronized(lock) {
+        val others = running.entries
+            .filter { it.key != partFile.path && File(it.key).parentFile == cacheDir }
+            .sumOf { (path, total) -> (total - File(path).length()).coerceAtLeast(0) }
+        val fits = makeRoom(others + (size - partFile.length()).coerceAtLeast(0), contentId)
+        if (fits) running[partFile.path] = size
+        fits
+    }
+
+    // Free unused files until [need] bytes for [contentId] fit above [minFreeBytes]. If they
+    // don't, its own limit decides. Nothing is deleted when even deleting every unused file
+    // wouldn't be enough for that: the files may be wanted again.
+    private fun makeRoom(need: Long, contentId: String): Boolean {
+        fun above(limit: Long) = if (need > Long.MAX_VALUE - limit) Long.MAX_VALUE else limit + need
+        val target = above(minFreeBytes)
+        val required = above(limitFor(contentId))
+        if (freeBytes() >= target) return true
+        removeLeftovers()
+        val free = freeBytes()
+        val keep = protectedIds + contentId
+        val unused = storedEntries().filter { it.contentId !in keep }
+        if (free + unused.sumOf { it.sizeBytes } < required) return false
+        CacheEviction.plan(unused, free, target).forEach { deleteStored(it) }
+        return freeBytes() >= required
+    }
+
+    private fun refused(contentId: String, filename: String, filepath: String?, need: Long) {
+        val entry = noRoom[contentId]?.takeIf { it.filepath == filepath } ?: NoRoom(filepath, need).also { noRoom[contentId] = it }
+        entry.need = need
+        entry.blocked = true
+        val free = freeBytes()
+        Log.w("ContentCache", "Not enough storage for $filename: needs ${mb(need)}MB, ${mb(free)}MB free, ${mb(limitFor(contentId))}MB kept free")
+        if (entry.reported) return
+        entry.reported = try { onNoRoom?.invoke(filename, need, free) == true } catch (t: Throwable) { false }
+    }
+
+    /**
+     * Ref 53: delete what interrupted downloads left behind: scratch files, and the records of
+     * content that isn't stored. Files of a running download are left alone. Returns the bytes freed.
+     */
+    fun removeLeftovers(): Long = synchronized(lock) {
+        val names = cacheDir.list() ?: return 0L
+        val stored = names.filter { !it.startsWith(".") }
+        fun isRunning(contentId: String) = running.containsKey(File(cacheDir, PARTIAL + contentId).path)
+        var freed = 0L
+        for (name in names) {
+            val leftover = when {
+                name.startsWith(PARTIAL) -> !isRunning(name.removePrefix(PARTIAL))
+                name.startsWith(SRC) -> name.removePrefix(SRC).let { id -> !isRunning(id) && stored.none { it.startsWith(id) } }
+                else -> false
+            }
+            if (!leftover) continue
+            val file = File(cacheDir, name)
+            val bytes = file.length()
+            if (file.delete()) freed += bytes
+        }
+        if (freed > 0) Log.i("ContentCache", "Removed ${mb(freed)}MB left by interrupted downloads")
+        freed
+    }
+
+    /**
+     * Ref 53: "Clear cache" from the dashboard. Deletes every stored file that neither the
+     * current nor the kept playlist needs ([protectedIds]). Returns the bytes freed.
+     */
+    fun clearUnused(): Long = synchronized(lock) {
+        var freed = removeLeftovers()
+        for (e in storedEntries()) {
+            // Read again for each file: a new playlist may arrive meanwhile.
+            if (e.contentId in protectedIds) continue
+            deleteStored(e.contentId)
+            freed += e.sizeBytes
+        }
+        Log.i("ContentCache", "Cleared ${mb(freed)}MB of unused content")
+        freed
+    }
+
+    private fun storedEntries(): List<CacheEviction.Entry> =
+        cacheDir.listFiles()?.filter { it.isFile && !it.name.startsWith(".") }
+            ?.map { CacheEviction.Entry(it.nameWithoutExtension, it.length(), it.lastModified()) } ?: emptyList()
+
+    // Unlike [deleteContent] this leaves a running download of the content alone.
+    private fun deleteStored(contentId: String) {
+        if (contentId.isEmpty()) return
+        cacheDir.listFiles { _, name -> name.startsWith(contentId) || name == SRC + contentId }?.forEach { it.delete() }
+    }
+
     fun deleteContent(contentId: String) {
-        cacheDir.listFiles { _, name -> name.startsWith(contentId) || name == ".partial-$contentId" || name == ".src-$contentId" }
+        noRoom.remove(contentId)
+        cacheDir.listFiles { _, name -> name.startsWith(contentId) || name == PARTIAL + contentId || name == SRC + contentId }
             ?.forEach { it.delete() }
         Log.i("ContentCache", "Deleted cached content: $contentId")
     }
@@ -235,18 +399,14 @@ class ContentCache(
         cacheDir.listFiles()?.forEach { it.delete() }
     }
 
-    fun getCacheSize(): Long {
-        return cacheDir.listFiles()?.sumOf { it.length() } ?: 0L
-    }
-
     /** Bytes free on the filesystem that holds the cache dir. */
-    fun freeBytes(): Long = cacheDir.usableSpace
+    fun freeBytes(): Long = usableSpace(cacheDir)
 
     /**
      * Ref 39: storage/cache auto-clearing.
      *
      * If free storage has dropped below [minFreeBytes], delete cached content files in
-     * least-recently-used order (via [deleteContent]) until free space is back above the
+     * least-recently-used order (via [deleteStored]) until free space is back above the
      * threshold, or nothing evictable is left. A no-op when there's headroom, so it's
      * cheap to call after every download and on every playlist sync.
      *
@@ -254,17 +414,12 @@ class ContentCache(
      *   in addition to [protectedIds].
      * @return number of cache entries purged.
      */
-    @Synchronized
-    fun enforceStorageLimit(keepIds: Set<String> = emptySet()): Int {
+    fun enforceStorageLimit(keepIds: Set<String> = emptySet()): Int = synchronized(lock) {
         val free = freeBytes()
         if (free >= minFreeBytes) return 0
 
-        // Skip in-progress downloads (.partial-<id>): they're not a finished cache entry, and
-        // evicting one would delete a file that's actively being written.
-        val files = cacheDir.listFiles()?.filter { it.isFile && !it.name.startsWith(".partial-") && !it.name.startsWith(".src-") } ?: return 0
-        val entries = files.map {
-            CacheEviction.Entry(it.nameWithoutExtension, it.length(), it.lastModified())
-        }
+        // Finished files only: downloads in progress and their records are never evicted.
+        val entries = storedEntries()
         val victims = CacheEviction.plan(
             entries,
             currentFreeBytes = free,
@@ -283,7 +438,7 @@ class ContentCache(
         val sizeById = entries.associateBy({ it.contentId }, { it.sizeBytes })
         for (id in victims) {
             val kb = (sizeById[id] ?: 0L) / 1024
-            deleteContent(id) // existing method
+            deleteStored(id)
             Log.i("ContentCache", "Purged LRU cache entry: $id (~${kb}KB reclaimed)")
         }
 
