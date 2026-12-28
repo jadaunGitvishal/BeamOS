@@ -46,7 +46,7 @@ router.get('/', asyncHandler(async (req, res) => {
   const offset = parseInt(req.query.offset) || 0;
   const devices = await db.prepare(`
     SELECT d.*,
-      t.battery_level, t.battery_charging, t.storage_free_mb, t.storage_total_mb,
+      t.battery_level, t.battery_charging, t.storage_free_mb, t.storage_total_mb, t.content_cache_mb,
       t.ram_free_mb, t.ram_total_mb, t.wifi_ssid, t.wifi_rssi, t.uptime_seconds,
       t.cpu_usage, t.battery_temperature_c, t.latitude, t.longitude,
       s.filepath as screenshot_path, s.captured_at as screenshot_at,

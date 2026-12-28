@@ -11,6 +11,7 @@ const GROUP_COMMANDS = [
   { type: "screen_off" },
   { type: "launch" },
   { type: "update" },
+  { type: "clear_cache" },
   { type: "reboot", destructive: true },
   { type: "shutdown", destructive: true },
 ];
@@ -19,6 +20,7 @@ const CMD_LABEL_KEY = {
   screen_off: "dashboard.cmd.screen_off",
   launch: "dashboard.cmd.restart_app",
   update: "dashboard.cmd.check_update",
+  clear_cache: "dashboard.cmd.clear_cache",
   reboot: "dashboard.cmd.reboot",
   shutdown: "dashboard.cmd.shutdown",
 };
@@ -995,6 +997,14 @@ function attachGroupHandlers(groupsWithDevices, allDevices) {
           e.target.value = "";
           return;
         }
+      }
+
+      if (
+        type === "clear_cache" &&
+        !confirm(t("dashboard.confirm_clear_cache", { n: count, group: groupName }))
+      ) {
+        e.target.value = "";
+        return;
       }
 
       try {

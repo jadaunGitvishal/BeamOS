@@ -27,9 +27,9 @@
         android:visibility="gone"
         android:contentDescription="Display content" />
 
-    <!-- WebView for YouTube embeds -->
-    <WebView
-        android:id="@+id/youtubeWebView"
+    <!-- Full-screen widgets and YouTube: WebStage adds the WebView when it is needed -->
+    <FrameLayout
+        android:id="@+id/webHost"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:visibility="gone" />

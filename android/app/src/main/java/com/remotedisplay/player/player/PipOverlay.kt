@@ -40,7 +40,7 @@ class PipOverlay(
     // pipLayout aligned with the content is applied in MainActivity). Both are nullable so
     // the overlay stays constructable without them.
     private val rootView: View? = null,
-    private val youtubeWebView: WebView? = null,
+    private val webHost: View? = null,
     private val log: (level: String, message: String) -> Unit = { _, _ -> }
 ) {
     private val handler = Handler(Looper.getMainLooper())
@@ -52,7 +52,7 @@ class PipOverlay(
      * #109 debug flag (default OFF — no behavior change in prod). When on, [show] paints the
      * box solid magenta with a magenta border and renders the media ON TOP, so the BOX itself
      * is visible even if media never loads; it then posts a one-shot Runnable that logs the
-     * geometry/visibility of the box, pipLayout, rootView and the YouTube WebView over
+     * geometry/visibility of the box, pipLayout, rootView and the full-screen web view over
      * device:log tag "pip" — enough to tell surface-occlusion (1) from orientation (2) from
      * a measure/visibility (3) failure. Toggled via device:command {type:"pip_debug"}.
      */
@@ -110,7 +110,7 @@ class PipOverlay(
             val mediaLp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
             if (type == "web") {
                 val wv = WebView(context)
-                WebViewSupport.configure(wv, "PiP")
+                WebViewSupport.configure(wv, "PiP") { gone -> if (gone === webView) clear(null) }
                 // Mute web audio by default: deny autoplay-with-gesture so audio can't start.
                 try { wv.settings.mediaPlaybackRequiresUserGesture = true } catch (_: Throwable) {}
                 wv.setBackgroundColor(Color.TRANSPARENT)
@@ -207,7 +207,7 @@ class PipOverlay(
         try { timer?.let { handler.removeCallbacks(it) } } catch (_: Throwable) {}
         timer = null
         current = null
-        try { webView?.apply { stopLoading(); loadUrl("about:blank"); destroy() } } catch (_: Throwable) {}
+        webView?.let { WebViewSupport.release(it) }
         webView = null
         try { pipLayout.removeAllViews(); pipLayout.visibility = View.GONE } catch (_: Throwable) {}
     }
@@ -250,7 +250,7 @@ class PipOverlay(
                     log("info", "pip dbg root rot=${it.rotation} tx=${it.translationX} " +
                         "ty=${it.translationY} sx=${it.scaleX} hwAccel=${it.isHardwareAccelerated}")
                 }
-                youtubeWebView?.let {
+                webHost?.let {
                     val yr = Rect()
                     val yv = it.getGlobalVisibleRect(yr)
                     log("info", "pip dbg youtube vis=${it.visibility} globalRect=$yr($yv)")

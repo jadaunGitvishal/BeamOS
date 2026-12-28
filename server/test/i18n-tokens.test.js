@@ -28,3 +28,12 @@ test('i18n: apitoken.* keys have full parity across all 5 locales (drift fails C
     assert.deepEqual(extra, [], `${loc}.js has apitoken keys not in en: ${extra.join(', ')}`);
   }
 });
+
+test('i18n: the Ref 53 storage and "Clear cache" texts exist in every language', () => {
+  const keys = ['dashboard.cmd.clear_cache', 'dashboard.confirm_clear_cache', 'device.info.content_storage',
+    'device.cache.clear', 'device.cache.hint', 'device.cache.confirm', 'device.cache.sent'];
+  for (const loc of [...LOCALES, 'it', 'hi']) {
+    const text = fs.readFileSync(path.join(I18N_DIR, loc + '.js'), 'utf8');
+    for (const k of keys) assert.match(text, new RegExp(`['"]${k.replace(/\./g, '\\.')}['"]\\s*:`), `${loc}.js: ${k}`);
+  }
+});

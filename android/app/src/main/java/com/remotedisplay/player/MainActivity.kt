@@ -34,6 +34,7 @@ import com.remotedisplay.player.player.PlaylistSwitcher
 import com.remotedisplay.player.player.PipOverlay
 import com.remotedisplay.player.player.ScheduleEval
 import com.remotedisplay.player.player.WallController
+import com.remotedisplay.player.player.WebStage
 import com.remotedisplay.player.player.ZoneManager
 import com.remotedisplay.player.remote.ScreenshotCapture
 import com.remotedisplay.player.remote.TouchInjector
@@ -50,6 +51,8 @@ class MainActivity : AppCompatActivity() {
         // While the previous playlist is kept: how often schedules are looked at again (a
         // finished download is acted on at once).
         private const val HOLD_CHECK_MS = 30_000L
+        // How long an item that doesn't fit in the storage waits before it is tried again.
+        private const val NO_ROOM_RETRY_MS = 60_000L
     }
 
     private lateinit var config: ServerConfig
@@ -184,6 +187,11 @@ class MainActivity : AppCompatActivity() {
         val minFreeMb = prefs.getInt("content_cache_min_free_mb", 0)
         contentCache = if (minFreeMb > 0) ContentCache(this, minFreeMb.toLong() * 1024 * 1024) else ContentCache(this)
         contentCache.onStored = { id, path -> handler.post { onFileStored(id, path) } }
+        contentCache.onNoRoom = { name, need, free ->
+            val mb = 1024L * 1024
+            wsService?.trySendDeviceEvent("storage_full", "$name needs ${(need + mb - 1) / mb} MB, ${free / mb} MB free") == true
+        }
+        thread { contentCache.removeLeftovers() }
         switcher = PlaylistSwitcher(state = { payloadState(it) }, save = { latest, previous -> config.savePlaylists(latest, previous) })
         screenshotCapture = ScreenshotCapture()
         touchInjector = TouchInjector()
@@ -206,7 +214,7 @@ class MainActivity : AppCompatActivity() {
         // Hide player controls
         playerView.useController = false
 
-        val youtubeWebView = findViewById<android.webkit.WebView>(R.id.youtubeWebView)
+        val webHost = findViewById<FrameLayout>(R.id.webHost)
 
         // #109 fix (1): the PiP layer must render ABOVE the YouTube WebView's video plane.
         // As the last child of rootLayout it sat in the SAME compositing band as the WebView
@@ -240,8 +248,8 @@ class MainActivity : AppCompatActivity() {
         }.start()
 
         // #109: PiP overlay layer. Reports show/clear over device:log (tag "pip"); rootView +
-        // youtubeWebView are passed for pipDebug geometry logging only.
-        pipOverlay = PipOverlay(this, pipLayout, rootView, youtubeWebView) { level, message ->
+        // webHost are passed for pipDebug geometry logging only.
+        pipOverlay = PipOverlay(this, pipLayout, rootView, webHost) { level, message ->
             wsService?.sendLog("pip", level, message)
         }
 
@@ -306,7 +314,7 @@ class MainActivity : AppCompatActivity() {
             context = this,
             playerView = playerView,
             imageView = imageView,
-            youtubeWebView = youtubeWebView,
+            web = WebStage(webHost, this),
             onVideoComplete = { playlistController.onVideoComplete() },
             onVideoError = { playlistController.onPlaybackError() },
             onLiveStreamStarted = { playlistController.onLiveStreamStarted() },
@@ -377,7 +385,7 @@ class MainActivity : AppCompatActivity() {
     // fixed-landscape hardware (Fire TV, Android TV and most signage sticks ignore
     // setRequestedOrientation - they can't physically rotate the panel). Resizes
     // rootView to the rotated dimensions, recenters, and rotates. Covers single-zone
-    // (playerView/imageView/youtubeWebView) and multi-zone (ZoneManager renders into
+    // (playerView/imageView/webHost) and multi-zone (ZoneManager renders into
     // the same rootView). Values mirror the dashboard: landscape / portrait /
     // landscape-flipped / portrait-flipped.
     private fun applyOrientation(orientation: String) {
@@ -627,6 +635,7 @@ class MainActivity : AppCompatActivity() {
                 "refresh" -> {
                     wsService?.connect()
                 }
+                "clear_cache" -> clearUnusedContent()
                 // #109 debug: toggle the PiP magenta-box + geometry logging (default off).
                 // device:command {type:"pip_debug", payload:{enabled:true}}.
                 "pip_debug" -> {
@@ -897,6 +906,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // Ref 53: "Clear cache" in the dashboard. While it isn't known what this display needs
+    // (nothing received or restored yet, or suspended), nothing is deleted.
+    private fun clearUnusedContent() {
+        if (switcher.latest == null || PlaylistSwitcher.isSuspended(switcher.latest)) {
+            Log.w("MainActivity", "clear_cache ignored: no playlist known")
+            wsService?.sendDeviceEvent("cache_clear_skipped")
+            return
+        }
+        thread {
+            val freed = contentCache.clearUnused()
+            wsService?.sendDeviceEvent("cache_cleared", "${freed / (1024 * 1024)} MB")
+            wsService?.sendTelemetryNow()
+        }
+    }
+
     private fun payloadState(data: JSONObject): PayloadState {
         val tz = timezoneOf(data)
         val now = System.currentTimeMillis()
@@ -973,6 +997,8 @@ class MainActivity : AppCompatActivity() {
                             downloaded = true
                             break
                         }
+                        // Ref 53: it doesn't fit. Tried again at the next sync, without the network.
+                        if (contentCache.isOutOfRoom(contentId)) break
                         Log.w("MainActivity", "Download attempt $attempt failed for $filename")
                         if (attempt < 3) Thread.sleep(2000L * attempt)
                     }
@@ -983,6 +1009,7 @@ class MainActivity : AppCompatActivity() {
             // Ref 39: also when nothing new was downloaded (e.g. another app filled the disk).
             // Everything the current and the kept playlist need is in contentCache.protectedIds.
             contentCache.enforceStorageLimit()
+            com.remotedisplay.player.util.WebCache.keepBounded(applicationContext)
 
             handler.post { resumePlayback() }
         }
@@ -1057,7 +1084,7 @@ class MainActivity : AppCompatActivity() {
             // and keep the status pinned through the periodic re-register (see the flag).
             if (::mediaPlayer.isInitialized) mediaPlayer.stop()
             showingDownloadStatus = true
-            showStatus("Downloading ${item.filename}...")
+            showStatus(if (contentCache.isOutOfRoom(item.contentId)) getString(R.string.not_enough_storage) else "Downloading ${item.filename}...")
             thread {
                 val downloaded = contentCache.downloadContent(config.serverUrl, item.contentId, item.filename, itemPath, item.fileSize)
                 handler.post {
@@ -1068,6 +1095,11 @@ class MainActivity : AppCompatActivity() {
                     if (downloaded != null) {
                         hideStatus()
                         playFile(item, downloaded)
+                    } else if (contentCache.isOutOfRoom(item.contentId)) {
+                        // Ref 53: still waiting, so another item takes over once it is stored.
+                        showingDownloadStatus = true
+                        showStatus(getString(R.string.not_enough_storage))
+                        handler.postDelayed({ if (gen == playGen) playlistController.next() }, NO_ROOM_RETRY_MS)
                     } else {
                         showStatus("Download failed: ${item.filename}")
                         handler.postDelayed({ if (gen == playGen) playlistController.next() }, 3000)
@@ -1373,6 +1405,24 @@ class MainActivity : AppCompatActivity() {
         handler.post { zoneManager?.relayout() }
     }
 
+    // Ref 53: memory is low (or the player is in the background). What is on screen stays.
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        releaseHidden("trim $level")
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        releaseHidden("low memory")
+    }
+
+    private fun releaseHidden(why: String) {
+        if (!::mediaPlayer.isInitialized) return // closed before the player was set up
+        Log.i("MainActivity", "Releasing what isn't on screen ($why)")
+        mediaPlayer.trimMemory()
+        introScreen.trimMemory()
+    }
+
     override fun onDestroy() {
         remoteStreaming = false
         handler.removeCallbacks(holdCheck)
@@ -1383,6 +1433,7 @@ class MainActivity : AppCompatActivity() {
         if (::pipOverlay.isInitialized) pipOverlay.clear(null) // #109: tear down overlay WebView
         if (::mediaPlayer.isInitialized) {
             stopScreenshotStreaming()
+            stopFullScreen() // else the playlist's timers would go on without a screen
             mediaPlayer.release()
         }
         if (bound) {

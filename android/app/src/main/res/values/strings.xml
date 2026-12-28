@@ -6,4 +6,5 @@
     <string name="waiting_for_content">Waiting for content…</string>
     <string name="content_unavailable">Content unavailable</string>
     <string name="nothing_playable">The scheduled content can\'t play on this display</string>
+    <string name="not_enough_storage">Not enough storage on this display</string>
 </resources>

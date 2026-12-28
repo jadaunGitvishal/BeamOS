@@ -127,9 +127,9 @@ function send(userId, deviceId, data) {
   });
 }
 
-test('editor, online device: each of the 10 main-app socket types is delivered to the device', async () => {
+test('editor, online device: each of the 11 main-app socket types is delivered to the device', async () => {
   assert.deepEqual([...SOCKET_COMMANDS].sort(), [
-    'enable_system_capture', 'launch', 'reboot', 'request_location', 'screen_off',
+    'clear_cache', 'enable_system_capture', 'launch', 'reboot', 'request_location', 'screen_off',
     'screen_on', 'set_debug', 'settings', 'shutdown', 'update',
   ]);
   for (const type of SOCKET_COMMANDS) {

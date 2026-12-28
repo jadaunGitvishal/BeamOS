@@ -25,6 +25,9 @@ const EVENT_PHRASING = {
   update_started: (m) => 'Software update started' + (m ? ` (${m})` : ''),
   update_installed: (m) => 'Software update installed' + (m ? ` — now on ${m}` : ''),
   update_failed: (m) => 'Software update failed' + (m ? `: ${m}` : ''),
+  storage_full: (m) => 'Not enough storage to download new content' + (m ? `: ${m}` : ''),
+  cache_cleared: (m) => 'Unused stored content cleared' + (m ? ` (${m} freed)` : ''),
+  cache_clear_skipped: () => 'Clear cache skipped: the display has no playlist to compare with',
   app_restarted: (m) => 'Player app restarted' + (m ? ` (${m})` : ''),
 };
 

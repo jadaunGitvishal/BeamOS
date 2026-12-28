@@ -122,3 +122,20 @@ test('a wrong token is still rejected, with a code that says so', async () => {
   assert.equal(s.got.authErrors[0].code, 'invalid_token');
   assert.equal(s.got.registered.length, 0);
 });
+
+// Ref 53: the space a display's stored content takes, from its telemetry.
+test('content_cache_mb is stored; not reported (older app) or not a number stays NULL', async () => {
+  const s = await connect();
+  s.emit('device:register', { pairing_code: String(crypto.randomInt(100000, 1000000)) });
+  await until(() => s.got.registered.length, 5000, 'provisioned');
+  const id = s.got.registered[0].device_id;
+  deviceIds.push(id);
+  const rows = () => db.prepare('SELECT storage_free_mb, content_cache_mb FROM device_telemetry WHERE device_id = ? ORDER BY id').all(id);
+  const sent = [{ content_cache_mb: 812 }, { content_cache_mb: 0 }, {}, { content_cache_mb: 'x' }, { content_cache_mb: -1 }];
+  for (const [i, t] of sent.entries()) {
+    s.emit('device:heartbeat', { device_id: id, telemetry: { storage_free_mb: 100 + i, ...t } });
+    const end = Date.now() + 5000;
+    while ((await rows()).length <= i) { assert.ok(Date.now() < end, 'telemetry stored'); await sleep(25); }
+  }
+  assert.deepEqual((await rows()).map((r) => r.content_cache_mb), [812, 0, null, null, null]);
+});

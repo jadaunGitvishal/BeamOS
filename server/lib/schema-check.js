@@ -173,6 +173,8 @@ const REQUIRED_COLUMNS = [
   // un-migrated DB would fail every telemetry write until repaired. Nullable, no
   // default - EXTRA_TEMPERATURE is absent on some emulators/hardware.
   ['device_telemetry', 'battery_temperature_c', "ALTER TABLE device_telemetry ADD COLUMN battery_temperature_c DOUBLE NULL"],
+  // Ref 53: space used by stored content, also listed in the heartbeat INSERT. NULL = not reported.
+  ['device_telemetry', 'content_cache_mb', "ALTER TABLE device_telemetry ADD COLUMN content_cache_mb INT NULL"],
   // Ref 30: registration-code TTL. The claim + generate paths both read/write
   // expires_at, so an un-migrated DB (table created before this column existed)
   // needs the repair. Nullable - a pre-TTL row with NULL expires_at never expires.

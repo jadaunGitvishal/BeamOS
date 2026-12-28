@@ -78,6 +78,13 @@ class IntroScreen(private val introImageView: ImageView) {
         introImageView.visibility = View.GONE
     }
 
+    /** Ref 53: memory is low. The picture is drawn again for the next video. */
+    fun trimMemory() {
+        if (introImageView.visibility == View.VISIBLE) return
+        introImageView.setImageBitmap(null)
+        cachedBitmap = null
+    }
+
     private fun getOrBuildBitmap(name: String, w: Int, h: Int): Bitmap {
         val size = w to h
         cachedBitmap?.let { if (cachedForName == name && cachedForSize == size) return it }

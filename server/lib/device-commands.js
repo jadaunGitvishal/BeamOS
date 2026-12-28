@@ -6,7 +6,9 @@
 // debugging restrictions + lock task). Handled in MainActivity's onCommand. Stricter gate
 // than the rest: workspace admin or above (canAdminWorkspace) on the target's workspace.
 const LOCKDOWN_COMMANDS = ['enable_kiosk_lockdown', 'disable_kiosk_lockdown'];
-const ALLOWED_COMMANDS = ['screen_on', 'screen_off', 'launch', 'update', 'reboot', 'shutdown', ...LOCKDOWN_COMMANDS];
+// Ref 53: clear_cache makes an Android display delete the stored files that its playlists
+// don't need. Other players and older apps ignore it.
+const ALLOWED_COMMANDS = ['screen_on', 'screen_off', 'launch', 'update', 'reboot', 'shutdown', 'clear_cache', ...LOCKDOWN_COMMANDS];
 
 // Dashboard socket path (ws/dashboardSocket.js dashboard:device-command): exactly the set
 // the main app's device page sends over the socket (frontend/js/views/device-detail.js via
