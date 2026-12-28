@@ -140,6 +140,7 @@ Every deployment secret is read from the process environment in
 - `MYSQL_PASSWORD`
 - `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`
 - `GRAPH_CLIENT_SECRET` (+ tenant/client IDs)
+- `GOOGLE_CLIENT_SECRET`
 - `ENTRA_TENANT_ID` / `ENTRA_API_CLIENT_ID` / `SSO_TENANT_ID` /
   `MICROSOFT_CLIENT_ID` / `GOOGLE_CLIENT_ID` (identifiers, not secrets)
 - `DATA_PLATFORM_S3_ACCESS_KEY_ID` / `DATA_PLATFORM_S3_SECRET_ACCESS_KEY`
