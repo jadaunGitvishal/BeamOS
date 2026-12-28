@@ -1260,7 +1260,7 @@ async function boot() {
   // promise from route handlers/middleware to next(err), which lands here instead of
   // Express's default HTML error page or an uncaught-exception crash.
   app.use((err, req, res, next) => {
-    console.error(`[error] ${req.method} ${req.originalUrl}:`, err);
+    console.error(`[error] ${req.method} ${req.originalUrl}:`, require("./lib/pii-fields").loggable(err));
     if (res.headersSent) return next(err);
     // An exposed error may carry a machine-readable code (e.g. AUDIT_UNAVAILABLE).
     const body = { error: err.expose ? err.message : "Internal server error" };

@@ -125,7 +125,7 @@ async function runActivationNudgeSweep() {
       text: nudgeText(name),
       html: nudgeHtml(name),
     });
-    console.log(`[NUDGE] nudge -> ${u.email}: ${JSON.stringify(r)}`);
+    console.log(`[NUDGE] nudge -> user ${u.id}: ${JSON.stringify(r)}`);
     // Stamp after the send (no retry, same discipline as the welcome email).
     await db.prepare(
       "UPDATE users SET activation_nudge_sent_at = UNIX_TIMESTAMP() WHERE id = ?",

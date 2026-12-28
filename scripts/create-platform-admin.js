@@ -17,8 +17,8 @@
  *   node scripts/create-platform-admin.js admin@example.com admin MyS3curePass! "+91 98765 43210"
  *
  * <mobile> is required. A number typed without "+" gets the server's default
- * country code (FIELD_AUTH_DEFAULT_CC, 91 if unset). The admin can then sign in
- * with either the email or the mobile number.
+ * country code (FIELD_AUTH_DEFAULT_CC, 91 if unset). The admin signs in with the email
+ * and password. The mobile number signs in only with a one-time code.
  *
  * Safe to run only once per email - it refuses to overwrite an existing
  * account. To replace an existing admin, delete their row from the
@@ -27,7 +27,7 @@
 
 const path = require("path");
 const crypto = require("crypto");
-// Never print the arguments: they include the password and the mobile number.
+// Never print the arguments: they include the password and personal data.
 console.log("[debug] script started");
 
 const bcrypt = require(
@@ -40,7 +40,8 @@ console.log("[debug] database module loaded");
 
 const { parseRequiredPhone } = require(path.join(__dirname, "..", "server", "lib", "user-phone"));
 const { duplicateUserError } = require(path.join(__dirname, "..", "server", "lib", "user-phone"));
-const { maskPhone } = require(path.join(__dirname, "..", "server", "lib", "mask"));
+const { write, loggable } = require(path.join(__dirname, "..", "server", "lib", "pii-fields"));
+const { checkPiiKeys } = require(path.join(__dirname, "..", "server", "lib", "pii-key-check"));
 
 const [, , emailArg, nameArg, passwordArg, phoneArg] = process.argv;
 
@@ -69,13 +70,15 @@ Example:
     return 1;
   }
   const phone = parsedPhone.phone;
+  // The same check as a starting server: never write with wrong or missing PII keys.
+  await checkPiiKeys(db);
 
   const existing = await db
     .prepare("SELECT id, role FROM users WHERE email = ?")
     .get(email);
   if (existing) {
     console.error(
-      `A user with email "${email}" already exists (role: ${existing.role}). Refusing to overwrite.`,
+      `A user with this email already exists (ID: ${existing.id}, role: ${existing.role}). Refusing to overwrite.`,
     );
     console.error(
       "If you want to replace them, delete that account from Admin > All Users first, then re-run this script.",
@@ -85,15 +88,16 @@ Example:
 
   const id = crypto.randomUUID();
   const passwordHash = bcrypt.hashSync(password, 10);
-  console.log("[debug] about to insert user:", email);
+  const pii = write("users", { email, phone, name });
+  console.log("[debug] about to insert user:", id);
 
   try {
     await db.prepare(
       `
-    INSERT INTO users (id, email, phone, name, password_hash, auth_provider, role, plan_id, trial_started, trial_plan)
-    VALUES (?, ?, ?, ?, ?, 'local', 'platform_admin', 'enterprise', NULL, NULL)
+    INSERT INTO users (id, ${pii.columns}, password_hash, auth_provider, role, plan_id, trial_started, trial_plan)
+    VALUES (?, ${pii.marks}, ?, 'local', 'platform_admin', 'enterprise', NULL, NULL)
   `,
-    ).run(id, email, phone, name, passwordHash);
+    ).run(id, ...pii.values, passwordHash);
   } catch (e) {
     const dup = duplicateUserError(e);
     if (dup) {
@@ -108,12 +112,11 @@ Example:
   console.log(`
 Platform admin created successfully.
 
-  Email:  ${email}
-  Mobile: ${maskPhone(phone)}
-  Name:   ${name}
-  Role:   platform_admin
+  User ID: ${id}
+  Role:    platform_admin
 
-You can now log in at your BeamOS URL with this email and this password.
+You can now log in at your BeamOS URL with this email and password. The mobile
+number signs in only with a one-time code.
 
 IMPORTANT: make sure DISABLE_REGISTRATION=true is set as an environment
 variable on your server, so no one else can ever self-register.
@@ -123,4 +126,4 @@ variable on your server, so no one else can ever self-register.
 
 main()
   .then((code) => db.close().finally(() => process.exit(code)))
-  .catch((e) => { console.error("FATAL:", e); process.exit(1); });
+  .catch((e) => { console.error("FATAL:", loggable(e)); process.exit(1); });

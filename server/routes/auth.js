@@ -4,6 +4,7 @@ const bcrypt = require("bcryptjs");
 const https = require("https");
 const { v4: uuidv4 } = require("uuid");
 const googleOAuth = require("../lib/google-oauth");
+const piiFields = require("../lib/pii-fields");
 const otp = require("../lib/otp");
 const { disconnectGoogle, GOOGLE_ONLY_SIGN_IN } = require("../lib/google-disconnect");
 const { db } = require("../db/database");
@@ -245,7 +246,8 @@ router.post("/register", asyncHandler(async (req, res) => {
       error: "Public registration is disabled. Contact your administrator.",
     });
   }
-  const { email, password, name, createOrg } = req.body;
+  const { password, name, createOrg } = req.body;
+  const email = typeof req.body.email === "string" ? req.body.email.trim() : req.body.email;
   if (!email || !password)
     return res.status(400).json({ error: "Email and password required" });
   if (password.length < 8)
@@ -280,19 +282,22 @@ router.post("/register", asyncHandler(async (req, res) => {
   // created org-less and lands on the "no workspaces yet" state until an admin
   // assigns them.
   // Audit: a brand-new user owns an org only if it was just created for them.
+  const pii = piiFields.write("users", {
+    email: email.toLowerCase(),
+    phone: parsedPhone.phone,
+    name: name || email.split("@")[0],
+  });
   let created;
   try {
     created = await createAccountTx({
       insertUser: (tx, id, role) => tx.prepare(
         `
-        INSERT INTO users (id, email, phone, name, password_hash, auth_provider, role, plan_id, trial_started, trial_plan)
-        VALUES (?, ?, ?, ?, ?, 'local', ?, ?, ?, ?)
+        INSERT INTO users (id, ${pii.columns}, password_hash, auth_provider, role, plan_id, trial_started, trial_plan)
+        VALUES (?, ${pii.marks}, ?, 'local', ?, ?, ?, ?)
       `,
       ).run(
         id,
-        email.toLowerCase(),
-        parsedPhone.phone,
-        name || email.split("@")[0],
+        ...pii.values,
         passwordHash,
         role,
         plan,
@@ -462,11 +467,12 @@ async function issueSession(req, res, user, extra = {}, { authMethod = "password
 }
 
 // #100: callers have a SELECT * row. Strip password_hash AND the TOTP internals (the
-// encrypted secret + the replay counter), and the Google account ID, so no secret/internal rides in the response
+// encrypted secret + the replay counter), the Google account ID and the encrypted copies of
+// personal data (lib/pii-fields.js), so no secret/internal rides in the response
 // body - "secrets never in responses", same as the API token work.
 function withoutSecrets(user) {
   const { password_hash, totp_secret_enc, totp_last_step, google_id, ...safeUser } = user;
-  return safeUser;
+  return piiFields.withoutCopies(safeUser);
 }
 
 // ==================== TOTP MFA (#100) ====================
@@ -955,13 +961,14 @@ async function googleSignIn(req, res, identity) {
     if (!await canRegister()) return res.status(403).json(REGISTRATION_DISABLED);
     // Phase 1C: user + personal org (when auto-created) + audit row in one transaction;
     // the first account on an install becomes platform_admin (see createAccountTx).
+    const pii = piiFields.write("users", { email, name: name || "", avatar_url: picture || "" });
     let created;
     try {
       created = await createAccountTx({
         insertUser: (tx, id, role) => tx.prepare(
-          `INSERT INTO users (id, email, name, auth_provider, provider_id, google_id, avatar_url, role, plan_id, trial_started, trial_plan)
-           VALUES (?, ?, ?, 'google', ?, ?, ?, ?, 'enterprise', NULL, NULL)`,
-        ).run(id, email, name || "", googleId, googleId, picture || "", role),
+          `INSERT INTO users (id, ${pii.columns}, auth_provider, provider_id, google_id, role, plan_id, trial_started, trial_plan)
+           VALUES (?, ${pii.marks}, 'google', ?, ?, ?, 'enterprise', NULL, NULL)`,
+        ).run(id, ...pii.values, googleId, googleId, role),
         allowOrg: () => config.autoCreateOrgOnSignup,
         auditFields: ({ user: u, role }) => ({
           userId: u.id,
@@ -1234,7 +1241,7 @@ router.post("/microsoft", async (req, res) => {
         return res.status(401).json({ error: "Could not get Microsoft profile" });
       }
 
-      email = (profile.mail || profile.userPrincipalName).toLowerCase();
+      email = (profile.mail || profile.userPrincipalName).trim().toLowerCase();
       name = profile.displayName || "";
       microsoftId = profile.id;
     }
@@ -1271,16 +1278,16 @@ router.post("/microsoft", async (req, res) => {
 
       // Phase 1C: user + personal org (when auto-created) + audit row in one transaction;
       // the first account on an install becomes platform_admin (see createAccountTx).
+      const pii = piiFields.write("users", { email, name });
       const created = await createAccountTx({
         insertUser: (tx, id, role) => tx.prepare(
           `
-          INSERT INTO users (id, email, name, auth_provider, provider_id, role, plan_id, trial_started, trial_plan)
-          VALUES (?, ?, ?, 'microsoft', ?, ?, ?, ?, ?)
+          INSERT INTO users (id, ${pii.columns}, auth_provider, provider_id, role, plan_id, trial_started, trial_plan)
+          VALUES (?, ${pii.marks}, 'microsoft', ?, ?, ?, ?, ?)
         `,
         ).run(
           id,
-          email,
-          name,
+          ...pii.values,
           microsoftId,
           role,
           plan,
@@ -1369,7 +1376,9 @@ router.post("/microsoft", async (req, res) => {
   } catch (err) {
     // Phase 1C: an account / link whose audit row couldn't be written was not created.
     if (err instanceof AuditUnavailableError) return auditUnavailable(res, err);
-    console.error("Microsoft auth error:", err);
+    const dup = isDuplicateKeyError(err) && duplicateUserError(err);
+    if (dup) return res.status(409).json(dup);
+    console.error("Microsoft auth error:", piiFields.loggable(err));
     res.status(401).json({ error: "Microsoft authentication failed" });
   }
 });
@@ -1630,9 +1639,10 @@ router.put("/me", requireAuth, asyncHandler(async (req, res) => {
     }
   }
   if (name) {
+    const pii = piiFields.write("users", { name });
     await db.prepare(
-      "UPDATE users SET name = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?",
-    ).run(name, req.user.id);
+      `UPDATE users SET ${pii.set}, updated_at = UNIX_TIMESTAMP() WHERE id = ?`,
+    ).run(...pii.values, req.user.id);
   }
   if (email_alerts !== undefined) {
     await db.prepare(
@@ -1641,6 +1651,7 @@ router.put("/me", requireAuth, asyncHandler(async (req, res) => {
   }
   if (phoneChange) {
     const { next } = phoneChange;
+    const pii = piiFields.write("users", { phone: next });
     // The audited "before" is read under a row lock in the same transaction as the
     // UPDATE, so concurrent changes are recorded in the order they actually applied.
     let before;
@@ -1648,8 +1659,8 @@ router.put("/me", requireAuth, asyncHandler(async (req, res) => {
       before = await db.transaction(async (tx) => {
         const cur = await tx.prepare("SELECT phone FROM users WHERE id = ? FOR UPDATE").get(req.user.id);
         await tx.prepare(
-          "UPDATE users SET phone = ?, phone_verified_at = NULL, phone_verified_by = NULL, updated_at = UNIX_TIMESTAMP() WHERE id = ?",
-        ).run(next, req.user.id);
+          `UPDATE users SET ${pii.set}, phone_verified_at = NULL, phone_verified_by = NULL, updated_at = UNIX_TIMESTAMP() WHERE id = ?`,
+        ).run(...pii.values, req.user.id);
         return cur ? cur.phone : null;
       })();
     } catch (e) {

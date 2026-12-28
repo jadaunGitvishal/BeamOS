@@ -187,7 +187,7 @@ function sendSignupEmails(user, req) {
         text: welcomeText(name),
         html: welcomeHtml(name),
       });
-      console.log(`[SIGNUP-EMAIL] welcome -> ${email}: ${JSON.stringify(w)}`);
+      console.log(`[SIGNUP-EMAIL] welcome -> user ${user.id}: ${JSON.stringify(w)}`);
 
       if (ADMIN_NOTIFY_TO) {
         const a = await sendEmail({
@@ -205,7 +205,7 @@ function sendSignupEmails(user, req) {
           }),
         });
         console.log(
-          `[SIGNUP-EMAIL] admin-notify (${email}) -> ${ADMIN_NOTIFY_TO}: ${JSON.stringify(a)}`,
+          `[SIGNUP-EMAIL] admin-notify for user ${user.id}: ${JSON.stringify(a)}`,
         );
       } else {
         console.log(

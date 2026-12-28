@@ -138,7 +138,7 @@ code is concerned**. That includes:
 - proof-of-play
 - tickets
 - field-visit photos and locations
-- user names, emails and phones
+- user names, emails and phones (also when encrypted copies exist next to them, §4d)
 - the audit log
 - backups
 
@@ -454,10 +454,11 @@ so no plaintext was printed). The results were identical.
 
 ### 4d. Keys for personal data (`PII_*`)
 
-> **State today:** the keys, the checks and the code
-> ([`lib/pii-crypto.js`](../server/lib/pii-crypto.js)) exist. **No personal data is
-> encrypted with them yet.** Emails, phone numbers and names are still stored as before
-> (§2c).
+> **State today: the readable values still exist.** With the keys set, BeamOS stores an
+> encrypted copy *next to* each readable value. Sign-in, search, screens and exports still
+> use the readable one. So this **doesn't protect personal data yet**: whoever can read the
+> database or a backup can still read it (§2c). Using the copies and removing the readable
+> values are later steps.
 
 These keys are separate from `DATA_ENCRYPTION_KEY`, which keeps its job and its values.
 
@@ -490,6 +491,65 @@ This differs from how MySQL compares the `email` columns today (`utf8mb4_0900_ai
 | Upper or lower case | same | same |
 | Accents (`jose` / `josé`), `ß` / `ss`, full-width letters, invisible characters | **same** | **different** |
 | Space at the start or end | **different** | **same** |
+
+#### What is copied
+
+The list is in [`lib/pii-fields.js`](../server/lib/pii-fields.js):
+
+| Table | Encrypted copy (`<column>_enc`) | Lookup code (`<column>_lookup`) |
+|---|---|---|
+| `users` | `email`, `name`, `phone`, `scim_user_name`, `avatar_url` | `email`, `phone` (unique) |
+| `workspace_invites`, `team_invites` | `email` | `email` |
+| `workspaces` | `billing_contact_email`, `billing_notes` | |
+| `outage_escalations`, `ticket_escalations`, `warranty_alerts` | `recipient_email` | |
+
+Personal data in other places has no copy, for example emails in the audit log and names in
+an organization's name.
+
+- **Keys set:** every save writes the value and its copies in one SQL statement. If a value
+  can't be encrypted, the save fails. Clearing a value clears its copies.
+- **Keys not set:** the copy columns stay empty.
+- **Emails** are trimmed and lowercased whenever they are saved, with or without keys.
+- **Two spellings of one email or number:** the lookup codes are unique for users, so an
+  email that differs from an existing one only by outer spaces, or a number that differs
+  only in how it is written, is refused as already in use.
+
+The columns are added when the server starts, without rebuilding the tables (needs MySQL
+8.0.12 or newer). They are never part of an API response or an export.
+
+#### Copies for existing data
+
+Rows saved before the keys were set have no copies until their next save. To add them:
+
+1. **Back up the database** ([`backup-restore.md`](backup-restore.md)).
+2. Set the keys and start the server once, so that it records them.
+3. In `server/`, with the same settings in the environment:
+
+```bash
+node scripts/encrypt-existing-pii.js            # dry run: counts only, writes nothing
+node scripts/encrypt-existing-pii.js --apply
+node scripts/verify-pii-copies.js               # exit code 0 = every copy is right
+```
+
+The server can keep running. `--apply` locks one row at a time, can be stopped with Ctrl+C,
+and continues when it is run again. It doesn't change `updated_at` or any readable value.
+Both scripts print counts and row IDs only, and refuse to run without the keys this database
+was set up with.
+
+Two things need a person, and `verify` reports them until they are resolved:
+
+- **Users with the same email or number as another user**, once spaces and number format
+  are ignored. They are skipped and listed by ID. Correct one of the accounts, then run
+  `--apply` again.
+- **Values without a lookup code**, such as an old number that isn't a valid phone number.
+  The encrypted copy is written, the code isn't. Correct the number.
+
+If the server ran for a while with an older version or without the copies being written,
+run `--apply` again: the readable value is the right one, and copies that differ from it are
+made again.
+
+`scripts/create-platform-admin.js` and `server/scripts/migrate-sqlite-to-mysql.js` write
+copies too, so run them with the same settings.
 
 #### Creating the keys
 
@@ -586,8 +646,11 @@ yet.
 If a key may have **leaked**, add a new one as above and treat the old values as exposed
 until they have been moved to it.
 
-**Tests.** [`pii-crypto.test.js`](../server/test/pii-crypto.test.js) and
-[`pii-key-check.test.js`](../server/test/pii-key-check.test.js).
+**Tests.** [`pii-crypto.test.js`](../server/test/pii-crypto.test.js),
+[`pii-key-check.test.js`](../server/test/pii-key-check.test.js),
+[`pii-write-paths.test.js`](../server/test/pii-write-paths.test.js) (and
+[without keys](../server/test/pii-write-paths-no-keys.test.js)) and
+[`pii-existing-data.test.js`](../server/test/pii-existing-data.test.js).
 
 ---
 

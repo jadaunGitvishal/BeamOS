@@ -34,6 +34,8 @@ const { sendEmail: defaultSendEmail } = require('./email');
 const { resolveWorkspaceAdmins } = require('./report-digest');
 const { buildAlertHtml } = require('./alerts');
 const { isDuplicateKeyError } = require('../lib/outage-format');
+const piiFields = require('../lib/pii-fields');
+const { maskEmail, maskEmailsIn } = require('../lib/mask');
 
 function deviceUrl(deviceId) {
   return `${config.publicBaseUrl}/dashboard#/device/${encodeURIComponent(deviceId)}`;
@@ -88,10 +90,6 @@ async function runWarrantyAlerts(dbh = defaultDb, opts = {}) {
       ).map((r) => `${r.device_id} ${r.warranty_expiry_date}`),
     );
 
-    const claim = dbh.prepare(
-      'INSERT INTO warranty_alerts (device_id, workspace_id, warranty_expiry_date, recipient_email) VALUES (?, ?, ?, ?)',
-    );
-
     for (const d of devices) {
       const key = `${d.id} ${d.warranty_expiry_date}`;
       if (known.has(key)) {
@@ -112,7 +110,10 @@ async function runWarrantyAlerts(dbh = defaultDb, opts = {}) {
       // "this expiry is now alerted" flag. A dup here means a concurrent
       // tick beat us - treat as already-alerted.
       try {
-        await claim.run(d.id, d.workspace_id, d.warranty_expiry_date, recipients.join(', ').slice(0, 500));
+        const pii = piiFields.write('warranty_alerts', { recipient_email: recipients.join(', ').slice(0, 500) });
+        await dbh.prepare(
+          `INSERT INTO warranty_alerts (device_id, workspace_id, warranty_expiry_date, ${pii.columns}) VALUES (?, ?, ?, ${pii.marks})`,
+        ).run(d.id, d.workspace_id, d.warranty_expiry_date, ...pii.values);
       } catch (e) {
         if (isDuplicateKeyError(e)) {
           skipped++;
@@ -140,7 +141,7 @@ async function runWarrantyAlerts(dbh = defaultDb, opts = {}) {
           text: body,
           html: buildAlertHtml(admin.name, subject, body),
         }).catch((err) =>
-          console.error(`[warranty-alert] sendEmail rejected unexpectedly for ${admin.email}: ${err.message}`),
+          console.error(`[warranty-alert] sendEmail rejected unexpectedly for ${maskEmail(admin.email)}: ${maskEmailsIn(err.message)}`),
         );
       }
       sent++;

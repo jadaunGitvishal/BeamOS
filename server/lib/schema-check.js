@@ -1,6 +1,7 @@
 'use strict';
 
 const { repairLayoutZoneFit } = require('./fit-mode');
+const { FIELDS: PII_FIELDS, copyColumns, copyIndexes } = require('./pii-fields');
 
 // #37: verify the DB has the schema the running code REQUIRES, after all
 // migrations have run. On a partial/stale DB (e.g. a Docker rebuild that missed a
@@ -395,6 +396,29 @@ async function repairRegionTree(db) {
   return actions;
 }
 
+// The columns for encrypted copies of personal data (lib/pii-fields.js), then their
+// indexes. Two statements: together, MySQL would rebuild the table. INSTANT = refuse rather
+// than rebuild. Columns and indexes are looked up separately, so a repair that was
+// interrupted is completed on the next start.
+async function repairPiiCopies(db, table) {
+  const have = new Set((await db.prepare(
+    'SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+  ).all(table)).map((r) => r.name));
+  const columns = copyColumns(table).filter((c) => !have.has(c.column));
+  if (columns.length) {
+    console.warn(`[schema-check] ${table}: adding ${columns.map((c) => c.column).join(', ')}...`);
+    await db.exec(`ALTER TABLE ${table} ${columns.map((c) => `ADD COLUMN ${c.column} ${c.type}`).join(', ')}, ALGORITHM=INSTANT`);
+  }
+  const indexed = new Set((await db.prepare(
+    'SELECT DISTINCT INDEX_NAME AS name FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+  ).all(table)).map((r) => r.name));
+  const indexes = copyIndexes(table).filter((i) => !indexed.has(i.name));
+  if (indexes.length) {
+    console.warn(`[schema-check] ${table}: adding ${indexes.map((i) => i.name).join(', ')}...`);
+    await db.exec(`ALTER TABLE ${table} ${indexes.map((i) => `ADD ${i.unique ? 'UNIQUE KEY' : 'INDEX'} ${i.name} (${i.column})`).join(', ')}, ALGORITHM=INPLACE, LOCK=NONE`);
+  }
+}
+
 // A metadata-lock wait timeout (startup's BOOT_LOCK_WAIT_TIMEOUT_S, ER_LOCK_WAIT_TIMEOUT /
 // 1205) is not a broken repair: the repair catches below rethrow it, so startup reports
 // the lock instead of "missing required schema - restore a backup".
@@ -489,6 +513,17 @@ async function verifyAndRepairSchema(db, opts = {}) {
       cols = await columns(t);
     }
     if (!cols.has(c)) missing.push(`column "${t}.${c}"`);
+  }
+
+  for (const t of Object.keys(PII_FIELDS)) {
+    if (!tableSet.has(t)) continue;
+    try {
+      await repairPiiCopies(db, t);
+    } catch (e) {
+      if (isLockWaitTimeout(e)) throw e;
+      console.error(`[schema-check] adding the encrypted copy columns of ${t} FAILED: ${e.message}`);
+      missing.push(`encrypted copy columns or indexes of "${t}"`);
+    }
   }
 
   if (tableSet.has('activity_log')) {

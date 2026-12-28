@@ -22,6 +22,7 @@ const {
 const { asyncHandler } = require("../lib/async-handler");
 const { parsePhone, parseRequiredPhone, duplicateUserError, PHONE_IN_USE, EMAIL_IN_USE } = require("../lib/user-phone");
 const { maskPhone } = require("../lib/mask");
+const piiFields = require("../lib/pii-fields");
 const { isDuplicateKeyError } = require("../lib/outage-format");
 const { resetTwoFactor } = require("../lib/two-factor-reset");
 const { disconnectGoogle, GOOGLE_ONLY_SIGN_IN } = require("../lib/google-disconnect");
@@ -113,19 +114,18 @@ router.post("/users", asyncHandler(async (req, res) => {
   // and the audit row (who created whom, where, with what role; never the password)
   // commit together (no row, no account: 503). A concurrent create of the same email
   // loses on the users.email unique key: 409, not a 500.
+  const pii = piiFields.write("users", { email, phone: parsedPhone.phone, name: name || email.split("@")[0] });
   const txn = db.transaction(async (tx) => {
     await tx.prepare(
       `
       INSERT INTO users (
-        id, email, phone, name, password_hash, auth_provider, role, plan_id,
+        id, ${pii.columns}, password_hash, auth_provider, role, plan_id,
         must_change_password, welcome_email_sent_at, activation_nudge_sent_at
-      ) VALUES (?, ?, ?, ?, ?, 'local', 'user', 'enterprise', ?, UNIX_TIMESTAMP(), UNIX_TIMESTAMP())
+      ) VALUES (?, ${pii.marks}, ?, 'local', 'user', 'enterprise', ?, UNIX_TIMESTAMP(), UNIX_TIMESTAMP())
     `,
     ).run(
       id,
-      email,
-      parsedPhone.phone,
-      name || email.split("@")[0],
+      ...pii.values,
       passwordHash,
       mustChangePassword ? 1 : 0,
     );
@@ -185,13 +185,14 @@ router.put("/users/:id/phone", requirePlatformAdmin, asyncHandler(async (req, re
   const parsed = parsePhone(req.body?.phone, req.body?.phoneCountryCode);
   if (parsed.error) return res.status(400).json({ error: parsed.error });
   const next = parsed.phone;
+  const pii = piiFields.write("users", { phone: next });
   let outcome;
   try {
     outcome = await db.retryOnDeadlock(() => db.transaction(async (tx) => {
       const cur = await tx.prepare("SELECT id, email, phone FROM users WHERE id = ? FOR UPDATE").get(req.params.id);
       if (!cur) return null;
       if ((cur.phone || null) === next) return { cur, changed: false };
-      await tx.prepare("UPDATE users SET phone = ?, phone_verified_at = NULL, phone_verified_by = NULL, updated_at = UNIX_TIMESTAMP() WHERE id = ?").run(next, cur.id);
+      await tx.prepare(`UPDATE users SET ${pii.set}, phone_verified_at = NULL, phone_verified_by = NULL, updated_at = UNIX_TIMESTAMP() WHERE id = ?`).run(...pii.values, cur.id);
       await auditInTx(tx, {
         userId: req.user.id,
         action: "admin_phone_changed",

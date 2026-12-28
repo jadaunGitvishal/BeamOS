@@ -178,7 +178,7 @@ async function verifyIdToken(idToken) {
   if (!p || !p.sub || !p.email) throw new Error('ID token has no sub or email');
   return {
     sub: String(p.sub),
-    email: String(p.email).toLowerCase(),
+    email: String(p.email).trim().toLowerCase(),
     email_verified: p.email_verified === true,
     name: String(p.name || '').slice(0, 255),
     picture: String(p.picture || '').length <= 500 ? String(p.picture || '') : '',

@@ -16,6 +16,7 @@
 
 const https = require("https");
 const config = require("../config");
+const { maskEmail, maskEmailsIn } = require("../lib/mask");
 
 let _msalClient = null;
 let _cachedToken = null; // { token: string, expiresAtMs: number }
@@ -148,6 +149,7 @@ function escapeHtml(s) {
   );
 }
 
+// Logs never hold a full address or any of the body.
 // Public surface. Caller passes { to, subject, text, html } (html optional;
 // derived from text if absent). Returns a result object - never throws to the
 // caller. Graph errors are logged and the function returns sent:false so
@@ -155,8 +157,7 @@ function escapeHtml(s) {
 // email delivery is broken.
 async function sendEmail({ to, subject, text, html, fromName, rawSubject, attachments }) {
   if (!isConfigured()) {
-    console.log(`[EMAIL] not configured - would send to ${to}: ${subject}`);
-    if (text) console.log(`  ${text.split("\n")[0]}`);
+    console.log(`[EMAIL] not configured - would send to ${maskEmail(to)}: ${maskEmailsIn(subject)}`);
     if (attachments && attachments.length)
       console.log(`  (+${attachments.length} attachment: ${attachments.map((a) => a.filename).join(", ")})`);
     return { sent: false, reason: "not_configured" };
@@ -170,7 +171,7 @@ async function sendEmail({ to, subject, text, html, fromName, rawSubject, attach
       .filter(Boolean);
     if (!allowed.includes(String(to).toLowerCase())) {
       console.log(
-        `[EMAIL] dev restrict - would send to ${to}: ${subject} (suppressed)`,
+        `[EMAIL] dev restrict - would send to ${maskEmail(to)}: ${maskEmailsIn(subject)} (suppressed)`,
       );
       return { sent: false, reason: "dev_restricted" };
     }
@@ -181,11 +182,12 @@ async function sendEmail({ to, subject, text, html, fromName, rawSubject, attach
       token,
       buildSendMailPayload(to, subject, text, html, fromName, rawSubject, attachments),
     );
-    console.log(`[EMAIL] sent to ${to}: ${subject}`);
+    console.log(`[EMAIL] sent to ${maskEmail(to)}: ${maskEmailsIn(subject)}`);
     return { sent: true };
   } catch (e) {
-    console.error(`[EMAIL] Graph send failed for ${to}: ${e.message}`);
-    return { sent: false, reason: "graph_error", error: e.message };
+    const error = maskEmailsIn(e.message); // Graph can repeat the recipient; callers log it too
+    console.error(`[EMAIL] Graph send failed for ${maskEmail(to)}: ${error}`);
+    return { sent: false, reason: "graph_error", error };
   }
 }
 

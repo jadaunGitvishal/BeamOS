@@ -31,6 +31,8 @@ const { sendEmail: defaultSendEmail } = require('./email');
 const { resolveWorkspaceAdmins } = require('./report-digest');
 const { buildAlertHtml } = require('./alerts');
 const { isDuplicateKeyError, humanOutage } = require('../lib/outage-format');
+const piiFields = require('../lib/pii-fields');
+const { maskEmail, maskEmailsIn } = require('../lib/mask');
 
 function ticketUrl() {
   return `${config.publicBaseUrl}/dashboard#/operations`;
@@ -77,10 +79,6 @@ async function runTicketEscalations(dbh = defaultDb, opts = {}) {
       ).map((r) => r.ticket_id),
     );
 
-    const claim = dbh.prepare(
-      'INSERT INTO ticket_escalations (ticket_id, workspace_id, recipient_email) VALUES (?, ?, ?)',
-    );
-
     for (const t of breaches) {
       if (known.has(t.id)) {
         skipped++;
@@ -100,7 +98,10 @@ async function runTicketEscalations(dbh = defaultDb, opts = {}) {
       // "this ticket is now escalated" flag. A dup here means a concurrent
       // tick beat us — treat as already-alerted.
       try {
-        await claim.run(t.id, t.workspace_id, recipients.join(', ').slice(0, 500));
+        const pii = piiFields.write('ticket_escalations', { recipient_email: recipients.join(', ').slice(0, 500) });
+        await dbh.prepare(
+          `INSERT INTO ticket_escalations (ticket_id, workspace_id, ${pii.columns}) VALUES (?, ?, ${pii.marks})`,
+        ).run(t.id, t.workspace_id, ...pii.values);
       } catch (e) {
         if (isDuplicateKeyError(e)) {
           skipped++;
@@ -124,7 +125,7 @@ async function runTicketEscalations(dbh = defaultDb, opts = {}) {
           text: body,
           html: buildAlertHtml(admin.name, subject, body),
         }).catch((err) =>
-          console.error(`[ticket-escalation] sendEmail rejected unexpectedly for ${admin.email}: ${err.message}`),
+          console.error(`[ticket-escalation] sendEmail rejected unexpectedly for ${maskEmail(admin.email)}: ${maskEmailsIn(err.message)}`),
         );
       }
       sent++;

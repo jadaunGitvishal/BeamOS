@@ -56,4 +56,17 @@ async function checkPiiKeys(db, pii = require('./pii-crypto').piiCrypto()) {
   else console.warn('[pii] WARNING: PII encryption is not set up (PII_ENCRYPTION_KEYS, PII_ACTIVE_KEY_ID, PII_LOOKUP_KEY). See docs/encryption.md, section 4d.');
 }
 
-module.exports = { checkPiiKeys };
+// For scripts that work on existing data: the keys are set, and are the ones a server has
+// already recorded here. Read-only. Returns the crypto instance.
+async function requireVerifiedKeys(db, pii = require('./pii-crypto').piiCrypto()) {
+  if (!pii.configured) throw new Error('PII_ENCRYPTION_KEYS, PII_ACTIVE_KEY_ID and PII_LOOKUP_KEY are not set');
+  const rows = await db.prepare('SELECT purpose, key_id, check_value FROM pii_key_checks').all();
+  verify(pii, rows);
+  const has = (purpose, keyId) => rows.some((r) => r.purpose === purpose && r.key_id === keyId);
+  if (!has('encryption', pii.activeKeyId) || !has('lookup', '')) {
+    throw new Error('this database has not recorded these PII keys yet: start the server with them first');
+  }
+  return pii;
+}
+
+module.exports = { checkPiiKeys, requireVerifiedKeys };

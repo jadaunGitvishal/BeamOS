@@ -10,6 +10,7 @@ const fieldVisitUpload = require("../middleware/fieldVisitUpload");
 const { sanitizeString } = require("../middleware/sanitize");
 const { sanitizeCoords } = require("../lib/geo");
 const { isDuplicateKeyError } = require("../lib/outage-format");
+const piiFields = require("../lib/pii-fields");
 const {
   validateWorkspaceName, workspaceNameKey, lockOrgForWorkspaceNames, workspaceNameTaken, DUP_WORKSPACE_NAME,
 } = require("../lib/workspace-name");
@@ -482,6 +483,7 @@ router.post(
       workspaceId: ws.id,
       organizationId: ws.organization_id,
     };
+    const pii = piiFields.write("workspace_invites", { email });
     const txn = db.transaction(async (tx) => {
       const dupe = await tx
         .prepare(
@@ -495,11 +497,11 @@ router.post(
       await tx
         .prepare(
           `
-      INSERT INTO workspace_invites (id, workspace_id, email, role, custom_role_id, invited_by, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO workspace_invites (id, workspace_id, ${pii.columns}, role, custom_role_id, invited_by, expires_at)
+      VALUES (?, ?, ${pii.marks}, ?, ?, ?, ?)
     `,
         )
-        .run(inviteId, ws.id, email, role.role, role.custom_role_id, req.user.id, expiresAt);
+        .run(inviteId, ws.id, ...pii.values, role.role, role.custom_role_id, req.user.id, expiresAt);
       await auditInTx(tx, { ...inviteAudit, action: "workspace_invite_created" });
       return { collision: false };
     });
