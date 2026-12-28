@@ -266,18 +266,13 @@ server {
 
 ## Backups
 
-**Database:** BeamOS runs on MySQL. For a one-off snapshot:
+`scripts/backup.sh` backs up the MySQL database and the uploaded files (`server/uploads/`). Run it every night from the service user's crontab:
 
-mysqldump --single-transaction -u beamos_user -p beamos > backup.sql
+```
+0 3 * * * SCREENTINKER_DIR=/opt/beamos /opt/beamos/scripts/backup.sh
+```
 
-To restore:
-
-mysql -u beamos_user -p beamos < backup.sql
-
-
-**Uploaded content** lives in `server/uploads/` — back this up separately (e.g. `rsync` or a scheduled copy).
-
-Recommend automating both via cron for nightly backups.
+It never copies `.env` or keys: keep those in a secret store, away from the backups. Settings, restoring, and Amazon RDS snapshots: [docs/backup-restore.md](docs/backup-restore.md).
 
 ## Admin Recovery
 
