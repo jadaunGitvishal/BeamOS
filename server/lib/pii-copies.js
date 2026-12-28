@@ -1,7 +1,8 @@
 'use strict';
 
 // Fills in and checks the encrypted copies of rows that already exist (lib/pii-fields.js).
-// Used by scripts/encrypt-existing-pii.js and scripts/verify-pii-copies.js.
+// Used by scripts/encrypt-existing-pii.js and scripts/verify-pii-copies.js, and by the
+// startup check (countMissing). Only these compare the copies with the readable values.
 //
 // The readable value is the truth: a copy that is missing, different or unreadable is made
 // again from it. Results hold counts and row IDs only, never a value.
@@ -12,6 +13,28 @@ const { isDuplicateKeyError } = require('./outage-format');
 
 const isBlank = (v) => v === null || v === undefined;
 const columnsOf = (table) => Object.entries(FIELDS[table]).flatMap(([c, f]) => [c, encOf(c), ...(f.lookup ? [lookupOf(c)] : [])]);
+
+// What to select for those columns. A database that no server of this version has started on
+// can lack some: they read as NULL. null when the table itself isn't there.
+async function selectOf(db, table) {
+  const there = new Set((await db.prepare(
+    'SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+  ).all(table)).map((c) => c.name));
+  return there.size ? columnsOf(table).map((c) => (there.has(c) ? c : `NULL AS ${c}`)) : null;
+}
+
+// How many readable values have no encrypted copy or no lookup code, by column. Only looks
+// at whether the readable column is NULL. {} when nothing is missing.
+async function countMissing(db) {
+  const missing = {};
+  for (const [table, fields] of Object.entries(FIELDS)) {
+    const sums = Object.entries(fields).map(([c, f]) => (
+      `SUM(${c} IS NOT NULL AND (${encOf(c)} IS NULL${f.lookup ? ` OR ${lookupOf(c)} IS NULL` : ''})) AS ${c}`));
+    const row = await db.prepare(`SELECT ${sums.join(', ')} FROM ${table}`).get();
+    for (const c of Object.keys(fields)) if (Number(row[c])) missing[contextOf(table, c)] = Number(row[c]);
+  }
+  return missing;
+}
 
 // The lookup code, or null for a value that can't have one (an old number that isn't valid).
 function lookupOrNull(pii, value, type) {
@@ -72,7 +95,7 @@ async function* batches(db, table, columns, size) {
 async function clashingUsers(db, pii, size) {
   const byCode = new Map(), clashes = new Set();
   const unique = Object.entries(FIELDS.users).filter(([, f]) => f.unique);
-  for await (const rows of batches(db, 'users', unique.map(([c]) => c), size)) {
+  for await (const rows of batches(db, 'users', await selectOf(db, 'users'), size)) {
     for (const row of rows) {
       for (const [column, field] of unique) {
         const code = lookupOrNull(pii, row[column], field.lookup);
@@ -93,8 +116,9 @@ async function encryptExisting(db, pii, { apply = false, batchSize = 200, stoppe
   const result = { tables: {}, outerSpaces: 0, nonAscii: 0, noCode: [], clashes: await clashingUsers(db, pii, batchSize), written: 0, stopped: false };
   for (const table of Object.keys(FIELDS)) {
     const t = result.tables[table] = { rows: 0, toWrite: 0, written: 0 };
-    const columns = columnsOf(table);
-    for await (const rows of batches(db, table, columns, batchSize)) {
+    const select = await selectOf(db, table);
+    if (!select) continue;
+    for await (const rows of batches(db, table, select, batchSize)) {
       for (const row of rows) {
         if (stopped()) { result.stopped = true; return result; }
         t.rows++;
@@ -109,7 +133,7 @@ async function encryptExisting(db, pii, { apply = false, batchSize = 200, stoppe
         t.toWrite++;
         if (!apply) continue;
         try {
-          if (await fixRow(db, pii, table, columns, row.id)) { t.written++; result.written++; }
+          if (await fixRow(db, pii, table, columnsOf(table), row.id)) { t.written++; result.written++; }
         } catch (e) {
           // Someone saved the same email or number while this ran.
           if (table !== 'users' || !isDuplicateKeyError(e)) throw e;
@@ -151,4 +175,4 @@ async function verifyCopies(db, pii, { batchSize = 500 } = {}) {
   return result;
 }
 
-module.exports = { encryptExisting, verifyCopies };
+module.exports = { countMissing, encryptExisting, verifyCopies };

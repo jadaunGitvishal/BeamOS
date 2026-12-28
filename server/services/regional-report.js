@@ -43,6 +43,7 @@ const defaultEmail = require('./email');
 const { regionalWorkspaceIds, REGIONAL_VIEWER, MAX_REGION_DEPTH } = require('../lib/region-scope');
 const { getRuntimeSummary } = require('../lib/runtime-summary');
 const { renderSectionedPdf, renderSectionedXlsx } = require('../lib/report-export');
+const { pick, open, recipients } = require('../lib/pii-read');
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const PDF_LOWEST_LIMIT = 50;
@@ -119,7 +120,7 @@ async function setSetting(db, key, value) {
 // ---- recipients ---------------------------------------------------------
 
 // (user, organisation) pairs where the user is currently a regional_viewer in that org,
-// is active, has an email, and holds at least one scope at one of `levels` there.
+// is active, and holds at least one scope at one of `levels` there.
 async function qualifyingPairs(db, levels) {
   return db
     .prepare(
@@ -129,7 +130,7 @@ async function qualifyingPairs(db, levels) {
          JOIN organization_members om ON om.organization_id = s.organization_id AND om.user_id = s.user_id
          JOIN users u ON u.id = s.user_id
         WHERE om.role = ? AND r.level IN (${levels.map(() => '?').join(',')})
-          AND u.deactivated_at IS NULL AND u.email IS NOT NULL AND u.email <> ''
+          AND u.deactivated_at IS NULL
         ORDER BY s.organization_id, s.user_id`,
     )
     .all(REGIONAL_VIEWER, ...levels);
@@ -237,8 +238,8 @@ const CADENCE_TITLE = { daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly' };
 // the user's state, their current scopes, and the workspaces those scopes reach in
 // this org. Returns 'sent' or a skip reason.
 async function sendRegionalReport(db, email, { cadence, period, userId, organizationId }) {
-  const user = await db.prepare('SELECT id, email, name, deactivated_at FROM users WHERE id = ?').get(userId);
-  if (!user || user.deactivated_at != null || !user.email) return 'skipped:user';
+  const user = open(await db.prepare(`SELECT id, ${pick('users', '', ['email'])}, deactivated_at FROM users WHERE id = ?`).get(userId));
+  if (!user || user.deactivated_at != null || !recipients([user]).length) return 'skipped:user';
   const org = await db.prepare('SELECT id, name FROM organizations WHERE id = ?').get(organizationId);
   if (!org) return 'skipped:org';
 

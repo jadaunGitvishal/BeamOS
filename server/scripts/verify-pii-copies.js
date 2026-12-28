@@ -16,7 +16,7 @@ async function main() {
   const config = require('../config');
   const { db } = require('../db/database');
   try {
-    const pii = await require('../lib/pii-key-check').requireVerifiedKeys(db);
+    const { pii } = await require('../lib/pii-key-check').requireVerifiedKeys(db);
     const r = await verifyCopies(db, pii);
     console.log(`Database: ${config.mysqlDatabase}`);
     console.log(`Checked ${r.rows} row(s) with ${r.values} value(s).`);

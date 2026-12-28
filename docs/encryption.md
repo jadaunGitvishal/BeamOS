@@ -455,10 +455,11 @@ so no plaintext was printed). The results were identical.
 ### 4d. Keys for personal data (`PII_*`)
 
 > **State today: the readable values still exist.** With the keys set, BeamOS stores an
-> encrypted copy *next to* each readable value. Sign-in, search, screens and exports still
-> use the readable one. So this **doesn't protect personal data yet**: whoever can read the
-> database or a backup can still read it (§2c). Using the copies and removing the readable
-> values are later steps.
+> encrypted copy next to each readable value, and reads **only the copies**: for sign-in,
+> search, screens, reports, exports and emails. The readable values are still written, but
+> nothing uses them. So this **doesn't protect personal data yet**: whoever can read the
+> database or a backup can still read it (§2c). Removing the readable values is the next
+> step.
 
 These keys are separate from `DATA_ENCRYPTION_KEY`, which keeps its job and its values.
 
@@ -484,9 +485,10 @@ decrypting everyone. Emails are trimmed and lowercased; phone numbers are put in
 international form, as at sign-in. A bare number gets the country code in
 `FIELD_AUTH_DEFAULT_CC`.
 
-This differs from how MySQL compares the `email` columns today (`utf8mb4_0900_ai_ci`):
+With the keys set, users are found by this code. It differs from how MySQL compares the
+`email` columns, which is still used without keys (`utf8mb4_0900_ai_ci`):
 
-| Difference between two emails | MySQL today | Lookup code |
+| Difference between two emails | Without keys (MySQL) | With keys (lookup code) |
 |---|---|---|
 | Upper or lower case | same | same |
 | Accents (`jose` / `josé`), `ß` / `ss`, full-width letters, invisible characters | **same** | **different** |
@@ -517,13 +519,44 @@ an organization's name.
 The columns are added when the server starts, without rebuilding the tables (needs MySQL
 8.0.12 or newer). They are never part of an API response or an export.
 
+#### How the copies are read
+
+All reads go through [`lib/pii-read.js`](../server/lib/pii-read.js). API responses keep the
+same fields, values and permissions.
+
+- **A copy that is missing or can't be decrypted never falls back to the readable value.**
+  Lists show `[unavailable]` for that one value (no picture, for a picture's address). The
+  log names the table, column and row ID, once per value until the server restarts.
+- **A sign-in that needs the value fails** with `503 PII_UNAVAILABLE`. A session that is
+  already open goes on.
+- `[unavailable]` is never saved: a form that sends it back gets `400 PII_UNAVAILABLE_TEXT`.
+  The audit log names such a user by ID. No email is sent to it.
+- The SCIM filter on `displayName` decrypts the names of the organization's members to
+  compare them. All other searches use the lookup code.
+
+To repair a value, run `encrypt-existing-pii.js --apply` (below): while the readable value
+exists, it is made again from that.
+
+Reads of the readable columns that remain, with the keys set:
+
+| Where | Why |
+|---|---|
+| `encrypt-existing-pii.js`, `verify-pii-copies.js` (`lib/pii-copies.js`) | They make and check the copies from the readable values |
+| The startup check (`countMissing`) | Only whether a value is there (`IS NOT NULL`), to count missing copies |
+| `SELECT *` on `users` and `workspace_invites` in `routes/auth.js` | The readable values come along, and are replaced before anything sees the row (`openRow`) |
+| `SELECT u.*` in `middleware/subscription.js`, `SELECT *` on `workspaces` | The readable values come along and are not used |
+| `scripts/migrate-multitenancy.js`, `parity-multitenancy.js`, and the source side of `migrate-sqlite-to-mysql.js` | They read an old SQLite file, which has no copies |
+| MySQL's own unique keys on `users.email` and `users.phone`, and database backups | They still contain the readable values |
+
 #### Copies for existing data
 
-Rows saved before the keys were set have no copies until their next save. To add them:
+**With the keys set, the server refuses to start while any value has no copy or no lookup
+code.** It shows counts only, records nothing, and names the script to run. So prepare an
+existing database **before** the first start with the keys:
 
-1. **Back up the database** ([`backup-restore.md`](backup-restore.md)).
-2. Set the keys and start the server once, so that it records them.
-3. In `server/`, with the same settings in the environment:
+1. **Stop the server and back up the database** ([`backup-restore.md`](backup-restore.md)).
+   A server that still runs without the keys saves values without copies.
+2. In `server/`, with the three `PII_*` settings in the environment:
 
 ```bash
 node scripts/encrypt-existing-pii.js            # dry run: counts only, writes nothing
@@ -531,22 +564,29 @@ node scripts/encrypt-existing-pii.js --apply
 node scripts/verify-pii-copies.js               # exit code 0 = every copy is right
 ```
 
-The server can keep running. `--apply` locks one row at a time, can be stopped with Ctrl+C,
-and continues when it is run again. It doesn't change `updated_at` or any readable value.
-Both scripts print counts and row IDs only, and refuse to run without the keys this database
-was set up with.
+3. Start the server with the same settings.
 
-Two things need a person, and `verify` reports them until they are resolved:
+`--apply` first brings the tables up to date and records the keys, both exactly as a
+starting server does, including the check that they are the right keys. It locks one row at a
+time, can be stopped with Ctrl+C, and continues when it is run again. It doesn't change
+`updated_at` or any readable value. It is also safe while a server with the same keys runs.
+Both scripts print counts and row IDs only.
+
+Two things need a person. `--apply` lists the row IDs and ends with exit code 1:
 
 - **Users with the same email or number as another user**, once spaces and number format
-  are ignored. They are skipped and listed by ID. Correct one of the accounts, then run
-  `--apply` again.
+  are ignored. Correct one of the accounts.
 - **Values without a lookup code**, such as an old number that isn't a valid phone number.
-  The encrypted copy is written, the code isn't. Correct the number.
+  Correct the number.
 
-If the server ran for a while with an older version or without the copies being written,
-run `--apply` again: the readable value is the right one, and copies that differ from it are
-made again.
+The first time, it stops there **before recording the keys**, so the server can still be
+started without the `PII_*` settings to correct them. Then stop it and run `--apply` again.
+Once the keys are recorded, the server doesn't start without them, so a value like this has
+to be corrected in the database.
+
+If the server ran with an older version that didn't write the copies, run `--apply` again
+before starting this one: the readable value is the right one, and copies that differ from
+it are made again. The startup check finds missing copies, not old ones; `verify` finds both.
 
 `scripts/create-platform-admin.js` and `server/scripts/migrate-sqlite-to-mysql.js` write
 copies too, so run them with the same settings.
@@ -611,6 +651,7 @@ code. It holds no key and no personal data. Before the server accepts any reques
 |---|---|---|
 | None | Empty | Starts, with a warning that PII encryption is not set up |
 | Valid | Empty, or every check matches | Records keys seen for the first time, and starts |
+| Valid, but some values have no copy | Any | **Refuses to start**, records nothing (see "Copies for existing data") |
 | None | Has checks | **Refuses to start** |
 | A recorded key ID is missing | Has checks | **Refuses to start** |
 | A key is not the recorded one | Has checks | **Refuses to start** |
@@ -649,7 +690,8 @@ until they have been moved to it.
 **Tests.** [`pii-crypto.test.js`](../server/test/pii-crypto.test.js),
 [`pii-key-check.test.js`](../server/test/pii-key-check.test.js),
 [`pii-write-paths.test.js`](../server/test/pii-write-paths.test.js) (and
-[without keys](../server/test/pii-write-paths-no-keys.test.js)) and
+[without keys](../server/test/pii-write-paths-no-keys.test.js)),
+[`pii-read-paths.test.js`](../server/test/pii-read-paths.test.js) (every readable value is wrong) and
 [`pii-existing-data.test.js`](../server/test/pii-existing-data.test.js).
 
 ---

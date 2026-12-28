@@ -41,6 +41,7 @@ console.log("[debug] database module loaded");
 const { parseRequiredPhone } = require(path.join(__dirname, "..", "server", "lib", "user-phone"));
 const { duplicateUserError } = require(path.join(__dirname, "..", "server", "lib", "user-phone"));
 const { write, loggable } = require(path.join(__dirname, "..", "server", "lib", "pii-fields"));
+const { where } = require(path.join(__dirname, "..", "server", "lib", "pii-read"));
 const { checkPiiKeys } = require(path.join(__dirname, "..", "server", "lib", "pii-key-check"));
 
 const [, , emailArg, nameArg, passwordArg, phoneArg] = process.argv;
@@ -73,9 +74,10 @@ Example:
   // The same check as a starting server: never write with wrong or missing PII keys.
   await checkPiiKeys(db);
 
+  const by = where("users.email", email);
   const existing = await db
-    .prepare("SELECT id, role FROM users WHERE email = ?")
-    .get(email);
+    .prepare(`SELECT id, role FROM users WHERE ${by.sql}`)
+    .get(by.param);
   if (existing) {
     console.error(
       `A user with this email already exists (ID: ${existing.id}, role: ${existing.role}). Refusing to overwrite.`,

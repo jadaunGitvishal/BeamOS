@@ -23,6 +23,7 @@ const { asyncHandler } = require("../lib/async-handler");
 const { parsePhone, parseRequiredPhone, duplicateUserError, PHONE_IN_USE, EMAIL_IN_USE } = require("../lib/user-phone");
 const { maskPhone } = require("../lib/mask");
 const piiFields = require("../lib/pii-fields");
+const { pick, where, open, nameFor, emailForAudit } = require("../lib/pii-read");
 const { isDuplicateKeyError } = require("../lib/outage-format");
 const { resetTwoFactor } = require("../lib/two-factor-reset");
 const { disconnectGoogle, GOOGLE_ONLY_SIGN_IN } = require("../lib/google-disconnect");
@@ -92,9 +93,10 @@ router.post("/users", asyncHandler(async (req, res) => {
   req.workspaceId = ws.id;
 
   // Email uniqueness: clean 409, never overwrite an existing account.
+  const by = where("users.email", email);
   const existing = await db
-    .prepare("SELECT id FROM users WHERE email = ?")
-    .get(email);
+    .prepare(`SELECT id FROM users WHERE ${by.sql}`)
+    .get(by.param);
   if (existing) {
     return res.status(409).json({ error: EMAIL_IN_USE, code: "EMAIL_IN_USE" });
   }
@@ -160,11 +162,11 @@ router.post("/users", asyncHandler(async (req, res) => {
   }
 
   // Response never includes password or hash.
-  const created = await db
+  const created = open(await db
     .prepare(
-      "SELECT id, email, phone, name, role, auth_provider, plan_id, must_change_password, created_at FROM users WHERE id = ?",
+      `SELECT id, ${pick("users", "", ["email", "phone", "name"])}, role, auth_provider, plan_id, must_change_password, created_at FROM users WHERE id = ?`,
     )
-    .get(id);
+    .get(id));
   res
     .status(201)
     .json({ ...created, workspace_id: ws.id, workspace_role: role.value });
@@ -189,14 +191,14 @@ router.put("/users/:id/phone", requirePlatformAdmin, asyncHandler(async (req, re
   let outcome;
   try {
     outcome = await db.retryOnDeadlock(() => db.transaction(async (tx) => {
-      const cur = await tx.prepare("SELECT id, email, phone FROM users WHERE id = ? FOR UPDATE").get(req.params.id);
+      const cur = open(await tx.prepare(`SELECT id, ${pick("users", "", ["email", "phone"])} FROM users WHERE id = ? FOR UPDATE`).get(req.params.id));
       if (!cur) return null;
       if ((cur.phone || null) === next) return { cur, changed: false };
       await tx.prepare(`UPDATE users SET ${pii.set}, phone_verified_at = NULL, phone_verified_by = NULL, updated_at = UNIX_TIMESTAMP() WHERE id = ?`).run(...pii.values, cur.id);
       await auditInTx(tx, {
         userId: req.user.id,
         action: "admin_phone_changed",
-        details: `target: ${cur.email}, phone: ${maskPhone(cur.phone)} -> ${maskPhone(next)}`,
+        details: `target: ${nameFor(cur.email, cur.id)}, phone: ${maskPhone(cur.phone)} -> ${maskPhone(next)}`,
         ipAddress: getClientIp(req),
       });
       return { cur, changed: true };
@@ -253,7 +255,7 @@ router.delete("/users/:id/google", requirePlatformAdmin, asyncHandler(async (req
     audit: (user) => ({
       userId: req.user.id,
       action: "admin_google_disconnected",
-      details: `target: ${user.email}, sessions ended`,
+      details: `target: ${nameFor(user.email, user.id)}, sessions ended`,
       ipAddress: getClientIp(req),
     }),
   });
@@ -331,10 +333,10 @@ router.post("/orgs", requirePlatformAdmin, asyncHandler(async (req, res) => {
 // GET /api/admin/orgs - list every organization with owner + resource counts and
 // its workspaces (#36, drives the Organizations admin section). Platform-admin only.
 router.get("/orgs", requirePlatformAdmin, asyncHandler(async (req, res) => {
-  const orgs = await db
+  const orgs = open(await db
     .prepare(
       `
-    SELECT o.id, o.name, o.created_at, u.email AS owner_email, u.name AS owner_name,
+    SELECT o.id, o.name, o.created_at, ${pick("users", "u", [["email", "owner_email"], ["name", "owner_name"]])},
       (SELECT COUNT(*) FROM organization_members m WHERE m.organization_id = o.id) AS member_count,
       (SELECT COUNT(*) FROM workspaces w WHERE w.organization_id = o.id) AS workspace_count,
       (SELECT COUNT(*) FROM devices d JOIN workspaces w ON w.id = d.workspace_id WHERE w.organization_id = o.id) AS device_count
@@ -343,7 +345,7 @@ router.get("/orgs", requirePlatformAdmin, asyncHandler(async (req, res) => {
     ORDER BY o.created_at DESC
   `,
     )
-    .all();
+    .all());
   const wsByOrg = {};
   for (const w of await db
     .prepare(
@@ -420,9 +422,9 @@ router.put("/users/:id/workspace", requirePlatformAdmin, asyncHandler(async (req
   if (!workspaceId)
     return res.status(400).json({ error: "workspaceId required" });
 
-  const target = await db
-    .prepare("SELECT id, email FROM users WHERE id = ?")
-    .get(req.params.id);
+  const target = open(await db
+    .prepare(`SELECT id, ${pick("users", "", ["email"])} FROM users WHERE id = ?`)
+    .get(req.params.id));
   if (!target) return res.status(404).json({ error: "User not found" });
 
   const memberships = await db
@@ -490,7 +492,7 @@ router.put("/users/:id/workspace", requirePlatformAdmin, asyncHandler(async (req
     await auditInTx(tx, {
       userId: req.user.id,
       action: "admin_set_user_workspace",
-      details: `target: ${target.email}, workspace: ${ws.id}`,
+      details: `target: ${nameFor(target.email, target.id)}, workspace: ${ws.id}`,
       ipAddress: getClientIp(req),
       workspaceId: ws.id,
       organizationId: ws.organization_id,
@@ -565,9 +567,9 @@ router.post("/users/:id/workspaces", requirePlatformAdmin, asyncHandler(async (r
   if (!workspaceId)
     return res.status(400).json({ error: "workspaceId required" });
   if (!looksLikeRole(req.body?.role)) return res.status(400).json({ error: ROLE_ERROR });
-  const target = await db
-    .prepare("SELECT id, email FROM users WHERE id = ?")
-    .get(req.params.id);
+  const target = open(await db
+    .prepare(`SELECT id, ${pick("users", "", ["email"])} FROM users WHERE id = ?`)
+    .get(req.params.id));
   if (!target) return res.status(404).json({ error: "User not found" });
   const ws = await db
     .prepare("SELECT id, name, organization_id FROM workspaces WHERE id = ?")
@@ -585,7 +587,7 @@ router.post("/users/:id/workspaces", requirePlatformAdmin, asyncHandler(async (r
   const addAudit = {
     userId: req.user.id,
     action: "admin_add_user_workspace",
-    details: `target: ${target.email}, workspace: ${ws.id}, role: ${role.label}`,
+    details: `target: ${nameFor(target.email, target.id)}, workspace: ${ws.id}, role: ${role.label}`,
     ipAddress: getClientIp(req),
     workspaceId: ws.id,
     organizationId: ws.organization_id,
@@ -636,9 +638,7 @@ router.put(
     // Phase 1C: a role that is not strictly lower than the current one is a grant -
     // audited in this transaction, last (no row, no change: 503). A demotion keeps the
     // awaited row after commit.
-    const target = await db
-      .prepare("SELECT email FROM users WHERE id = ?")
-      .get(req.params.id);
+    const target = await emailForAudit(db, req.params.id);
     const ws = await db.prepare("SELECT id, organization_id FROM workspaces WHERE id = ?").get(req.params.workspaceId);
     if (!ws) return res.status(404).json({ error: "Membership not found" });
     const role = await loadRoleToGrant(req, res, ws, req.body?.role);
@@ -646,7 +646,7 @@ router.put(
     const roleAudit = {
       userId: req.user.id,
       action: "admin_set_user_workspace_role",
-      details: `target: ${target?.email}, workspace: ${req.params.workspaceId}, role: ${role.label}`,
+      details: `target: ${target}, workspace: ${req.params.workspaceId}, role: ${role.label}`,
       ipAddress: getClientIp(req),
       workspaceId: req.params.workspaceId,
       organizationId: ws?.organization_id || null,
@@ -697,13 +697,11 @@ router.delete(
     })());
     if (outcome) return res.status(outcome.status).json(outcome.body);
     req.workspaceId = req.params.workspaceId;
-    const target = await db
-      .prepare("SELECT email FROM users WHERE id = ?")
-      .get(req.params.id);
+    const target = await emailForAudit(db, req.params.id);
     logActivity(
       req.user.id,
       "admin_remove_user_workspace",
-      `target: ${target?.email}, workspace: ${req.params.workspaceId}`,
+      `target: ${target}, workspace: ${req.params.workspaceId}`,
       null,
       getClientIp(req),
       req.params.workspaceId,
@@ -901,10 +899,10 @@ const { SCOPES: ENTRA_SP_SCOPES } = require("./tokens");
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ENTRA_SP_NAME_MAX = 255;
 
-const ENTRA_SP_SELECT = `
+const entraSpSelect = () => `
   SELECT sp.id, sp.client_id, sp.name, sp.workspace_id, sp.scope, sp.created_by,
     sp.created_at, sp.last_used_at, sp.revoked_at,
-    w.name AS workspace_name, u.email AS created_by_email
+    w.name AS workspace_name, ${pick("users", "u", [["email", "created_by_email"]])}
   FROM entra_service_principals sp
   LEFT JOIN workspaces w ON w.id = sp.workspace_id
   LEFT JOIN users u ON u.id = sp.created_by
@@ -913,7 +911,7 @@ const ENTRA_SP_SELECT = `
 // GET /api/admin/entra-service-principals - list every registered Service
 // Principal across every workspace. Platform-admin only (same tier as /orgs).
 router.get("/entra-service-principals", requirePlatformAdmin, asyncHandler(async (req, res) => {
-  const rows = await db.prepare(`${ENTRA_SP_SELECT} ORDER BY sp.created_at DESC`).all();
+  const rows = open(await db.prepare(`${entraSpSelect()} ORDER BY sp.created_at DESC`).all());
   res.json(rows);
 }));
 
@@ -975,7 +973,7 @@ router.post("/entra-service-principals", requirePlatformAdmin, asyncHandler(asyn
     else throw e;
   }
   if (conflict) return res.status(409).json(ALREADY_REGISTERED);
-  const row = await db.prepare(`${ENTRA_SP_SELECT} WHERE sp.id = ?`).get(id);
+  const row = open(await db.prepare(`${entraSpSelect()} WHERE sp.id = ?`).get(id));
   res.status(201).json(row);
 }));
 
@@ -1013,13 +1011,14 @@ const { withLifetime } = require("../lib/token-lifetime");
 
 // Ref 34: expires_at / expired computed from the bound org's max_token_lifetime_days
 // (the same pair scimAuth enforces); the raw cap column itself isn't echoed per row.
-function scimTokenView({ max_token_lifetime_days: cap, ...row }) {
+function scimTokenView(stored) {
+  const { max_token_lifetime_days: cap, ...row } = open(stored);
   return withLifetime(row, cap);
 }
 
-const SCIM_TOKEN_SELECT = `
+const scimTokenSelect = () => `
   SELECT t.id, t.prefix, t.name, t.organization_id, o.name AS organization_name,
-    t.created_by, u.email AS created_by_email, t.created_at, t.last_used_at, t.revoked_at,
+    t.created_by, ${pick("users", "u", [["email", "created_by_email"]])}, t.created_at, t.last_used_at, t.revoked_at,
     o.max_token_lifetime_days
   FROM scim_tokens t
   LEFT JOIN organizations o ON o.id = t.organization_id
@@ -1028,7 +1027,7 @@ const SCIM_TOKEN_SELECT = `
 
 // GET /api/admin/scim-tokens - list (never includes the secret or its hash).
 router.get("/scim-tokens", requirePlatformAdmin, asyncHandler(async (req, res) => {
-  res.json((await db.prepare(`${SCIM_TOKEN_SELECT} ORDER BY t.created_at DESC`).all()).map(scimTokenView));
+  res.json((await db.prepare(`${scimTokenSelect()} ORDER BY t.created_at DESC`).all()).map(scimTokenView));
 }));
 
 // POST /api/admin/scim-tokens - body { name, organization_id }. Returns the row plus
@@ -1060,7 +1059,7 @@ router.post("/scim-tokens", requirePlatformAdmin, asyncHandler(async (req, res) 
     });
   })());
 
-  const row = await db.prepare(`${SCIM_TOKEN_SELECT} WHERE t.id = ?`).get(id);
+  const row = await db.prepare(`${scimTokenSelect()} WHERE t.id = ?`).get(id);
   const origin = config.publicBaseUrl || `${req.protocol}://${req.get("host")}`;
   res.status(201).json({ ...scimTokenView(row), token: secret, scim_base_url: `${origin}/scim/v2` });
 }));

@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const { db } = require('../db/database');
 const { requireAuth, isPlatformRole } = require('./auth');
 const { asyncHandler } = require('../lib/async-handler');
+const { pick, open: openPii } = require('../lib/pii-read');
 const { isBeyondLifetime } = require('../lib/token-lifetime'); // Ref 34
 // Ref 9: Entra ID Service Principal auth - a third front door alongside st_ tokens
 // and JWT sessions. No circular require (entraToken.js doesn't import this file).
@@ -69,9 +70,9 @@ const apiTokenAuth = asyncHandler(async function apiTokenAuth(req, res, next) {
   if (isBeyondLifetime(row.created_at, row.max_token_lifetime_days)) {
     return res.status(401).json({ error: 'Invalid or expired API token' });
   }
-  const { deactivated_at, ...user } = await db.prepare(
-    'SELECT id, email, name, role, auth_provider, avatar_url, plan_id, email_alerts, must_change_password, deactivated_at FROM users WHERE id = ?'
-  ).get(row.user_id) || {};
+  const { deactivated_at, ...user } = openPii(await db.prepare(
+    `SELECT id, ${pick('users', '', ['email', 'name', 'avatar_url'])}, role, auth_provider, plan_id, email_alerts, must_change_password, deactivated_at FROM users WHERE id = ?`,
+  ).get(row.user_id)) || {};
   if (!user.id) return res.status(401).json({ error: 'Token owner not found' });
   // Ref 5/8: a token is NOT an independent workspace-level credential here - it acts
   // AS its owner (req.user = owner below; resolveTenancy derives the workspace role

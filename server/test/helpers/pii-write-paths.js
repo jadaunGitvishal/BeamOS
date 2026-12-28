@@ -87,7 +87,8 @@ function runWritePaths({ keys }) {
   // treats as different, but whose lookup code is the same.
   async function oldAccount({ email, phone = null }) {
     const id = crypto.randomUUID();
-    await run('INSERT INTO users (id, email, phone, email_lookup, phone_lookup) VALUES (?, ?, ?, ?, ?)', id, email, phone, lookup(email, 'email'), lookup(phone, 'phone'));
+    const w = require('../../lib/pii-fields').write('users', { email, phone, name: 'Old' });
+    await run(`INSERT INTO users (id, ${w.columns}, password_hash) VALUES (?, ${w.marks}, 'x')`, id, ...w.values);
     return id;
   }
 
@@ -311,16 +312,19 @@ function runWritePaths({ keys }) {
   if (!keys) return;
 
   test('the same email or number in another spelling is "already in use" on every path', async () => {
-    await oldAccount({ email: ' old1@pii.test' });
+    const old = await oldAccount({ email: ' old1@pii.test' });
     const reg = await register('old1@pii.test');
-    assert.deepEqual([reg.status, reg.body.code], [409, 'EMAIL_IN_USE']);
+    assert.deepEqual([reg.status, reg.body.error], [409, 'Email already registered']);
     const made = await api('POST', '/api/admin/users', { ...admin, body: { email: 'old1@pii.test', password: PASSWORD, phone: testPhone(), workspaceId, role: 'workspace_viewer' } });
     assert.deepEqual([made.status, made.body.code], [409, 'EMAIL_IN_USE']);
     const g = await api('POST', '/api/auth/google', { body: googleBody('old1@pii.test') });
     assert.deepEqual([g.status, g.body.code], [409, 'GOOGLE_NOT_CONNECTED']);
     const ms = await microsoft('old1@pii.test');
-    assert.deepEqual([ms.status, ms.body.code], [409, 'EMAIL_IN_USE']);
-    assert.equal((await scimCreate('old1@pii.test')).status, 409);
+    assert.equal(ms.status, 409);
+    assert.match(ms.body.error, /log in with your password/);
+    // In no organization: SCIM links it, as an account with exactly this email.
+    const linked = await scimCreate('old1@pii.test');
+    assert.deepEqual([linked.status, linked.body.id], [201, old]);
     const sam = await user('sam.two@pii.test');
     assert.equal((await scimPatch(sam.id, { userName: 'old1@pii.test' })).status, 409);
 

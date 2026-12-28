@@ -24,6 +24,7 @@ const defaultEmail = require('./email');
 const config = require('../config');
 const { getPendingInstallations } = require('../lib/pending-installations');
 const { renderSectionedPdf, renderSectionedXlsx } = require('../lib/report-export');
+const { pick, open, recipients } = require('../lib/pii-read');
 const { resolveWorkspaceAdmins } = require('./report-digest');
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -98,13 +99,9 @@ async function getReportStatus(db, now = new Date()) {
 async function resolveInstallers(db, codeRows) {
   const ids = [...new Set(codeRows.map((r) => r.created_by).filter(Boolean))];
   if (!ids.length) return [];
-  return db
-    .prepare(
-      `SELECT DISTINCT u.email, u.name FROM users u
-        WHERE u.id IN (${ids.map(() => '?').join(',')})
-          AND u.email IS NOT NULL AND u.email <> ''`,
-    )
-    .all(...ids);
+  return recipients(open(await db
+    .prepare(`SELECT ${pick('users', 'u', ['email', 'name'])} FROM users u WHERE u.id IN (${ids.map(() => '?').join(',')})`)
+    .all(...ids)));
 }
 
 // Merge recipient lists, first occurrence wins, de-duplicated case-insensitively

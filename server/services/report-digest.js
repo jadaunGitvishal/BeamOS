@@ -27,6 +27,7 @@ const defaultEmail = require('./email');
 const config = require('../config');
 const { getProofOfPlaySummary } = require('../lib/proof-of-play');
 const { renderSectionedPdf, renderSectionedXlsx } = require('../lib/report-export');
+const { pick, open, recipients } = require('../lib/pii-read');
 // PMI Ref 66: regional runtime reports ride on the same tick (called through the module
 // object, after the digests, in their own try/catch).
 const regionalReport = require('./regional-report');
@@ -75,25 +76,23 @@ async function setSetting(db, key, value) {
 // ---- recipients ---------------------------------------------------------
 
 async function resolveWorkspaceAdmins(db, workspaceId) {
-  return db
+  return recipients(open(await db
     .prepare(
-      `SELECT DISTINCT u.email, u.name
+      `SELECT ${pick('users', 'u', ['email', 'name'])}
        FROM workspace_members wm JOIN users u ON u.id = wm.user_id
-       WHERE wm.workspace_id = ? AND wm.role = 'workspace_admin'
-         AND u.email IS NOT NULL AND u.email <> ''`,
+       WHERE wm.workspace_id = ? AND wm.role = 'workspace_admin'`,
     )
-    .all(workspaceId);
+    .all(workspaceId)));
 }
 
 async function resolveOrgOwners(db, organizationId) {
-  return db
+  return recipients(open(await db
     .prepare(
-      `SELECT DISTINCT u.email, u.name
+      `SELECT ${pick('users', 'u', ['email', 'name'])}
        FROM organization_members om JOIN users u ON u.id = om.user_id
-       WHERE om.organization_id = ? AND om.role = 'org_owner'
-         AND u.email IS NOT NULL AND u.email <> ''`,
+       WHERE om.organization_id = ? AND om.role = 'org_owner'`,
     )
-    .all(organizationId);
+    .all(organizationId)));
 }
 
 // ---- operational stats --------------------------------------------------

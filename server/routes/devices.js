@@ -9,6 +9,7 @@ const { can } = require('../lib/workspace-permissions'); // Ref 7: granular perm
 const { stripDeviceSecrets } = require('../lib/device-sanitize');
 const { layoutZones, orphanCountsByDevice } = require('../lib/zone-validate');
 const { asyncHandler } = require('../lib/async-handler');
+const { pick, open } = require('../lib/pii-read');
 const { ALLOWED_COMMANDS, LOCKDOWN_COMMANDS } = require('../lib/device-commands');
 const { canAdminWorkspace } = require('../lib/permissions'); // Ref 47
 const { requireScope } = require('../middleware/apiToken');
@@ -44,13 +45,13 @@ router.get('/', asyncHandler(async (req, res) => {
   if (!req.workspaceId) return res.json([]);
   const limit = Math.min(parseInt(req.query.limit) || 100, 500);
   const offset = parseInt(req.query.offset) || 0;
-  const devices = await db.prepare(`
+  const devices = open(await db.prepare(`
     SELECT d.*,
       t.battery_level, t.battery_charging, t.storage_free_mb, t.storage_total_mb, t.content_cache_mb,
       t.ram_free_mb, t.ram_total_mb, t.wifi_ssid, t.wifi_rssi, t.uptime_seconds,
       t.cpu_usage, t.battery_temperature_c, t.latitude, t.longitude,
       s.filepath as screenshot_path, s.captured_at as screenshot_at,
-      u.email as owner_email, u.name as owner_name
+      ${pick('users', 'u', [['email', 'owner_email'], ['name', 'owner_name']])}
     FROM devices d
     LEFT JOIN users u ON d.user_id = u.id
     LEFT JOIN (
@@ -66,7 +67,7 @@ router.get('/', asyncHandler(async (req, res) => {
     WHERE d.workspace_id = ?
     ORDER BY d.sort_order ASC, d.created_at ASC
     LIMIT ? OFFSET ?
-  `).all(req.workspaceId, limit, offset);
+  `).all(req.workspaceId, limit, offset));
   // #zone-orphan: lightweight per-device count of playlist items whose zone_id isn't in
   // the device's active layout, so the dashboard can flag screens that need attention.
   const orphanCounts = await orphanCountsByDevice(devices.map(d => d.id));
@@ -115,7 +116,7 @@ router.get('/unassigned', asyncHandler(async (req, res) => {
 
 // Get single device with telemetry history
 router.get('/:id', asyncHandler(async (req, res) => {
-  const device = await db.prepare('SELECT d.*, u.email as owner_email, u.name as owner_name FROM devices d LEFT JOIN users u ON d.user_id = u.id WHERE d.id = ?').get(req.params.id);
+  const device = open(await db.prepare(`SELECT d.*, ${pick('users', 'u', [['email', 'owner_email'], ['name', 'owner_name']])} FROM devices d LEFT JOIN users u ON d.user_id = u.id WHERE d.id = ?`).get(req.params.id));
   if (!device) return res.status(404).json({ error: 'Device not found' });
   // Phase 2.2a: workspace-aware read check. accessContext returns null when
   // the caller has no path (direct member, org-level acting-as, or platform_admin)

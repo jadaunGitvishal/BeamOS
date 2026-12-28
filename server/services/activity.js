@@ -3,6 +3,7 @@ const config = require('../config');
 const proxyaddr = require('proxy-addr');
 const { trustedProxies } = require('../config/cloudflareIps');
 const { appendEntry, appendInTx, pruneChain } = require('../lib/activity-chain');
+const { pick, open } = require('../lib/pii-read');
 
 // Gate function: returns true when an immediate TCP peer is one we trust
 // to populate forwarding headers (Cloudflare edges, loopback, link-local,
@@ -206,8 +207,8 @@ async function getActivity(options = {}) {
   // 'Deleted user'; user_email is then NULL (no users row). Rows with no user
   // (system events) and rows for existing users are unchanged.
   let sql = `SELECT al.*,
-      CASE WHEN al.user_id IS NOT NULL AND u.id IS NULL THEN 'Deleted user' ELSE u.name END as user_name,
-      u.email as user_email
+      ${pick('users', 'u', [['name', 'user_name'], ['email', 'user_email']])},
+      (u.id IS NULL) AS user_gone
     FROM activity_log al LEFT JOIN users u ON al.user_id = u.id WHERE 1=1`;
   const params = [];
 
@@ -217,7 +218,9 @@ async function getActivity(options = {}) {
   sql += ' ORDER BY al.created_at DESC LIMIT ? OFFSET ?';
   params.push(limit, offset);
 
-  return db.prepare(sql).all(...params);
+  return open(await db.prepare(sql).all(...params)).map(({ user_gone, ...row }) => (
+    user_gone && row.user_id !== null ? { ...row, user_name: 'Deleted user' } : row
+  ));
 }
 
 // Prune activity_log rows past the retention window (config.auditLogRetentionDays,

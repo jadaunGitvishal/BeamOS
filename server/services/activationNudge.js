@@ -16,6 +16,7 @@
 
 const { db } = require("../db/database");
 const { sendEmail } = require("./email");
+const { pick, open, recipients, isUnavailable } = require("../lib/pii-read");
 
 const NUDGE_HOUR_UTC = 15; // 15:00 UTC daily
 
@@ -90,8 +91,8 @@ function nudgeHtml(name) {
 // Eligible = signed up 3-14 days ago, never nudged, not opted out, and with
 // ZERO devices either owned by the user OR present in any workspace they belong
 // to (Option B, workspace-aware — avoids nudging engaged team members).
-const ELIGIBLE_SQL = `
-  SELECT u.id, u.email, u.name FROM users u
+const eligibleSql = () => `
+  SELECT u.id, ${pick("users", "u", ["email", "name"])} FROM users u
   WHERE u.created_at < UNIX_TIMESTAMP() - (3 * 86400)
     AND u.created_at > UNIX_TIMESTAMP() - (14 * 86400)
     AND u.activation_nudge_sent_at IS NULL
@@ -111,12 +112,12 @@ function isHosted() {
 // without waiting for 15:00 UTC. Returns the number of nudges sent.
 async function runActivationNudgeSweep() {
   if (!isHosted()) return 0; // defense in depth (scheduler is also gated)
-  const users = await db.prepare(ELIGIBLE_SQL).all();
+  const users = recipients(open(await db.prepare(eligibleSql()).all()));
   console.log(`[NUDGE] sweep: ${users.length} eligible user(s)`);
   let sent = 0;
   for (const u of users) {
     const name =
-      u.name && u.name.trim() ? u.name.trim() : u.email.split("@")[0];
+      u.name && u.name.trim() && !isUnavailable(u.name) ? u.name.trim() : u.email.split("@")[0];
     const r = await sendEmail({
       to: u.email,
       fromName: "Dan at BeamOS",

@@ -31,6 +31,7 @@ const { jwtVerify, createRemoteJWKSet, decodeJwt } = require('jose');
 const config = require('../config');
 const { db } = require('../db/database');
 const { asyncHandler } = require('../lib/async-handler');
+const { pick, open: openPii } = require('../lib/pii-read');
 
 // Recognised Entra ID / Azure AD issuer authority hosts. Used ONLY to decide which
 // validation path an incoming Bearer token should be routed through - our own
@@ -278,9 +279,9 @@ const entraTokenAuth = asyncHandler(async function entraTokenAuth(req, res, next
   // api_tokens already uses (acts as its owning user_id), so workspace-role
   // resolution (resolveTenancy, keyed on req.user.id + req.jwtWorkspaceId) works
   // completely unmodified. Platform powers stripped exactly like a token.
-  const { deactivated_at, ...user } = await db.prepare(
-    'SELECT id, email, name, role, auth_provider, avatar_url, plan_id, email_alerts, must_change_password, deactivated_at FROM users WHERE id = ?',
-  ).get(row.created_by) || {};
+  const { deactivated_at, ...user } = openPii(await db.prepare(
+    `SELECT id, ${pick('users', '', ['email', 'name', 'avatar_url'])}, role, auth_provider, plan_id, email_alerts, must_change_password, deactivated_at FROM users WHERE id = ?`,
+  ).get(row.created_by)) || {};
   if (!user.id) return res.status(401).json({ error: 'Service Principal registrant not found' });
   // Ref 5/8: the SP's credential lives in Entra, but its AUTHORITY here is borrowed
   // from created_by - req.user becomes that admin and resolveTenancy grants their

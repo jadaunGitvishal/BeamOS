@@ -14,9 +14,9 @@
 //     registry field of the domain (lib/report-fields.js) - so the export is
 //     workspace-scoped by the same getWorkspaceDeviceFilter every report uses,
 //     and a field added to the registry flows into the export automatically.
-//   - tickets reuse lib/ticket-query.js's TICKET_SELECT + ticketRow (the shape
+//   - tickets reuse lib/ticket-query.js's ticketSelect() + ticketRow (the shape
 //     GET /api/workspaces/:id/tickets and the Ref 73 token API return).
-//   - sim_inventory reuses lib/sim-query.js's SIM_SELECT + simRow (the shape
+//   - sim_inventory reuses lib/sim-query.js's simSelect() + simRow (the shape
 //     GET /api/sim-inventory returns).
 //
 // Windowing (all epoch seconds, [from, to) half-open, per domain):
@@ -38,8 +38,8 @@
 const zlib = require('zlib');
 const { buildCustomReportQuery } = require('./report-query-builder');
 const { publicFieldList } = require('./report-fields');
-const { TICKET_SELECT, ticketRow } = require('./ticket-query');
-const { SIM_SELECT, simRow } = require('./sim-query');
+const { ticketSelect, ticketRow } = require('./ticket-query');
+const { simSelect, simRow } = require('./sim-query');
 
 const REPORT_DOMAINS = ['device', 'uptime', 'sla', 'proof_of_play'];
 const EXPORT_DOMAINS = [...REPORT_DOMAINS, 'tickets', 'sim_inventory'];
@@ -127,7 +127,7 @@ async function buildReportBatch(db, scope, domain, window) {
 
 async function buildTicketBatch(db, scope, { from, to }) {
   const rows = await db
-    .prepare(`${TICKET_SELECT} WHERE t.workspace_id = ? AND t.updated_at >= ? AND t.updated_at < ? ORDER BY t.updated_at ASC`)
+    .prepare(`${ticketSelect()} WHERE t.workspace_id = ? AND t.updated_at >= ? AND t.updated_at < ? ORDER BY t.updated_at ASC`)
     .all(scope.workspaceId, from, to);
   const out = rows.map((t) => ticketRow(t, to));
   return { domain: 'tickets', headers: out.length ? Object.keys(out[0]) : [], rows: out };
@@ -135,7 +135,7 @@ async function buildTicketBatch(db, scope, { from, to }) {
 
 async function buildSimBatch(db, scope, { from, to }) {
   const rows = await db
-    .prepare(`${SIM_SELECT} WHERE s.workspace_id = ? AND s.updated_at >= ? AND s.updated_at < ? ORDER BY s.updated_at ASC`)
+    .prepare(`${simSelect()} WHERE s.workspace_id = ? AND s.updated_at >= ? AND s.updated_at < ? ORDER BY s.updated_at ASC`)
     .all(scope.workspaceId, from, to);
   const out = rows.map(simRow);
   return { domain: 'sim_inventory', headers: out.length ? Object.keys(out[0]) : [], rows: out };

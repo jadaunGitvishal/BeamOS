@@ -1,6 +1,7 @@
 const { db } = require("../db/database");
 const { sendEmail } = require("./email");
 const { logActivity } = require("./activity");
+const { pick, open, isUnavailable } = require("../lib/pii-read");
 
 // Per-(alert_type, target_id) dedup. In-memory Map; restarts reset it, which
 // at current alert volume is fine - worst case is one duplicate alert after
@@ -36,18 +37,18 @@ async function checkOfflineDevices(io) {
   const now = Math.floor(Date.now() / 1000);
   const threshold = 300; // 5 minutes offline
 
-  const offlineDevices = await db
+  const offlineDevices = open(await db
     .prepare(
       `
     SELECT d.id, d.name, d.user_id, d.workspace_id, d.last_heartbeat, d.status,
-           u.email as owner_email, u.name as owner_name, u.email_alerts
+           ${pick("users", "u", [["email", "owner_email"], ["name", "owner_name"]])}, u.email_alerts
     FROM devices d
     LEFT JOIN users u ON d.user_id = u.id
     WHERE d.status = 'offline' AND d.last_heartbeat IS NOT NULL
     AND (? - d.last_heartbeat) > ?
   `,
     )
-    .all(now, threshold);
+    .all(now, threshold));
 
   for (const device of offlineDevices) {
     // Dedup: skip if we've alerted on this device within the window
@@ -63,7 +64,7 @@ async function checkOfflineDevices(io) {
     const offlineHours = (now - device.last_heartbeat) / 3600;
     if (offlineHours > 24) continue;
 
-    if (device.owner_email) {
+    if (device.owner_email && !isUnavailable(device.owner_email)) {
       const offlineMinutes = Math.floor((now - device.last_heartbeat) / 60);
       const subject = `Display Offline: ${device.name}`;
       const body = `Your display "${device.name}" has been offline for ${offlineMinutes} minutes.\n\nLast heartbeat: ${new Date(device.last_heartbeat * 1000).toLocaleString()}\n\nCheck your device and network connection.\n\n- BeamOS`;
@@ -77,7 +78,7 @@ async function checkOfflineDevices(io) {
         to: device.owner_email,
         subject,
         text: body,
-        html: buildAlertHtml(device.owner_name, subject, body),
+        html: buildAlertHtml(isUnavailable(device.owner_name) ? "" : device.owner_name, subject, body),
       }).catch((e) =>
         console.error("[ALERT] sendEmail rejected unexpectedly:", e.message),
       );

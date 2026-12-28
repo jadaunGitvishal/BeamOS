@@ -20,6 +20,7 @@
 
 const { db } = require("../db/database");
 const { sendEmail } = require("./email");
+const { pick, open, needReadable } = require("../lib/pii-read");
 const { getClientIp } = require("./activity");
 const config = require("../config");
 
@@ -153,11 +154,11 @@ function sendSignupEmails(user, req) {
   if (config.selfHosted) return;
 
   (async () => {
-    const row = await db
+    const row = needReadable(open(await db
       .prepare(
-        "SELECT email, name, created_at, welcome_email_sent_at FROM users WHERE id = ?",
+        `SELECT ${pick("users", "", ["email", "name"])}, created_at, welcome_email_sent_at FROM users WHERE id = ?`,
       )
-      .get(user.id);
+      .get(user.id)), "email", "name");
     if (!row || row.welcome_email_sent_at) return; // unknown or already handled
 
     const email = row.email;

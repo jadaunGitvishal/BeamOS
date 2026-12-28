@@ -11,6 +11,7 @@ const { sanitizeString } = require("../middleware/sanitize");
 const { sanitizeCoords } = require("../lib/geo");
 const { isDuplicateKeyError } = require("../lib/outage-format");
 const piiFields = require("../lib/pii-fields");
+const { pick, where, open, isUnavailable, emailForAudit } = require("../lib/pii-read");
 const {
   validateWorkspaceName, workspaceNameKey, lockOrgForWorkspaceNames, workspaceNameTaken, DUP_WORKSPACE_NAME,
 } = require("../lib/workspace-name");
@@ -24,7 +25,7 @@ const {
   TICKET_STATUSES,
   TICKET_PRIORITIES,
   TICKET_CATEGORIES,
-  TICKET_SELECT,
+  ticketSelect,
   ticketRow,
 } = require("../lib/ticket-query");
 const { campaignStatus, todayStr } = require("../lib/campaign-status");
@@ -214,10 +215,10 @@ async function loadWorkspace(req, res, requireAdmin) {
 // via_org entry reflects their ORG role (org_owner / org_admin), not a
 // workspace role - it's display-only.
 async function listMembers(workspaceId, organizationId) {
-  const direct = await db
+  const direct = open(await db
     .prepare(
       `
-    SELECT u.id AS user_id, u.email, u.name, u.role AS platform_role, wm.role, wm.custom_role_id, cr.name AS custom_role_name, wm.joined_at, om.role AS org_role
+    SELECT u.id AS user_id, ${pick("users", "u", ["email", "name"])}, u.role AS platform_role, wm.role, wm.custom_role_id, cr.name AS custom_role_name, wm.joined_at, om.role AS org_role
     FROM workspace_members wm
     LEFT JOIN custom_roles cr ON cr.id = wm.custom_role_id
     JOIN users u ON u.id = wm.user_id
@@ -226,19 +227,19 @@ async function listMembers(workspaceId, organizationId) {
     ORDER BY wm.joined_at ASC
   `,
     )
-    .all(organizationId, workspaceId);
+    .all(organizationId, workspaceId));
   const directIds = new Set(direct.map((r) => r.user_id));
 
-  const viaOrg = await db
+  const viaOrg = open(await db
     .prepare(
       `
-    SELECT u.id AS user_id, u.email, u.name, u.role AS platform_role, om.role, om.joined_at
+    SELECT u.id AS user_id, ${pick("users", "u", ["email", "name"])}, u.role AS platform_role, om.role, om.joined_at
     FROM organization_members om
     JOIN users u ON u.id = om.user_id
     WHERE om.organization_id = ? AND om.role IN ('org_owner', 'org_admin')
   `,
     )
-    .all(organizationId);
+    .all(organizationId));
 
   const out = direct.map((r) => ({ ...r, via_org: false }));
   for (const r of viaOrg) {
@@ -314,7 +315,7 @@ router.get(
     if (await hasWorkspacePermission(db, req.user, ws, "members.manage")) {
       const ids = members.map((m) => m.user_id);
       const phones = ids.length
-        ? await db.prepare(`SELECT id, phone FROM users WHERE id IN (${ids.map(() => "?").join(",")})`).all(...ids)
+        ? open(await db.prepare(`SELECT id, ${pick("users", "", ["phone"])} FROM users WHERE id IN (${ids.map(() => "?").join(",")})`).all(...ids))
         : [];
       const byId = new Map(phones.map((p) => [p.id, p.phone || null]));
       for (const m of members) m.phone = byId.get(m.user_id) ?? null;
@@ -391,11 +392,11 @@ router.get(
   asyncHandler(async (req, res) => {
     const ws = await loadWorkspace(req, res, "members.manage");
     if (!ws) return;
-    const invites = await db
+    const invites = open(await db
       .prepare(
         `
-    SELECT i.id, i.email, i.role, i.custom_role_id, cr.name AS custom_role_name, i.expires_at, i.created_at,
-           inv.email AS invited_by_email
+    SELECT i.id, ${pick("workspace_invites", "i", ["email"])}, i.role, i.custom_role_id, cr.name AS custom_role_name, i.expires_at, i.created_at,
+           ${pick("users", "inv", [["email", "invited_by_email"]])}
     FROM workspace_invites i
     LEFT JOIN users inv ON inv.id = i.invited_by
     LEFT JOIN custom_roles cr ON cr.id = i.custom_role_id
@@ -403,7 +404,7 @@ router.get(
     ORDER BY i.created_at DESC
   `,
       )
-      .all(ws.id);
+      .all(ws.id));
     res.json(invites);
   }),
 );
@@ -431,15 +432,16 @@ router.post(
     // Block invite to existing direct member of this workspace. (Org-level
     // members are not "members" of this specific workspace via workspace_members,
     // so they're allowed to also be invited as direct members if desired.)
+    const member = where("users.email", email, "u");
     const existingMember = await db
       .prepare(
         `
     SELECT 1 FROM workspace_members wm
     JOIN users u ON u.id = wm.user_id
-    WHERE wm.workspace_id = ? AND lower(u.email) = ?
+    WHERE wm.workspace_id = ? AND ${member.sql}
   `,
       )
-      .get(ws.id, email);
+      .get(ws.id, member.param);
     if (existingMember) {
       return res
         .status(400)
@@ -484,15 +486,16 @@ router.post(
       organizationId: ws.organization_id,
     };
     const pii = piiFields.write("workspace_invites", { email });
+    const pending = where("workspace_invites.email", email);
     const txn = db.transaction(async (tx) => {
       const dupe = await tx
         .prepare(
           `
       SELECT id FROM workspace_invites
-      WHERE workspace_id = ? AND lower(email) = ? AND expires_at > UNIX_TIMESTAMP()
+      WHERE workspace_id = ? AND ${pending.sql} AND expires_at > UNIX_TIMESTAMP()
     `,
         )
-        .get(ws.id, email);
+        .get(ws.id, pending.param);
       if (dupe) return { collision: true };
       await tx
         .prepare(
@@ -532,7 +535,7 @@ router.post(
     const { subject, text } = buildInviteEmail({
       workspaceName: ws.name,
       organizationName: org?.name || "",
-      inviterName: req.user.name || req.user.email,
+      inviterName: [req.user.name, req.user.email].find((v) => v && !isUnavailable(v)),
       role: role.name || role.value,
       acceptUrl,
     });
@@ -564,11 +567,11 @@ router.delete(
   asyncHandler(async (req, res) => {
     const ws = await loadWorkspace(req, res, "members.manage");
     if (!ws) return;
-    const invite = await db
+    const invite = open(await db
       .prepare(
-        "SELECT id, email, role, custom_role_id FROM workspace_invites WHERE id = ? AND workspace_id = ?",
+        `SELECT id, ${pick("workspace_invites", "", ["email"])}, role, custom_role_id FROM workspace_invites WHERE id = ? AND workspace_id = ?`,
       )
-      .get(req.params.inviteId, ws.id);
+      .get(req.params.inviteId, ws.id));
     if (!invite) return res.status(404).json({ error: "Invite not found" });
     // Ref 7: no reaching up - an invite stronger than the caller's own role is not theirs.
     const invited = await resolveRow(db, invite, ws.organization_id);
@@ -578,13 +581,14 @@ router.delete(
     await db
       .prepare("DELETE FROM workspace_invites WHERE id = ?")
       .run(invite.id);
+    const invitee = isUnavailable(invite.email) ? "(unreadable)" : invite.email; // the invite ID is never logged
     // Explicit audit row (awaited; a revocation - the cancel stands, a failed write
     // prints the NOT AUDITED marker). Never the invite id.
     await auditOrWarn({
       userId: req.user.id,
       action: "workspace_invite_cancelled",
-      details: `workspace: ${ws.name} (${ws.id}), email: ${invite.email}, role: ${invited.label}`,
-      target: invite.email,
+      details: `workspace: ${ws.name} (${ws.id}), email: ${invitee}, role: ${invited.label}`,
+      target: invitee,
       ipAddress: getClientIp(req),
       workspaceId: ws.id,
       organizationId: ws.organization_id,
@@ -608,11 +612,11 @@ router.put(
     // Phase 1C: the direction is decided here, from the locked "before" role. A change
     // that is not strictly lower is a grant - its audit row is this transaction's last
     // statement (no row, no change: 503). A demotion keeps the awaited row after commit.
-    const target = await db.prepare("SELECT email FROM users WHERE id = ?").get(req.params.userId);
+    const target = await emailForAudit(db, req.params.userId);
     const memberAudit = (before) => ({
       userId: req.user.id,
       action: "workspace_member_role_changed",
-      details: `workspace: ${ws.name} (${ws.id}), target: ${target?.email}, role: ${before} -> ${newRole.label}`,
+      details: `workspace: ${ws.name} (${ws.id}), target: ${target}, role: ${before} -> ${newRole.label}`,
       ipAddress: getClientIp(req),
       workspaceId: ws.id,
       organizationId: ws.organization_id,
@@ -682,13 +686,13 @@ router.delete(
       return { role: held.label };
     })();
     if (outcome.status) return res.status(outcome.status).json(outcome.body);
-    const target = await db.prepare("SELECT email FROM users WHERE id = ?").get(req.params.userId);
+    const target = await emailForAudit(db, req.params.userId);
     // Explicit audit row (awaited; a revocation - the removal stands, a failed write
     // prints the NOT AUDITED marker).
     await auditOrWarn({
       userId: req.user.id,
       action: "workspace_member_removed",
-      details: `workspace: ${ws.name} (${ws.id}), target: ${target?.email}, role: ${outcome.role}`,
+      details: `workspace: ${ws.name} (${ws.id}), target: ${target}, role: ${outcome.role}`,
       target: req.params.userId,
       ipAddress: getClientIp(req),
       workspaceId: ws.id,
@@ -766,7 +770,7 @@ router.patch(
 // router has no resolveTenancy). Every mutation also writes activity_log.
 
 // owner_category/status/priority/ticket_category validation lists and the
-// TICKET_SELECT/ticketRow read-shaping now live in lib/ticket-query.js -
+// ticketSelect/ticketRow read-shaping now live in lib/ticket-query.js -
 // shared with routes/tickets-readonly.js (Ref 73's read-only public API-token
 // surface) so the two never drift into different shapes for the same data.
 const TICKET_TITLE_MAX = 255;
@@ -861,7 +865,7 @@ router.post(
       ws.id,
     );
 
-    const row = await db.prepare(`${TICKET_SELECT} WHERE t.id = ?`).get(id);
+    const row = await db.prepare(`${ticketSelect()} WHERE t.id = ?`).get(id);
     res.status(201).json(ticketRow(row));
   }),
 );
@@ -905,7 +909,7 @@ router.get(
     }
 
     const rows = await db
-      .prepare(`${TICKET_SELECT} WHERE ${filters.join(" AND ")} ORDER BY t.created_at DESC, t.id DESC`)
+      .prepare(`${ticketSelect()} WHERE ${filters.join(" AND ")} ORDER BY t.created_at DESC, t.id DESC`)
       .all(...params);
     const nowSec = Math.floor(Date.now() / 1000);
     res.json(rows.map((r) => ticketRow(r, nowSec)));
@@ -947,7 +951,7 @@ router.get(
     const ws = await loadWorkspace(req, res, false);
     if (!ws) return;
     const row = await db
-      .prepare(`${TICKET_SELECT} WHERE t.id = ? AND t.workspace_id = ?`)
+      .prepare(`${ticketSelect()} WHERE t.id = ? AND t.workspace_id = ?`)
       .get(req.params.ticketId, ws.id);
     if (!row) return res.status(404).json({ error: "Ticket not found" });
     res.json(ticketRow(row));
@@ -1031,7 +1035,7 @@ router.patch(
 
     if (!updates.length) {
       // Valid keys, but every value already matches - return the row unchanged.
-      return res.json(ticketRow(await db.prepare(`${TICKET_SELECT} WHERE t.id = ?`).get(ticket.id)));
+      return res.json(ticketRow(await db.prepare(`${ticketSelect()} WHERE t.id = ?`).get(ticket.id)));
     }
 
     updates.push("updated_at = UNIX_TIMESTAMP()");
@@ -1047,7 +1051,7 @@ router.patch(
       ws.id,
     );
 
-    const row = await db.prepare(`${TICKET_SELECT} WHERE t.id = ?`).get(ticket.id);
+    const row = await db.prepare(`${ticketSelect()} WHERE t.id = ?`).get(ticket.id);
     res.json(ticketRow(row));
   }),
 );
@@ -1079,14 +1083,15 @@ function isValidDateStr(s) {
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
 }
 
-const CAMPAIGN_SELECT = `
-  SELECT c.*, u.email AS created_by_email, p.name AS playlist_name, p.published_snapshot AS playlist_snapshot
+const campaignSelect = () => `
+  SELECT c.*, ${pick("users", "u", [["email", "created_by_email"]])}, p.name AS playlist_name, p.published_snapshot AS playlist_snapshot
   FROM campaigns c
   LEFT JOIN users u ON u.id = c.created_by
   LEFT JOIN playlists p ON p.id = c.playlist_id
 `;
 
-function campaignRow(c) {
+function campaignRow(row) {
+  const c = open(row);
   return {
     id: c.id,
     workspace_id: c.workspace_id,
@@ -1106,7 +1111,7 @@ function campaignRow(c) {
 }
 
 // campaignRow + the Stage B computed delivery fields. Needs a row that came
-// through CAMPAIGN_SELECT (for playlist_snapshot). `today` is threaded so a
+// through campaignSelect() (for playlist_snapshot). `today` is threaded so a
 // whole list response uses one consistent day.
 async function campaignPayload(c, today = todayStr()) {
   const delivery = await computeCampaignDelivery(db, c, c.playlist_snapshot, today);
@@ -1196,7 +1201,7 @@ router.post(
       ws.id,
     );
 
-    res.status(201).json(await campaignPayload(await db.prepare(`${CAMPAIGN_SELECT} WHERE c.id = ?`).get(id)));
+    res.status(201).json(await campaignPayload(await db.prepare(`${campaignSelect()} WHERE c.id = ?`).get(id)));
   }),
 );
 
@@ -1210,7 +1215,7 @@ router.get(
       return res.status(400).json({ error: "status filter must be one of: draft, live, completed" });
     }
     const rows = await db
-      .prepare(`${CAMPAIGN_SELECT} WHERE c.workspace_id = ? ORDER BY c.start_date DESC, c.id DESC`)
+      .prepare(`${campaignSelect()} WHERE c.workspace_id = ? ORDER BY c.start_date DESC, c.id DESC`)
       .all(ws.id);
     const today = todayStr();
     let out = await Promise.all(rows.map((r) => campaignPayload(r, today)));
@@ -1226,7 +1231,7 @@ router.get(
     const ws = await loadWorkspace(req, res, false);
     if (!ws) return;
     const row = await db
-      .prepare(`${CAMPAIGN_SELECT} WHERE c.id = ? AND c.workspace_id = ?`)
+      .prepare(`${campaignSelect()} WHERE c.id = ? AND c.workspace_id = ?`)
       .get(req.params.campaignId, ws.id);
     if (!row) return res.status(404).json({ error: "Campaign not found" });
     res.json(await campaignPayload(row));
@@ -1325,7 +1330,7 @@ router.patch(
     }
 
     if (!updates.length) {
-      return res.json(await campaignPayload(await db.prepare(`${CAMPAIGN_SELECT} WHERE c.id = ?`).get(campaign.id)));
+      return res.json(await campaignPayload(await db.prepare(`${campaignSelect()} WHERE c.id = ?`).get(campaign.id)));
     }
 
     updates.push("updated_at = UNIX_TIMESTAMP()");
@@ -1341,7 +1346,7 @@ router.patch(
       ws.id,
     );
 
-    res.json(await campaignPayload(await db.prepare(`${CAMPAIGN_SELECT} WHERE c.id = ?`).get(campaign.id)));
+    res.json(await campaignPayload(await db.prepare(`${campaignSelect()} WHERE c.id = ?`).get(campaign.id)));
   }),
 );
 
@@ -1407,8 +1412,8 @@ const FV_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const FV_GPS_ACCURACY_MAX_M = 100000;
 const FV_LIST_CAP = 500;
 
-const FV_SELECT = `
-  SELECT fv.*, u.email AS technician_email, d.name AS device_name
+const fvSelect = () => `
+  SELECT fv.*, ${pick("users", "u", [["email", "technician_email"]])}, d.name AS device_name
   FROM field_visits fv
   LEFT JOIN users u ON u.id = fv.technician_user_id
   LEFT JOIN devices d ON d.id = fv.device_id
@@ -1470,7 +1475,8 @@ async function geocodePhotoPlace(photoId, lat, lon) {
   }
 }
 
-function fieldVisitRow(v, photos) {
+function fieldVisitRow(stored, photos) {
+  const v = open(stored);
   let metrics = null;
   if (v.technical_metrics) {
     try {
@@ -1616,7 +1622,7 @@ router.post(
       if (clientUuid.length > FV_CLIENT_UUID_MAX) {
         return res.status(400).json({ error: `client_visit_uuid must be ${FV_CLIENT_UUID_MAX} characters or fewer` });
       }
-      const existing = await db.prepare(`${FV_SELECT} WHERE fv.client_visit_uuid = ?`).get(clientUuid);
+      const existing = await db.prepare(`${fvSelect()} WHERE fv.client_visit_uuid = ?`).get(clientUuid);
       if (existing) {
         if (existing.workspace_id !== ws.id) {
           return res.status(409).json({ error: "client_visit_uuid already used for another workspace" });
@@ -1642,7 +1648,7 @@ router.post(
       // Lost an idempotency race with a concurrent identical POST - return the
       // row the winner inserted.
       if (isDuplicateKeyError(e) && clientUuid) {
-        const winner = await db.prepare(`${FV_SELECT} WHERE fv.client_visit_uuid = ?`).get(clientUuid);
+        const winner = await db.prepare(`${fvSelect()} WHERE fv.client_visit_uuid = ?`).get(clientUuid);
         if (winner) return res.status(200).json(fieldVisitRow(winner));
       }
       throw e;
@@ -1657,7 +1663,7 @@ router.post(
       ws.id,
     );
 
-    const row = await db.prepare(`${FV_SELECT} WHERE fv.id = ?`).get(id);
+    const row = await db.prepare(`${fvSelect()} WHERE fv.id = ?`).get(id);
     res.status(201).json(fieldVisitRow(row));
   }),
 );
@@ -1687,7 +1693,7 @@ router.get(
 
     const rows = await db
       .prepare(
-        `${FV_SELECT} WHERE ${filters.join(" AND ")} ORDER BY fv.created_at DESC, fv.id DESC LIMIT ? OFFSET ?`,
+        `${fvSelect()} WHERE ${filters.join(" AND ")} ORDER BY fv.created_at DESC, fv.id DESC LIMIT ? OFFSET ?`,
       )
       .all(...params, limit, offset);
     res.json(rows.map((r) => fieldVisitRow(r)));
@@ -1700,7 +1706,7 @@ router.get(
   asyncHandler(async (req, res) => {
     const ws = await loadWorkspaceForFieldVisitRead(req, res);
     if (!ws) return;
-    const visit = await db.prepare(`${FV_SELECT} WHERE fv.id = ? AND fv.workspace_id = ?`).get(req.params.visitId, ws.id);
+    const visit = await db.prepare(`${fvSelect()} WHERE fv.id = ? AND fv.workspace_id = ?`).get(req.params.visitId, ws.id);
     if (!visit) return res.status(404).json({ error: "Field visit not found" });
     const photos = await db
       .prepare("SELECT * FROM field_visit_photos WHERE visit_id = ? ORDER BY captured_at ASC, id ASC")
@@ -1823,7 +1829,7 @@ router.patch(
           ws.id,
         );
       }
-      const row = await db.prepare(`${FV_SELECT} WHERE fv.id = ?`).get(visit.id);
+      const row = await db.prepare(`${fvSelect()} WHERE fv.id = ?`).get(visit.id);
       return res.json(fieldVisitRow(row));
     }
 
@@ -1839,7 +1845,7 @@ router.patch(
       ws.id,
     );
 
-    const row = await db.prepare(`${FV_SELECT} WHERE fv.id = ?`).get(visit.id);
+    const row = await db.prepare(`${fvSelect()} WHERE fv.id = ?`).get(visit.id);
     res.json(fieldVisitRow(row));
   }),
 );

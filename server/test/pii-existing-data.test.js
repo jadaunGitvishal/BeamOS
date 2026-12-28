@@ -22,6 +22,7 @@ const { piiCrypto, createPiiCrypto, parseSettings } = require('../lib/pii-crypto
 const { encryptExisting, verifyCopies } = require('../lib/pii-copies');
 const { verifyAndRepairSchema } = require('../lib/schema-check');
 const { checkPiiKeys } = require('../lib/pii-key-check');
+const { startServer } = require('./helpers/spawn-server');
 
 const NAME = config.mysqlDatabase;
 const pii = piiCrypto();
@@ -96,10 +97,51 @@ test('the longest values fit, and long key IDs too', async () => {
   for (const t of ['workspaces', 'organizations', 'users']) await run(`DELETE FROM ${t}`);
 });
 
-test('the scripts refuse without keys, with other keys, and before a server recorded them', async () => {
+test('a database from before the keys: the server refuses, the script prepares it, the server starts', async () => {
+  const recorded = async () => (await db.prepare('SELECT * FROM pii_key_checks').all()).length;
+  const start = (env = {}, expectExit = false) => startServer({ name: 'pii-prepare', env: { ...KEYS, ...env }, ...(expectExit && { expectExit }) });
+  for (const t of Object.keys(FIELDS)) await db.exec(`ALTER TABLE ${t} ${copyColumns(t).map((c) => `DROP COLUMN ${c.column}`).join(', ')}`);
+  await db.exec('DROP TABLE pii_key_checks');
+  await addUser('pre-1', 'pre1@pii.test', '+919876500001');
+  await addUser('pre-2', ' PRE1@pii.test');
+
+  // Counts first, on the old tables: nothing is written.
+  const dry = script('encrypt-existing-pii.js');
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /users: 2 row\(s\), 0 need copies\n[^]*skipped: 2\n/);
+  assert.equal(await row("SELECT 1 AS hit FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'pii_key_checks'"), undefined);
+
+  // Two users with the same email: refused before the keys are recorded, so that a server
+  // without keys can still start to correct them.
+  const clash = script('encrypt-existing-pii.js', ['--apply']);
+  assert.equal(clash.status, 1);
+  assert.match(clash.stdout, /same email or number as another user: pre-1, pre-2/);
+  assert.match(clash.stderr, /the keys are not recorded/);
+  assert.equal(await recorded(), 0);
+  await run("UPDATE users SET email = 'pre2@pii.test' WHERE id = 'pre-2'");
+
+  const refused = await start({}, true);
+  assert.equal(refused.code, 1);
+  assert.doesNotMatch(refused.output, /listening on|pii\.test|Name |98765/);
+  assert.match(refused.output, /users\.email: 2, users\.name: 2, users\.phone: 1\)\. Run "node scripts\/encrypt-existing-pii\.js --apply"/);
+  assert.equal(await recorded(), 0, 'a refused server records nothing');
+
+  const applied = script('encrypt-existing-pii.js', ['--apply']);
+  assert.equal(applied.status, 0, applied.stdout + applied.stderr);
+  assert.equal(await recorded(), 2);
+  assert.equal(script('verify-pii-copies.js').status, 0);
+  await (await start()).stop();
+
+  // One lookup code gone.
+  await run("UPDATE users SET phone_lookup = NULL WHERE id = 'pre-1'");
+  assert.match((await start({}, true)).output, /\(users\.phone: 1\)/);
+  for (const t of ['users', 'pii_key_checks']) await run(`DELETE FROM ${t}`);
+});
+
+test('the scripts refuse without keys, with other keys, and verify before the keys are recorded', async () => {
   const none = { PII_ENCRYPTION_KEYS: '', PII_ACTIVE_KEY_ID: '', PII_LOOKUP_KEY: '' };
   const refused = (r, why) => { assert.equal(r.status, 1); assert.match(r.stderr, why); };
-  for (const s of ['encrypt-existing-pii.js', 'verify-pii-copies.js']) refused(script(s), /has not recorded these PII keys yet/);
+  refused(script('verify-pii-copies.js'), /has not recorded these PII keys yet/);
   assert.equal((await db.prepare('SELECT * FROM pii_key_checks').all()).length, 0);
   await checkPiiKeys(db, pii);
   for (const s of ['encrypt-existing-pii.js', 'verify-pii-copies.js']) {
@@ -144,10 +186,11 @@ test('dry run, stop, resume, run again, verify', async () => {
   assert.ok(done > 0 && done < 28, `${done} written before the stop`);
 
   const first = script('encrypt-existing-pii.js', ['--apply']);
-  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.status, 1, 'the server would still refuse');
+  assert.match(first.stderr, /refuses to start with the keys until the values above are corrected/);
   assert.match(first.stdout, new RegExp(`users: 32 row\\(s\\), ${28 - done} need copies, ${28 - done} written\n`));
-  assert.match(first.stdout, /No lookup code \(the encrypted copy is written\): users badphone\n/);
-  const listed = first.stdout.match(/Skipped users, to resolve by hand: (.*)/)[1].split(', ').sort();
+  assert.match(first.stdout, /No lookup code \(not a valid email or number\): users badphone\n/);
+  const listed = first.stdout.match(/same email or number as another user: (.*)/)[1].split(', ').sort();
   assert.deepEqual(listed, ['dup-a', 'dup-b', 'tel-a', 'tel-b']);
   assert.deepEqual(await readable(), original, 'readable values and updated_at are unchanged');
   assert.equal(await copies(), 28);
