@@ -17,7 +17,8 @@
 #   NODE_BIN   node to use (default: node on the PATH; cron's PATH is short).
 #   BACKUP_DIR, UPLOADS, DB_KEEP_DAYS, DAILY_KEEP, MONTHLY_KEEP
 #
-# Exit code: 1 if the database dump failed. Then nothing older is deleted.
+# Exit code: 1 if the database dump or the uploads copy failed. Then nothing older is
+# deleted, and whichever part succeeded is kept.
 #
 # What it keeps in $BACKUP_DIR:
 #   mysql-<ts>.sql.gz            compressed mysqldump     (kept $DB_KEEP_DAYS days)
@@ -68,35 +69,63 @@ else
 fi
 
 # 2) Refresh the live content mirror (full, incl. screenshots - current-state DR).
-#    After a failed dump nothing is deleted, not even from the mirror.
+#    After a failed dump nothing is deleted, not even from the mirror. --delete-after:
+#    an rsync that fails part-way has deleted nothing either.
+#    rsync 24 = a file vanished during the copy: normal while the server is running.
+UPLOADS_OK=1
 MIRROR_ARGS=(-a)
-[ "$DB_OK" -eq 1 ] && MIRROR_ARGS+=(--delete)
-if rsync "${MIRROR_ARGS[@]}" "$UPLOADS/" "$BACKUP_DIR/content-latest/" 2>>"$LOG"; then
+[ "$DB_OK" -eq 1 ] && MIRROR_ARGS+=(--delete-after)
+rsync "${MIRROR_ARGS[@]}" "$UPLOADS/" "$BACKUP_DIR/content-latest/" 2>>"$LOG"
+rc=$?
+if [ "$rc" -eq 0 ] || [ "$rc" -eq 24 ]; then
   touch "$BACKUP_DIR/content-latest"   # rsync -a leaves the dir mtime frozen; correct it
-  log "content-latest mirror refreshed"
+  log "content-latest mirror refreshed (rc=$rc)"
 else
-  log "ERROR: content-latest rsync failed (exit $?)"
+  UPLOADS_OK=0
+  log "ERROR: content-latest rsync failed (exit $rc) - see above; no snapshot made"
 fi
 
 # 3) Point-in-time content snapshot (hard-linked, screenshots excluded - see notes).
-SNAP="$BACKUP_DIR/content-$TIMESTAMP"
-rsync -a --link-dest="$BACKUP_DIR/content-latest" --exclude='/screenshots/' \
-  "$BACKUP_DIR/content-latest/" "$SNAP/" 2>>"$LOG"
-rc=$?
-if { [ "$rc" -eq 0 ] || [ "$rc" -eq 24 ]; } && [ -d "$SNAP" ]; then
-  touch "$SNAP"
-  log "content snapshot ok: content-$TIMESTAMP ($(find "$SNAP" -type f | wc -l) files, rc=$rc)"
-  MONTHLY="$BACKUP_DIR/content-monthly-$MONTH"
-  if [ ! -d "$MONTHLY" ]; then
-    cp -al "$SNAP" "$MONTHLY" 2>>"$LOG" && touch "$MONTHLY" && log "monthly keep created: content-monthly-$MONTH"
+#    Only of a complete mirror. A failed one is removed, so that it can't pass for a good
+#    one - unless the folder was there before this run.
+if [ "$UPLOADS_OK" -eq 1 ]; then
+  SNAP="$BACKUP_DIR/content-$TIMESTAMP"
+  SNAP_IS_NEW=1
+  [ -e "$SNAP" ] && SNAP_IS_NEW=0
+  rsync -a --link-dest="$BACKUP_DIR/content-latest" --exclude='/screenshots/' \
+    "$BACKUP_DIR/content-latest/" "$SNAP/" 2>>"$LOG"
+  rc=$?
+  if { [ "$rc" -eq 0 ] || [ "$rc" -eq 24 ]; } && [ -d "$SNAP" ]; then
+    touch "$SNAP"
+    log "content snapshot ok: content-$TIMESTAMP ($(find "$SNAP" -type f | wc -l) files, rc=$rc)"
+    MONTHLY="$BACKUP_DIR/content-monthly-$MONTH"
+    if [ ! -d "$MONTHLY" ]; then
+      if cp -al "$SNAP" "$MONTHLY" 2>>"$LOG"; then
+        touch "$MONTHLY"
+        log "monthly keep created: content-monthly-$MONTH"
+      else
+        UPLOADS_OK=0
+        rm -rf "$MONTHLY"   # made by this run; the next run tries again
+        log "ERROR: monthly keep failed - see above"
+      fi
+    fi
+  else
+    UPLOADS_OK=0
+    [ "$SNAP_IS_NEW" -eq 1 ] && rm -rf "$SNAP"
+    log "ERROR: content snapshot failed (rsync exit $rc) - see above"
   fi
-else
-  log "ERROR: content snapshot failed (rsync exit $rc) - see above"
 fi
 
-if [ "$DB_OK" -ne 1 ]; then
-  log "=== backup FAILED $TIMESTAMP (no database dump) ==="
-  echo "BeamOS backup failed: no database dump was made. See $LOG" >&2   # cron mails this
+# Any failure: say which part (cron mails it), delete nothing older, exit 1.
+FAILED=()
+if [ "$DB_OK" -ne 1 ]; then FAILED+=("no database dump was made"); fi
+if [ "$UPLOADS_OK" -ne 1 ]; then FAILED+=("the uploaded files were not fully backed up"); fi
+if [ "${#FAILED[@]}" -gt 0 ]; then
+  WHY="$(printf '%s; ' "${FAILED[@]}")"
+  WHY="${WHY%; }"
+  [ "$DB_OK" -eq 1 ] && WHY="$WHY (the database dump $DUMP is good)"
+  log "=== backup FAILED $TIMESTAMP: $WHY ==="
+  echo "BeamOS backup failed: $WHY. No older backup was deleted. See $LOG" >&2
   exit 1
 fi
 
