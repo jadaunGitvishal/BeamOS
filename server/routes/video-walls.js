@@ -3,6 +3,7 @@ const router = express.Router();
 const { v4: uuidv4 } = require('uuid');
 const { db } = require('../db/database');
 const { asyncHandler } = require('../lib/async-handler');
+const { assignDevice, assignDeviceTx } = require('../lib/schedule-overrides'); // saved under a running schedule
 // Phase 2.2l: workspace-aware access. Drops the previous listVisibleWalls /
 // userCanAccessWall helpers - the admin/team_members branches there were
 // dead code after the Phase 2.1 role rename (no users carry role='admin'
@@ -250,8 +251,7 @@ router.put('/:id', requireWallWrite('walls.edit'), asyncHandler(async (req, res)
   // existing buildPlaylistPayload picks up the right items.
   if (req.body.playlist_id !== undefined) {
     const members = await db.prepare('SELECT device_id FROM video_wall_devices WHERE wall_id = ?').all(req.params.id);
-    const stmt = db.prepare('UPDATE devices SET playlist_id = ? WHERE id = ?');
-    for (const m of members) await stmt.run(req.body.playlist_id || null, m.device_id);
+    for (const m of members) await assignDevice(m.device_id, { playlist_id: req.body.playlist_id || null });
   }
 
   await pushToWallMembers(req, req.params.id);
@@ -265,7 +265,12 @@ router.delete('/:id', requireWallWrite('walls.delete'), asyncHandler(async (req,
   const wallWorkspaceId = req.wall.workspace_id; // capture before the DELETE
   const members = await db.prepare('SELECT device_id FROM video_wall_devices WHERE wall_id = ?').all(req.params.id);
   const tx = db.transaction(async (t) => {
-    await t.prepare("UPDATE devices SET wall_id = NULL, playlist_id = NULL WHERE wall_id = ?").run(req.params.id);
+    // Each former member returns to no playlist. Under a running schedule that is saved
+    // as the playlist to return to, so the display doesn't go back to this wall's
+    // playlist when the schedule ends (lib/schedule-overrides.js).
+    const former = await t.prepare('SELECT id FROM devices WHERE wall_id = ?').all(req.params.id);
+    for (const d of former) await assignDeviceTx(t, d.id, { playlist_id: null });
+    await t.prepare('UPDATE devices SET wall_id = NULL WHERE wall_id = ?').run(req.params.id);
     await t.prepare('DELETE FROM video_walls WHERE id = ?').run(req.params.id);
   });
   await tx();
@@ -310,7 +315,7 @@ router.put('/:id/devices', requireWallWrite('walls.edit'), asyncHandler(async (r
 
     // Removed devices: clear playlist (they're returning to ungrouped state).
     for (const id of removedIds) {
-      await t.prepare("UPDATE devices SET playlist_id = NULL WHERE id = ?").run(id);
+      await assignDeviceTx(t, id, { playlist_id: null });
     }
 
     const insertPos = t.prepare(`
@@ -318,7 +323,6 @@ router.put('/:id/devices', requireWallWrite('walls.edit'), asyncHandler(async (r
         (wall_id, device_id, grid_col, grid_row, rotation, canvas_x, canvas_y, canvas_width, canvas_height)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    const updateDevice = t.prepare("UPDATE devices SET wall_id = ?, playlist_id = ? WHERE id = ?");
 
     for (const d of devices) {
       await insertPos.run(
@@ -327,7 +331,8 @@ router.put('/:id/devices', requireWallWrite('walls.edit'), asyncHandler(async (r
         d.canvas_x ?? null, d.canvas_y ?? null,
         d.canvas_width ?? null, d.canvas_height ?? null,
       );
-      await updateDevice.run(req.params.id, wall.playlist_id || null, d.device_id);
+      await t.prepare('UPDATE devices SET wall_id = ? WHERE id = ?').run(req.params.id, d.device_id);
+      await assignDeviceTx(t, d.device_id, { playlist_id: wall.playlist_id || null });
       // A device joining a wall leaves all of its groups (walls and groups
       // are mutually exclusive concepts in this UX).
       await t.prepare('DELETE FROM device_group_members WHERE device_id = ?').run(d.device_id);

@@ -32,11 +32,24 @@ const REQUIRED_TABLES = [
   'region_viewer_scopes', // Refs 49/67: regional_viewer scopes (repairable, below)
   'app_locks', // named row locks, e.g. 'platform_admins' (repairable + re-seeded, below)
   'session_refusals', // refused sessions, audited once each (lib/session-policy.js; repairable, below)
+  'schedule_overrides', // saved playlist/layout to return to after a schedule (services/scheduler.js; repairable, below)
 ];
 
 // Ref 7: tables the repair below may CREATE when missing (same DDL as schema.sql,
 // which normally creates them first). [table, createSQL].
 const REPAIRABLE_TABLES = [
+  ['schedule_overrides', `CREATE TABLE IF NOT EXISTS schedule_overrides (
+      device_id            VARCHAR(64) PRIMARY KEY,
+      schedule_id          VARCHAR(64),
+      original_playlist_id VARCHAR(64),
+      original_layout_id   VARCHAR(64),
+      applied_playlist_id  VARCHAR(64),
+      applied_layout_id    VARCHAR(64),
+      created_at           BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+      updated_at           BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+      INDEX idx_schedule_overrides_schedule (schedule_id),
+      FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`],
   ['entra_role_mappings', `CREATE TABLE IF NOT EXISTS entra_role_mappings (
     id              INT AUTO_INCREMENT PRIMARY KEY,
     organization_id VARCHAR(64) NOT NULL,

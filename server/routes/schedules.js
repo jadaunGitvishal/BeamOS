@@ -14,6 +14,8 @@ const { requirePermission } = require('../lib/permissions');
 const { toCsvRow } = require('../lib/csv');
 const { scheduleWindowError, oneOffEndedError, displayZone } = require('../lib/schedule-window');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
+// Re-checks the affected displays at once instead of waiting for the next tick.
+const { reevaluateSchedule } = require('../services/scheduler');
 
 function formatTimestamp(epochSeconds) {
   if (epochSeconds === null || epochSeconds === undefined) return '';
@@ -316,6 +318,7 @@ router.post('/', asyncHandler(async (req, res) => {
     recurrence || null, recurrence_end || null, priority || 0, color || '#3B82F6');
 
   const schedule = await db.prepare('SELECT * FROM schedules WHERE id = ?').get(id);
+  void reevaluateSchedule(id, [schedule]);
   res.status(201).json(schedule);
 }));
 
@@ -382,12 +385,15 @@ router.put('/:id', requireSchedule('schedules.edit'), asyncHandler(async (req, r
     await db.prepare(`UPDATE schedules SET ${updates.join(', ')} WHERE id = ?`).run(...values);
   }
 
-  res.json(await db.prepare('SELECT * FROM schedules WHERE id = ?').get(req.params.id));
+  const updated = await db.prepare('SELECT * FROM schedules WHERE id = ?').get(req.params.id);
+  void reevaluateSchedule(req.params.id, [schedule, updated]);
+  res.json(updated);
 }));
 
-// Delete schedule
+// Delete schedule. Displays it was overriding return to their saved playlist/layout.
 router.delete('/:id', requireSchedule('schedules.delete'), asyncHandler(async (req, res) => {
   await db.prepare('DELETE FROM schedules WHERE id = ?').run(req.params.id);
+  void reevaluateSchedule(req.params.id, [req.schedule]);
   res.json({ success: true });
 }));
 

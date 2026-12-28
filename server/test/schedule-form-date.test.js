@@ -77,3 +77,17 @@ test('the form shows the date field for "No repeat" and saves with it', () => {
     }
   }
 });
+
+test('changing a repeating schedule to "No repeat": a past saved date becomes today', () => {
+  process.env.TZ = 'Asia/Kolkata';
+  // 02:00 IST on the 28th: "today" is the local date, not the UTC 27th.
+  assert.equal(mod.dateForNoRepeat('2026-03-02', AT_0200_IST), '2026-12-28', 'a repeating schedule saved in March');
+  assert.equal(mod.dateForNoRepeat('2026-12-27', AT_0200_IST), '2026-12-28', 'yesterday (the UTC date) is in the past');
+  assert.equal(mod.dateForNoRepeat('2026-12-28', AT_0200_IST), '2026-12-28', 'today is kept');
+  assert.equal(mod.dateForNoRepeat('2027-01-15', AT_0200_IST), '2027-01-15', 'a future date is kept');
+  assert.equal(mod.dateForNoRepeat('', AT_0200_IST), '2026-12-28', 'no date: today');
+  assert.equal(mod.dateForNoRepeat('not-a-date', AT_0200_IST), '2026-12-28');
+
+  const src = fs.readFileSync(path.join(__dirname, '../../frontend/js/views/schedule.js'), 'utf8');
+  assert.match(src, /dateEl\.value = dateForNoRepeat\(dateEl\.value\)/, 'the repeat selector applies it when set to "No repeat"');
+});

@@ -13,6 +13,7 @@ const { asyncHandler } = require('../lib/async-handler');
 const { ALLOWED_COMMANDS, LOCKDOWN_COMMANDS } = require('../lib/device-commands');
 const { canAdminWorkspace } = require('../lib/permissions'); // Ref 47
 const { auditOrWarn, getClientIp } = require('../services/activity');
+const { assignDevice, assignDeviceTx } = require('../lib/schedule-overrides'); // saved under a running schedule
 
 const VALID_COLOR = /^#[0-9A-Fa-f]{6}$/;
 
@@ -175,7 +176,7 @@ router.post('/:id/devices', requireGroupWrite('groups.edit'), asyncHandler(async
     // stale playlist after joining a no-playlist group was the bug we just hit.
     const group = await db.prepare('SELECT playlist_id FROM device_groups WHERE id = ?').get(req.params.id);
     const newPlaylist = group?.playlist_id || null;
-    await db.prepare('UPDATE devices SET playlist_id = ? WHERE id = ?').run(newPlaylist, device_id);
+    await assignDevice(device_id, { playlist_id: newPlaylist });
     await pushPlaylistToDevice(req, device_id);
     res.status(201).json({ success: true, playlist_id: newPlaylist });
   } catch (e) {
@@ -207,7 +208,7 @@ router.delete('/:id/devices/:deviceId', requireGroupWrite('groups.edit'), asyncH
     LIMIT 1
   `).get(deviceId);
   const newPlaylist = remaining?.playlist_id || null;
-  await db.prepare('UPDATE devices SET playlist_id = ? WHERE id = ?').run(newPlaylist, deviceId);
+  await assignDevice(deviceId, { playlist_id: newPlaylist });
   await pushPlaylistToDevice(req, deviceId);
 
   res.json({ success: true });
@@ -302,9 +303,8 @@ router.post('/:id/assign-playlist', requireGroupWrite('devices.assign'), asyncHa
   // db.transaction()'s callback gets a transaction-scoped handle (tx) - statements
   // must be prepared from it, not the outer db, to actually participate in the transaction.
   const transaction = db.transaction(async (tx) => {
-    const stmt = tx.prepare('UPDATE devices SET playlist_id = ? WHERE id = ?');
     await tx.prepare('UPDATE device_groups SET playlist_id = ? WHERE id = ?').run(playlist_id, req.params.id);
-    for (const m of members) await stmt.run(playlist_id, m.device_id);
+    for (const m of members) await assignDeviceTx(tx, m.device_id, { playlist_id });
   });
   await transaction();
 

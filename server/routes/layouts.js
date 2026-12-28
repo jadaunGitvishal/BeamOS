@@ -12,6 +12,7 @@ const { can } = require('../lib/workspace-permissions'); // Ref 7: granular perm
 const { requirePermission } = require('../lib/permissions');
 const { toCsvRow } = require('../lib/csv');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
+const { assignDevice } = require('../lib/schedule-overrides'); // saved under a running schedule
 
 function formatTimestamp(epochSeconds) {
   if (epochSeconds === null || epochSeconds === undefined) return '';
@@ -389,9 +390,8 @@ router.put('/device/:deviceId', asyncHandler(async (req, res) => {
     }
   }
 
-  await db.prepare("UPDATE devices SET layout_id = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?")
-    .run(layout_id || null, req.params.deviceId);
-  res.json({ success: true });
+  const { held } = await assignDevice(req.params.deviceId, { layout_id: layout_id || null });
+  res.json({ success: true, held_by_schedule: held });
 }));
 
 module.exports = router;

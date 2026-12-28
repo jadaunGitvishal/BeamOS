@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { initialDate, dayToSave } from '../components/schedule-date.js';
+import { initialDate, dayToSave, dateForNoRepeat } from '../components/schedule-date.js';
 import { showToast } from '../components/toast.js';
 import { t } from '../i18n.js';
 
@@ -233,7 +233,14 @@ export async function render(container) {
   function updateDateVisibility() {
     document.getElementById('schedDateGroup').style.display = document.getElementById('schedRepeat').value ? 'none' : '';
   }
-  document.getElementById('schedRepeat').addEventListener('change', updateDateVisibility);
+  document.getElementById('schedRepeat').addEventListener('change', () => {
+    // Changed to "No repeat": a saved date in the past becomes today.
+    if (!document.getElementById('schedRepeat').value) {
+      const dateEl = document.getElementById('schedDate');
+      dateEl.value = dateForNoRepeat(dateEl.value);
+    }
+    updateDateVisibility();
+  });
 
   function editSchedule(ev) {
     editingId = ev.id;

@@ -755,7 +755,7 @@ paths:
               properties:
                 device_id: { type: string }
       responses:
-        '200': { description: '{ success }.' }
+        '200': { description: '{ success, held_by_schedule }. While a schedule overrides the display''s playlist, the playlist is saved as the one to return to and the schedule keeps playing until it ends; held_by_schedule then lists ["playlist_id"], else [].' }
 
   # -------------------------------------------------------------- assignments
   /assignments/device/{deviceId}:
@@ -1090,7 +1090,7 @@ paths:
               properties:
                 layout_id: { type: [string, "null"] }
       responses:
-        '200': { description: '{ success }.' }
+        '200': { description: '{ success, held_by_schedule }. While a schedule overrides the display''s layout, the layout is saved as the one to return to and the schedule keeps playing until it ends; held_by_schedule then lists ["layout_id"], else [].' }
 
   # ------------------------------------------------------------------- groups
   /groups:
