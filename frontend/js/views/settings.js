@@ -13,6 +13,7 @@ import { canInWorkspace } from "../permissions.js"; // Ref 7
 import { roleOptionsHtml } from "../components/role-options.js";
 import { phoneFieldHtml, readPhone, validPhone, defaultCountryCode } from "../components/phone-input.js";
 import { renderTwoFactorSection } from "../components/two-factor-settings.js";
+import { renderGoogleSection } from "../components/google-account.js";
 
 // Ref 30: blob URLs for the Device Provisioning QR images, revoked on view exit.
 let provObjectUrls = [];
@@ -116,6 +117,8 @@ export async function render(container) {
             : ""
         }
       </div>
+
+      <div id="googleSection"></div>
 
       ${
         user.auth_provider === "local"
@@ -1536,6 +1539,7 @@ export async function render(container) {
 
   // Two-factor authentication: password accounts only (the section exists only for them).
   renderTwoFactorSection(document.getElementById("twofaSection"));
+  renderGoogleSection(document.getElementById("googleSection"), user);
 
   document
     .getElementById("changePwBtn")

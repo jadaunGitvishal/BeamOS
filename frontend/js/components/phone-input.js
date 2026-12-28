@@ -23,12 +23,17 @@ const COUNTRY_CODES = [
 let configPromise = null;
 // The server's default country code (digits), fetched once per page load.
 export function defaultCountryCode() {
+  return authConfig().then((c) => String(c.phone_default_country_code || '').replace(/\D/g, ''));
+}
+
+// GET /api/auth/config, once per page load.
+export function authConfig() {
   if (!configPromise) {
     configPromise = fetch('/api/auth/config')
       .then((r) => (r.ok ? r.json() : {}))
       .catch(() => ({}));
   }
-  return configPromise.then((c) => String(c.phone_default_country_code || '').replace(/\D/g, ''));
+  return configPromise;
 }
 
 function esc(s) {

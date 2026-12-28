@@ -278,6 +278,10 @@ export const api = {
     }
     return res;
   },
+  // Google in Settings (components/google-account.js)
+  googleConnect: (current_password) => request('/auth/google/connect', { method: 'POST', body: JSON.stringify({ current_password }) }),
+  googleConnectFinish: () => request('/auth/google/connect/finish', { method: 'POST', body: '{}' }),
+  googleDisconnect: (current_password) => request('/auth/google/disconnect', { method: 'POST', body: JSON.stringify({ current_password }) }),
   // Two-factor authentication (components/two-factor-settings.js)
   totpStatus: () => request('/auth/totp/status'),
   totpSetup: () => request('/auth/totp/setup', { method: 'POST', body: '{}' }),

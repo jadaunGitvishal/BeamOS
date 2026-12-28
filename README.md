@@ -155,7 +155,11 @@ Default plans (Free, Starter, Pro, Enterprise) can be edited directly in the `pl
 
 | Variable | Description |
 |---|---|
-| `GOOGLE_CLIENT_ID` | Your Google OAuth client ID. Without it, Google sign-in is off. |
+| `GOOGLE_CLIENT_ID` | Your Google OAuth client ID |
+| `GOOGLE_CLIENT_SECRET` | Its client secret |
+| `GOOGLE_REDIRECT_URI` | `https://<your address>/api/auth/google/callback`, as registered with Google |
+
+All three are needed; without them Google sign-in is off. See [docs/sign-in.md](docs/sign-in.md#google-sign-in).
 
 ### Microsoft OAuth
 

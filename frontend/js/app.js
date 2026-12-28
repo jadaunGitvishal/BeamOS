@@ -4,6 +4,7 @@ import * as deviceDetail from "./views/device-detail.js";
 import * as contentLibrary from "./views/content-library.js";
 import * as settings from "./views/settings.js";
 import * as login from "./views/login.js";
+import { takeGoogleReturn } from "./components/google-account.js";
 import * as billing from "./views/billing.js";
 import * as layoutEditor from "./views/layout-editor.js";
 import * as schedule from "./views/schedule.js";
@@ -617,6 +618,7 @@ window.addEventListener("language-changed", () => {
 });
 
 if (isAuthenticated()) {
+  takeGoogleReturn("login"); // already signed in: nothing to finish
   connectSocket();
   applyBranding();
   refreshCurrentUser().then(() => updateSidebarUser());

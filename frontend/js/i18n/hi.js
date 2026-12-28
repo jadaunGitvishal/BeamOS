@@ -31,4 +31,13 @@ export default {
   'device.cache.confirm': 'वे सहेजी गई फ़ाइलें हटाएँ जिनकी इस डिस्प्ले की प्लेलिस्ट को ज़रूरत नहीं है? प्लेबैक चलता रहेगा।',
   'device.cache.sent': 'कैश साफ़ करने का कमांड भेजा गया',
   'dashboard.confirm_clear_cache': '"{group}" के सभी {n} डिवाइस का कैश साफ़ करें?\n\nकेवल वे फ़ाइलें हटाई जाएँगी जिनकी उनकी प्लेलिस्ट को ज़रूरत नहीं है। प्लेबैक चलता रहेगा।',
+  'google.title': 'Google से साइन इन',
+  'google.desc': 'Google खाता (Gmail भी) कनेक्ट करें, ताकि आप उससे भी साइन इन कर सकें।',
+  'google.status_on': 'कनेक्ट है',
+  'google.status_off': 'कनेक्ट नहीं है',
+  'google.connect': 'Google कनेक्ट करें',
+  'google.disconnect': 'Google डिस्कनेक्ट करें',
+  'google.password_needed': 'पहले अपना मौजूदा पासवर्ड डालें',
+  'google.toast_connected': 'Google कनेक्ट हो गया',
+  'google.toast_disconnected': 'Google डिस्कनेक्ट हो गया',
 };

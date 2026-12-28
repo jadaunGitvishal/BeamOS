@@ -1,6 +1,7 @@
 import { showToast } from "../components/toast.js";
 import { t } from "../i18n.js";
 import { phoneFieldHtml, readPhone, validPhone } from "../components/phone-input.js";
+import { takeGoogleReturn } from "../components/google-account.js";
 
 let authConfig = null;
 
@@ -424,43 +425,35 @@ function setupHandlers(config, isSetup) {
     }
   }
 
-  // Google Sign-In
-  if (config.googleEnabled) {
-    document
-      .getElementById("googleSignInBtn")
-      ?.addEventListener("click", async () => {
-        try {
-          // Use Google's popup-based sign in
-          const client = google.accounts.oauth2.initTokenClient({
-            client_id: config.googleClientId,
-            scope: "email profile",
-            callback: async (response) => {
-              if (response.access_token) {
-                // Get ID token via Google's tokeninfo
-                const tokenRes = await fetch(
-                  `https://oauth2.googleapis.com/tokeninfo?access_token=${response.access_token}`,
-                );
-                const tokenData = await tokenRes.json();
-                // Send to our server
-                const res = await fetch("/api/auth/google", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    credential: response.access_token,
-                    email: tokenData.email,
-                  }),
-                });
-                const data = await res.json();
-                if (res.ok) onAuthSuccess(data);
-                else showAuthError(data);
-              }
-            },
-          });
-          client.requestAccessToken();
-        } catch (err) {
-          showError(t("auth.error_google_failed"));
-        }
-      });
+  // Google sign-in: the server gives the Google address to go to. Google sends the
+  // browser back to the server, which returns it here with ?google=login; the session is
+  // then collected with one request (it is never in an address).
+  document
+    .getElementById("googleSignInBtn")
+    ?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/auth/google/start", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        window.location.assign(data.url);
+      } catch {
+        btn.disabled = false;
+        showError(t("auth.error_google_failed"));
+      }
+    });
+  if (takeGoogleReturn("login")) {
+    (async () => {
+      try {
+        const res = await fetch("/api/auth/google/finish", { method: "POST" });
+        const data = await res.json();
+        if (res.ok) onAuthSuccess(data);
+        else showAuthError(data);
+      } catch {
+        showError(t("auth.error_google_failed"));
+      }
+    })();
   }
 
   // Microsoft Sign-In

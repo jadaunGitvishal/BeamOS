@@ -1141,4 +1141,13 @@ export default {
   'add_display.windows': 'Windows',
   'add_display.smart_tv_note': 'Smart TV (LG/Samsung): apri il browser integrato e vai su <code style="background:var(--bg-input,#0f172a);padding:1px 4px;border-radius:3px">/player</code>',
   'add_display.pair_btn': 'Associa Schermo',
+  'google.title': 'Accesso con Google',
+  'google.desc': 'Collega un account Google, anche Gmail, per accedere anche con quello.',
+  'google.status_on': 'Collegato',
+  'google.status_off': 'Non collegato',
+  'google.connect': 'Collega Google',
+  'google.disconnect': 'Scollega Google',
+  'google.password_needed': 'Inserisci prima la password attuale',
+  'google.toast_connected': 'Google è collegato',
+  'google.toast_disconnected': 'Google è scollegato',
 };

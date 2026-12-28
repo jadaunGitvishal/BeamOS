@@ -1178,4 +1178,13 @@ export default {
   'add_display.windows': 'Windows',
   'add_display.smart_tv_note': 'Smart TVs (LG/Samsung): abre el navegador integrado y ve a <code style="background:var(--bg-input,#0f172a);padding:1px 4px;border-radius:3px">/player</code>',
   'add_display.pair_btn': 'Vincular pantalla',
+  'google.title': 'Inicio de sesión con Google',
+  'google.desc': 'Conecta una cuenta de Google, incluida Gmail, para iniciar sesión también con ella.',
+  'google.status_on': 'Conectada',
+  'google.status_off': 'No conectada',
+  'google.connect': 'Conectar Google',
+  'google.disconnect': 'Desconectar Google',
+  'google.password_needed': 'Introduce primero tu contraseña actual',
+  'google.toast_connected': 'Google está conectado',
+  'google.toast_disconnected': 'Google está desconectado',
 };

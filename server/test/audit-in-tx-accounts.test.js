@@ -33,6 +33,7 @@ const { PassThrough } = require('node:stream');
 const jose = require('jose');
 const bcrypt = require('bcryptjs');
 const { OAuth2Client } = require('google-auth-library');
+const googleOAuth = require('../lib/google-oauth');
 const config = require('../config');
 const { db } = require('../db/database');
 const { generateToken } = require('../middleware/auth');
@@ -50,7 +51,9 @@ const UNAVAILABLE = { error: 'Change not applied: audit unavailable', code: 'AUD
 const ROLE_SYNC_FAILED = { code: 'ROLE_SYNC_FAILED', error: 'Sign-in could not complete; please try again.' };
 
 // ---- identity-provider fakes ----
-config.googleClientId = 'test-google-client'; // the route answers 404 without one
+config.googleClientId = 'test-google-client'; // the routes answer 404 without these
+config.googleClientSecret = 'test-google-secret';
+config.googleRedirectUri = 'http://localhost/api/auth/google/callback';
 let googlePayload = null;
 const realVerifyIdToken = OAuth2Client.prototype.verifyIdToken;
 OAuth2Client.prototype.verifyIdToken = async function () {
@@ -259,14 +262,23 @@ test('Google: account creation and linking - audit failure -> 503, nothing creat
   assert.equal((await oneRow(since, 'user_created_sso')).details, `email: ${email}, provider: google, role: user`);
   assert.ok(await app.db.prepare('SELECT 1 FROM organizations WHERE owner_user_id = ?').get(ok.json.user.id), 'the personal org was created with the account');
 
-  // Link: a passwordless Microsoft account signs in with Google.
-  const ms = await mkUser({ password: null, provider: 'microsoft' });
-  googlePayload = { email: ms.email, name: 'Linked', picture: '', sub: `g-${randTag()}` };
-  await assertFailureNotApplied([ms.email], 'account_linked_google', () => call('POST', '/api/auth/google', null, { credential: 'x' }));
+  // Connect in Settings: the last step, with what the callback leaves in the browser.
+  const u = await mkUser();
+  const sub = `g-${randTag()}`;
+  const googleId = async () => (await app.db.prepare('SELECT google_id FROM users WHERE id = ?').get(u.id)).google_id;
+  const connect = () => {
+    let cookie;
+    googleOAuth.giveResult({ cookie: (k, v) => { cookie = `${k}=${encodeURIComponent(v)}`; } }, {
+      purpose: 'connect', userId: u.id, identity: { sub, email: 'someone@gmail.com', email_verified: true },
+    });
+    return call('POST', '/api/auth/google/connect/finish', u.token, {}, { cookie });
+  };
+  await assertFailureNotApplied([u.email], 'account_linked_google', connect);
+  assert.equal(await googleId(), null);
   since = await maxAuditId(app.db);
-  assert.equal((await call('POST', '/api/auth/google', null, { credential: 'x' })).status, 200);
-  assert.equal((await oneRow(since, 'account_linked_google')).details, ms.email);
-  assert.equal((await app.db.prepare('SELECT auth_provider FROM users WHERE id = ?').get(ms.id)).auth_provider, 'google');
+  assert.equal((await connect()).status, 200);
+  assert.equal((await oneRow(since, 'account_linked_google')).details, `${u.email}, Google account: someone@gmail.com`);
+  assert.equal(await googleId(), sub);
 });
 
 test('Microsoft (Graph): account creation and linking - audit failure -> 503; next attempt -> one row', async () => {

@@ -129,6 +129,8 @@ const ALLOWLIST = {
   'POST /api/auth/register': 'auth flow: creates a new account, not a workspace write',
   'POST /api/auth/login': 'auth flow',
   'POST /api/auth/google': 'auth flow',
+  'POST /api/auth/google/start': 'auth flow',
+  'POST /api/auth/google/finish': 'auth flow',
   'POST /api/auth/microsoft': 'auth flow',
   'POST /api/auth/totp/verify': 'auth flow (second factor)',
   'POST /api/field-auth/send-otp': 'auth flow (field-tech OTP)',
@@ -136,6 +138,9 @@ const ALLOWLIST = {
   // self-service on the caller's own account / session
   'POST /api/auth/switch-workspace': 'self-service: re-mints the own session for a workspace the caller can already read',
   'PUT /api/auth/me': 'self-service: own profile / password / notification prefs / phone',
+  'POST /api/auth/google/connect': 'self-service: own Google sign-in',
+  'POST /api/auth/google/connect/finish': 'self-service: own Google sign-in',
+  'POST /api/auth/google/disconnect': 'self-service: own Google sign-in',
   'POST /api/auth/totp/setup': 'self-service: own TOTP',
   'POST /api/auth/totp/enable': 'self-service: own TOTP',
   'POST /api/auth/totp/disable': 'self-service: own TOTP',
