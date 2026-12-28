@@ -428,9 +428,9 @@ router.post("/login", asyncHandler(async (req, res) => {
   loginLimiter.recordSuccess(limitKey, ip);
 
   // #100: password OK. If TOTP is enabled, DON'T issue a session yet - return an
-  // mfa_pending token; the client completes via POST /api/auth/totp/verify. This is
-  // the ONLY place TOTP gates (interactive password login). The SSO routes and the
-  // API-token path never reach here, so both bypass TOTP by construction.
+  // mfa_pending token; the client completes via POST /api/auth/totp/verify. Google
+  // sign-in (/google) does the same. Microsoft sign-in and the API-token path don't
+  // ask for a TOTP code.
   if (user.totp_enabled) {
     return res.json({
       mfa_required: true,
@@ -441,24 +441,29 @@ router.post("/login", asyncHandler(async (req, res) => {
 }));
 
 // #100: finish an interactive login - shared by /login (no TOTP) and /totp/verify
-// (after TOTP). Logs the successful login + issues the full session JWT.
-async function issueSession(req, res, user, extra = {}, { viaMobile = false } = {}) {
+// (after TOTP). Logs the successful login + issues the full session JWT. authMethod:
+// the first step of the sign-in, with or without TOTP.
+async function issueSession(req, res, user, extra = {}, { viaMobile = false, authMethod = "password" } = {}) {
   logSuccessfulLogin(user.id, viaMobile ? `${user.email} (signed in with mobile number)` : user.email, getClientIp(req));
   const workspaceId = await ensureDefaultOrgForUser(user, {
     allowCreate: config.autoCreateOrgOnSignup,
     ip: getClientIp(req),
   });
-  const token = generateToken(user, workspaceId, { authMethod: "password" }); // with or without TOTP
-  // #100: callers pass a SELECT * row. Strip password_hash AND the TOTP internals
-  // (the encrypted secret + the replay counter) so no secret/internal rides in the
-  // response body - "secrets never in responses", same as the API token work.
-  const { password_hash, totp_secret_enc, totp_last_step, ...safeUser } = user;
+  const token = generateToken(user, workspaceId, { authMethod });
   res.json({
     token,
-    user: safeUser,
+    user: withoutSecrets(user),
     current_workspace_id: workspaceId,
     ...extra,
   });
+}
+
+// #100: callers have a SELECT * row. Strip password_hash AND the TOTP internals (the
+// encrypted secret + the replay counter) so no secret/internal rides in the response
+// body - "secrets never in responses", same as the API token work.
+function withoutSecrets(user) {
+  const { password_hash, totp_secret_enc, totp_last_step, ...safeUser } = user;
+  return safeUser;
 }
 
 // ==================== TOTP MFA (#100) ====================
@@ -733,28 +738,67 @@ router.post("/totp/verify", asyncHandler(async (req, res) => {
   await issueSession(req, res, user, {
     via_recovery: viaRecovery,
     recovery_codes_remaining: await recoveryCodesRemaining(user.id),
-  }, { viaMobile: decoded.via_mobile === true });
+  }, {
+    viaMobile: decoded.via_mobile === true,
+    authMethod: decoded.auth_method === "google" ? "google" : "password",
+  });
 }));
 
 // ==================== Google OAuth ====================
 
+const GOOGLE_EMAIL_UNVERIFIED = {
+  code: "GOOGLE_EMAIL_UNVERIFIED",
+  error: "The email address of this Google account is not verified. Verify it with Google, then sign in again.",
+};
+const GOOGLE_ACCOUNT_MISMATCH = {
+  code: "GOOGLE_ACCOUNT_MISMATCH",
+  error: "This Google account is not the one linked to your BeamOS account. Contact your administrator.",
+};
+
+// Google sign-in. The body carries a Google ID token issued to this server's
+// GOOGLE_CLIENT_ID. An account linked to Google is found by its Google account ID
+// (provider_id = the token's `sub`); the email decides only when no account has it.
 router.post("/google", async (req, res) => {
-  const { credential } = req.body;
+  if (!config.googleClientId) return res.status(404).json({ error: "Not found" });
+  const { credential } = req.body || {};
   if (!credential)
     return res.status(400).json({ error: "Google credential required" });
 
   try {
-    // Verify the Google ID token
-    const payload = await verifyGoogleToken(credential);
-    if (!payload)
-      return res.status(401).json({ error: "Invalid Google token" });
+    let payload;
+    try {
+      payload = await verifyGoogleToken(credential);
+    } catch (err) {
+      // No verified email exists yet (same as a rejected Microsoft id_token).
+      await logFailedLogin("(google sign-in)", getClientIp(req), "ID token rejected");
+      // Never err.message as it is: the library puts the whole token in it.
+      const certs = /^Failed to retrieve verification certificates/.test(err.message);
+      console.warn(`Google sign-in: ID token rejected${certs ? " (Google's signing certificates could not be fetched)" : ""}`);
+      return res.status(401).json({ error: "Google authentication failed" });
+    }
+    if (payload.email_verified !== true) {
+      await logFailedLogin("(google sign-in)", getClientIp(req), "Google email address not verified");
+      return res.status(403).json(GOOGLE_EMAIL_UNVERIFIED);
+    }
 
-    const { email, name, picture, sub: googleId } = payload;
+    const { name, picture, sub: googleId } = payload;
+    const email = payload.email.toLowerCase();
 
-    // Find or create user
+    // Find or create user: the account linked to this Google account ID, whatever its
+    // email is now; otherwise the account with this email. (Should more than one account
+    // hold the ID, the one with this email comes first.)
     let user = await db
-      .prepare("SELECT * FROM users WHERE email = ?")
-      .get(email.toLowerCase());
+      .prepare("SELECT * FROM users WHERE auth_provider = 'google' AND provider_id = ? ORDER BY (email = ?) DESC, created_at LIMIT 1")
+      .get(googleId, email);
+    if (!user) {
+      user = await db.prepare("SELECT * FROM users WHERE email = ?").get(email);
+      // Same email, but linked to another Google account: the address now belongs to
+      // someone else at Google, so it doesn't open this account.
+      if (user && user.auth_provider === "google") {
+        await logFailedLogin(user.email, getClientIp(req), "Different Google account");
+        return res.status(403).json(GOOGLE_ACCOUNT_MISMATCH);
+      }
+    }
     const isNewUser = !user;
     // Ref 5/8: a verified IdP identity still can't sign in to a deactivated account -
     // checked before the provider-link UPDATE below so a refused login mutates nothing.
@@ -790,7 +834,7 @@ router.post("/google", async (req, res) => {
         `,
         ).run(
           id,
-          email.toLowerCase(),
+          email,
           name || "",
           googleId,
           picture || "",
@@ -811,8 +855,9 @@ router.post("/google", async (req, res) => {
       user = created.user;
     } else if (user.auth_provider !== "google") {
       // Existing account with different provider — do NOT silently overwrite auth_provider.
-      // If they have a local password, require them to log in locally and link from settings.
-      if (user.password_hash) {
+      // If they have a local password (or two-factor, which is set up with one), require
+      // them to log in locally: the link is not changed before those checks.
+      if (user.password_hash || user.totp_enabled) {
         return res.status(409).json({
           error:
             "An account with this email already exists. Please log in with your password.",
@@ -836,13 +881,21 @@ router.post("/google", async (req, res) => {
       user = await db.prepare("SELECT * FROM users WHERE id = ?").get(user.id);
     }
 
+    // Two-factor on: no session yet. The code step (POST /api/auth/totp/verify) is the
+    // one the password sign-in uses.
+    if (user.totp_enabled) {
+      return res.json({
+        mfa_required: true,
+        mfa_token: generateMfaPendingToken(user, { authMethod: "google" }),
+      });
+    }
+
     const workspaceId = await ensureDefaultOrgForUser(user, {
       allowCreate: config.autoCreateOrgOnSignup,
       ip: getClientIp(req),
     });
     const token = generateToken(user, workspaceId, { authMethod: "google" });
-    const { password_hash, ...safeUser } = user;
-    res.json({ token, user: safeUser, current_workspace_id: workspaceId });
+    res.json({ token, user: withoutSecrets(user), current_workspace_id: workspaceId });
 
     // Welcome + admin-notify only when this Google login created a new account.
     if (isNewUser) sendSignupEmails(user, req);
@@ -854,26 +907,18 @@ router.post("/google", async (req, res) => {
   }
 });
 
+// The claims of a Google ID token: signed by Google, not expired, issued to this
+// server's client ID. Throws for anything else.
 async function verifyGoogleToken(credential) {
-  const client = new OAuth2Client(config.googleClientId);
-  try {
-    const ticket = await client.verifyIdToken({
-      idToken: credential,
-      audience: config.googleClientId || undefined,
-    });
-    return ticket.getPayload();
-  } catch (e) {
-    // Fallback: if credential is an access token, verify via tokeninfo
-    try {
-      const res = await fetch(
-        `https://oauth2.googleapis.com/tokeninfo?access_token=${credential}`,
-      );
-      if (!res.ok) throw new Error("Invalid token");
-      return await res.json();
-    } catch {
-      throw new Error("Google token verification failed: " + e.message);
-    }
-  }
+  if (!config.googleClientId) throw new Error("GOOGLE_CLIENT_ID is not set");
+  if (typeof credential !== "string") throw new Error("ID token must be a string");
+  const ticket = await new OAuth2Client(config.googleClientId).verifyIdToken({
+    idToken: credential,
+    audience: config.googleClientId,
+  });
+  const payload = ticket.getPayload();
+  if (!payload || !payload.sub || !payload.email) throw new Error("ID token has no sub or email");
+  return payload;
 }
 
 // ==================== Microsoft OAuth ====================

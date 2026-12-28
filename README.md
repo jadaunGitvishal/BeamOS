@@ -155,7 +155,7 @@ Default plans (Free, Starter, Pro, Enterprise) can be edited directly in the `pl
 
 | Variable | Description |
 |---|---|
-| `GOOGLE_CLIENT_ID` | Your Google OAuth client ID |
+| `GOOGLE_CLIENT_ID` | Your Google OAuth client ID. Without it, Google sign-in is off. |
 
 ### Microsoft OAuth
 

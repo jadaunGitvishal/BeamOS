@@ -51,9 +51,10 @@ https.get = function (options, cb) {
   return realHttpsGet.apply(this, arguments);
 };
 const realVerifyIdToken = OAuth2Client.prototype.verifyIdToken;
+config.googleClientId = 'test-google-client'; // the route answers 404 without one
 let googlePayload = null;
 OAuth2Client.prototype.verifyIdToken = async function () {
-  return { getPayload: () => googlePayload };
+  return { getPayload: () => ({ email_verified: true, ...googlePayload }) };
 };
 
 const saved = {

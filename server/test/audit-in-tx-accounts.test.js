@@ -50,11 +50,12 @@ const UNAVAILABLE = { error: 'Change not applied: audit unavailable', code: 'AUD
 const ROLE_SYNC_FAILED = { code: 'ROLE_SYNC_FAILED', error: 'Sign-in could not complete; please try again.' };
 
 // ---- identity-provider fakes ----
+config.googleClientId = 'test-google-client'; // the route answers 404 without one
 let googlePayload = null;
 const realVerifyIdToken = OAuth2Client.prototype.verifyIdToken;
 OAuth2Client.prototype.verifyIdToken = async function () {
   if (!googlePayload) throw new Error('no stubbed Google payload');
-  const p = googlePayload;
+  const p = { email_verified: true, ...googlePayload };
   return { getPayload: () => p };
 };
 let graphProfile = null;

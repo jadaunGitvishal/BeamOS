@@ -45,11 +45,12 @@ const saved = {
 };
 
 // ---- identity-provider stubs (only the provider calls; everything else is real) ----
+config.googleClientId = 'test-google-client'; // the route answers 404 without one
 let googlePayload = null;
 const realVerifyIdToken = OAuth2Client.prototype.verifyIdToken;
 OAuth2Client.prototype.verifyIdToken = async function () {
   if (!googlePayload) throw new Error('no stubbed Google payload');
-  const p = googlePayload;
+  const p = { email_verified: true, ...googlePayload };
   return { getPayload: () => p };
 };
 let graphProfile = null;
