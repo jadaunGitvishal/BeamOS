@@ -35,12 +35,20 @@ const REQUIRED_TABLES = [
   'app_locks', // named row locks, e.g. 'platform_admins' (repairable + re-seeded, below)
   'session_refusals', // refused sessions, audited once each (lib/session-policy.js; repairable, below)
   'otp_codes', // one-time codes (lib/otp.js; repairable, below)
+  'pii_key_checks', // proof of the PII keys in use (lib/pii-key-check.js; repairable, below)
   'schedule_overrides', // saved playlist/layout to return to after a schedule (services/scheduler.js; repairable, below)
 ];
 
 // Ref 7: tables the repair below may CREATE when missing (same DDL as schema.sql,
 // which normally creates them first). [table, createSQL].
 const REPAIRABLE_TABLES = [
+  ['pii_key_checks', `CREATE TABLE IF NOT EXISTS pii_key_checks (
+      purpose     VARCHAR(16) NOT NULL,
+      key_id      VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+      check_value VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+      created_at  BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+      PRIMARY KEY (purpose, key_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`],
   ['otp_codes', `CREATE TABLE IF NOT EXISTS otp_codes (
       id         VARCHAR(64) PRIMARY KEY,
       purpose    VARCHAR(16) NOT NULL,
@@ -131,7 +139,7 @@ const REPAIRABLE_TABLES = [
 
 // Rows app_locks must hold: a missing row would make its lock unusable (the guard
 // refuses to run without it), so they are re-asserted at every boot.
-const APP_LOCK_NAMES = ['platform_admins', 'otp_codes'];
+const APP_LOCK_NAMES = ['platform_admins', 'otp_codes', 'pii_keys'];
 
 // [table, column, repairSQL] — columns the code SELECTs / gates on. repairSQL is
 // the idempotent ALTER that adds it if missing (null = base column, assert only).

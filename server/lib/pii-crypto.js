@@ -1,0 +1,189 @@
+'use strict';
+
+// Encryption and lookup codes for personal data (docs/encryption.md, section 4d).
+// Separate from lib/secretbox.js and its DATA_ENCRYPTION_KEY.
+//
+//   encrypt(value, 'users.phone')  -> "v1:<keyId>:<data>", with the active key
+//   decrypt(stored, 'users.phone') -> the value, with the key named in it
+//   lookup(value, 'email')         -> a code that is the same for the same email or phone,
+//                                     to find or compare a value without decrypting
+//
+// null stays null. Nothing else that goes wrong is ever returned as a value: a wrong key,
+// damaged data or a value moved to another column throws a PiiCryptoError with a `code`.
+//
+// Errors never contain a key, a setting's value or personal data.
+
+const crypto = require('crypto');
+const { normalizePhone } = require('./field-phone');
+const { looksLikePhone } = require('./user-phone');
+
+const VERSION = 'v1';
+const IV_BYTES = 12;
+const TAG_BYTES = 16;
+const KEY_ID = /^[A-Za-z0-9_-]{1,32}$/;
+const CONTEXT = /^[a-z0-9_]+\.[a-z0-9_]+$/;
+
+class PiiCryptoError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = 'PiiCryptoError';
+    this.code = code;
+  }
+}
+const fail = (code, message) => { throw new PiiCryptoError(code, message); };
+const badSettings = (message) => fail('PII_BAD_SETTINGS', message);
+
+// 32 bytes as 64 hex characters, base64 or base64url. null when it is anything else.
+function parseKey(raw) {
+  const s = String(raw).trim();
+  if (/^[0-9a-fA-F]{64}$/.test(s)) return Buffer.from(s, 'hex');
+  if (!/^[A-Za-z0-9+/_-]{43}=?$/.test(s)) return null;
+  return Buffer.from(s, 'base64url');   // node accepts both alphabets
+}
+
+// Reads the three settings. null when none is set; throws when they are not usable.
+//   otherKeys: [{ name, key }] keys the server uses for something else.
+function parseSettings({ encryptionKeys, activeKeyId, lookupKey }, otherKeys = []) {
+  const settings = { PII_ENCRYPTION_KEYS: encryptionKeys, PII_ACTIVE_KEY_ID: activeKeyId, PII_LOOKUP_KEY: lookupKey };
+  const text = Object.fromEntries(Object.entries(settings).map(([name, v]) => [name, String(v || '').trim()]));
+  const missing = Object.keys(text).filter((name) => !text[name]);
+  if (missing.length === 3) return null;
+  if (missing.length) badSettings(`${missing.join(' and ')} must be set too: the PII_* settings work only together`);
+
+  // Entries are named by position: a mistyped entry could have the key where the ID belongs.
+  const keys = new Map();
+  const used = otherKeys.map(({ name, key }) => ({ name, key }));
+  const claim = (name, key) => {
+    const same = used.find((u) => u.key.equals(key));
+    if (same) badSettings(`${name} is the same key as ${same.name}: every key needs its own value`);
+    used.push({ name, key });
+  };
+  text.PII_ENCRYPTION_KEYS.split(',').forEach((entry, i) => {
+    const name = `PII_ENCRYPTION_KEYS entry ${i + 1}`;
+    const at = entry.indexOf(':');
+    const id = entry.slice(0, Math.max(at, 0)).trim();
+    if (!KEY_ID.test(id)) badSettings(`${name} must be "keyId:key", with a key ID of 1-32 letters, digits, "-" or "_"`);
+    const key = parseKey(entry.slice(at + 1));
+    if (!key) badSettings(`${name}: the key must be 32 bytes, as 64 hex characters or base64`);
+    if (keys.has(id)) badSettings(`${name} repeats a key ID`);
+    claim(name, key);
+    keys.set(id, key);
+  });
+  const lookup = parseKey(text.PII_LOOKUP_KEY);
+  if (!lookup) badSettings('PII_LOOKUP_KEY must be 32 bytes, as 64 hex characters or base64');
+  claim('PII_LOOKUP_KEY', lookup);
+  if (!keys.has(text.PII_ACTIVE_KEY_ID)) badSettings('PII_ACTIVE_KEY_ID is not one of the key IDs in PII_ENCRYPTION_KEYS');
+  return { keys, activeKeyId: text.PII_ACTIVE_KEY_ID, lookupKey: lookup };
+}
+
+// The one place that says when two emails or two numbers are the same for lookup().
+// Same rules as sign-in (routes/auth.js parseLoginIdentifier): emails are trimmed and
+// lowercased; numbers become E.164 (lib/field-phone.js).
+const NORMALIZERS = {
+  email: (v) => v.trim().toLowerCase() || null,
+  phone: (v) => (looksLikePhone(v) ? normalizePhone(v) : null),
+};
+
+// parsed: what parseSettings returned (null = not set up: every call with a value throws).
+function createPiiCrypto(parsed) {
+  const ready = () => parsed || fail('PII_NOT_CONFIGURED', 'PII encryption is not set up (PII_ENCRYPTION_KEYS, PII_ACTIVE_KEY_ID, PII_LOOKUP_KEY)');
+  const checkContext = (context) => {
+    if (typeof context !== 'string' || !CONTEXT.test(context)) fail('PII_BAD_INPUT', 'the context must be "table.column"');
+  };
+  const checkText = (value) => {
+    // Unpaired surrogates would silently change on the way through UTF-8.
+    if (typeof value !== 'string' || !value.isWellFormed()) fail('PII_BAD_INPUT', 'the value must be text');
+  };
+  // Version, key ID and context can't contain ":", so this is unambiguous.
+  const aad = (keyId, context) => Buffer.from(`${VERSION}:${keyId}:${context}`, 'utf8');
+
+  function encryptWith(keyId, value, context) {
+    const iv = crypto.randomBytes(IV_BYTES);
+    const cipher = crypto.createCipheriv('aes-256-gcm', ready().keys.get(keyId), iv, { authTagLength: TAG_BYTES });
+    cipher.setAAD(aad(keyId, context));
+    const data = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+    return `${VERSION}:${keyId}:${Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64url')}`;
+  }
+
+  function encrypt(value, context) {
+    checkContext(context);
+    if (value === null || value === undefined) return null;
+    checkText(value);
+    return encryptWith(ready().activeKeyId, value, context);
+  }
+
+  function decrypt(stored, context) {
+    checkContext(context);
+    if (stored === null || stored === undefined) return null;
+    const { keys } = ready();
+    const parts = typeof stored === 'string' ? stored.split(':') : [];
+    const [version, keyId, data] = parts;
+    if (parts.length !== 3 || version !== VERSION || !KEY_ID.test(keyId)) fail('PII_MALFORMED', `not an encrypted value (${context})`);
+    const key = keys.get(keyId);
+    if (!key) fail('PII_UNKNOWN_KEY', `no key with ID "${keyId}" in PII_ENCRYPTION_KEYS (${context})`);
+    const buf = Buffer.from(data, 'base64url');
+    // Node skips characters it doesn't know; only the exact text we wrote is accepted.
+    if (buf.length < IV_BYTES + TAG_BYTES || buf.toString('base64url') !== data) fail('PII_MALFORMED', `damaged encrypted value (${context})`);
+    try {
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, buf.subarray(0, IV_BYTES), { authTagLength: TAG_BYTES });
+      decipher.setAAD(aad(keyId, context));
+      decipher.setAuthTag(buf.subarray(IV_BYTES, IV_BYTES + TAG_BYTES));
+      return Buffer.concat([decipher.update(buf.subarray(IV_BYTES + TAG_BYTES)), decipher.final()]).toString('utf8');
+    } catch (_) {
+      return fail('PII_DECRYPT_FAILED', `cannot decrypt (${context}): wrong key, damaged data, or a value from another column`);
+    }
+  }
+
+  const code = (type, text) => crypto.createHmac('sha256', ready().lookupKey).update(`${VERSION}:${type}:${text}`, 'utf8').digest('hex');
+
+  function lookup(value, type) {
+    if (!Object.hasOwn(NORMALIZERS, type)) fail('PII_BAD_INPUT', `lookup type must be one of: ${Object.keys(NORMALIZERS).join(', ')}`);
+    if (value === null || value === undefined) return null;
+    checkText(value);
+    const normal = NORMALIZERS[type](value);
+    if (!normal) fail('PII_BAD_INPUT', `not a valid ${type}`);
+    return code(type, normal);
+  }
+
+  return {
+    encrypt,
+    decrypt,
+    lookup,
+    // For lib/pii-key-check.js.
+    configured: !!parsed,
+    keyIds: parsed ? [...parsed.keys.keys()] : [],
+    activeKeyId: parsed ? parsed.activeKeyId : null,
+    encryptWith,
+    lookupCheck: () => code('key-check', 'beamos'),
+  };
+}
+
+// The server's own instance, from the environment. Made on first use; lib/pii-key-check.js
+// makes it at startup, so bad settings stop the start.
+let instance = null;
+function piiCrypto() {
+  if (!instance) {
+    const config = require('../config');
+    const { resolveKey } = require('./secretbox')._internal;
+    const secretbox = resolveKey(config.dataEncryptionKey, config.jwtSecret);
+    const otherKeys = [{ name: secretbox.source === 'DATA_ENCRYPTION_KEY' ? 'DATA_ENCRYPTION_KEY' : 'the key made from JWT_SECRET', key: secretbox.key }];
+    const jwt = parseKey(config.jwtSecret);
+    if (jwt) otherKeys.push({ name: 'JWT_SECRET', key: jwt });
+    instance = createPiiCrypto(parseSettings({
+      encryptionKeys: config.piiEncryptionKeys,
+      activeKeyId: config.piiActiveKeyId,
+      lookupKey: config.piiLookupKey,
+    }, otherKeys));
+  }
+  return instance;
+}
+
+module.exports = {
+  encrypt: (value, context) => piiCrypto().encrypt(value, context),
+  decrypt: (stored, context) => piiCrypto().decrypt(stored, context),
+  lookup: (value, type) => piiCrypto().lookup(value, type),
+  piiCrypto,
+  createPiiCrypto,
+  parseSettings,
+  PiiCryptoError,
+};

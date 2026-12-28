@@ -956,7 +956,18 @@ INSERT IGNORE INTO activity_log_chain (id, last_hash, entry_count) VALUES (1, RE
 CREATE TABLE IF NOT EXISTS app_locks (
     name VARCHAR(64) PRIMARY KEY
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-INSERT IGNORE INTO app_locks (name) VALUES ('platform_admins'), ('otp_codes');
+INSERT IGNORE INTO app_locks (name) VALUES ('platform_admins'), ('otp_codes'), ('pii_keys');
+
+-- One known text per PII key (lib/pii-key-check.js), so that a server with a wrong or
+-- missing key refuses to start. purpose 'encryption': one row per key ID; 'lookup': one
+-- row, key_id ''. Holds no key and no personal data. Never delete rows by hand.
+CREATE TABLE IF NOT EXISTS pii_key_checks (
+    purpose     VARCHAR(16) NOT NULL,
+    key_id      VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    check_value VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    created_at  BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+    PRIMARY KEY (purpose, key_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- One-time codes asked for (lib/otp.js): keyed hashes only, times in milliseconds, rows
 -- deleted after a day. user_id NULL = no code was sent (unknown or unverified number).
