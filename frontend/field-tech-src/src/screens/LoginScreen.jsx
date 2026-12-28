@@ -4,9 +4,8 @@ import { normalizePhone } from "../lib/phone.js";
 
 // Two ways in, both ending in an ordinary BeamOS session:
 //
-// 1. Phone -> code (field technicians). The backend (server/routes/field-auth.js) is
-//    a documented PLACEHOLDER: it never sends an SMS and accepts one hard-coded code.
-//    That code is deliberately NOT shown anywhere in this UI. Unchanged here.
+// 1. Phone -> code, for every role: a one-time code for a number that its owner has
+//    verified in Settings in the web app (server/routes/field-auth.js, lib/otp.js).
 //
 // 2. Email or mobile number + password, against the SAME POST /api/auth/login the
 //    web app uses (routes/auth.js). For everyone: technicians and management alike.
@@ -14,11 +13,11 @@ import { normalizePhone } from "../lib/phone.js";
 // Which screens follow is decided by the server from the user's roles
 // (GET /api/auth/me field_app_mode), not by the form used - see App.jsx.
 //
-// When the code sign-in is unavailable (GET /api/auth/config field_otp_enabled is
-// false: FIELD_OTP_ENABLED off, or production), the password form is shown directly.
+// When the code sign-in is off (GET /api/auth/config otp_enabled is false), the password
+// form is shown directly.
 //
-// Accounts with two-factor authentication: after the password, the server returns
-// { mfa_required, mfa_token } and this screen asks for the authenticator code (or a
+// Accounts with two-factor authentication: after the password or the mobile
+// code, the server returns { mfa_required, mfa_token } and this screen asks for the authenticator code (or a
 // recovery code), sent to POST /api/auth/totp/verify - the same step as the web app.
 
 const PHONE_UNAVAILABLE = "Sign-in with a code is currently unavailable. Please use your password.";
@@ -34,8 +33,8 @@ async function loadAuthConfig() {
 
 export default function LoginScreen({ onAuthed }) {
   // "loading" | "phone" | "otp" | "password" | "mfa" | "recovery".
-  // "phone" and "otp" are the phone code flow; "mfa" is the two-factor code after the
-  // password; "recovery" says a recovery code was used and how many are left.
+  // "phone" and "otp" are the phone code flow; "mfa" is the two-factor code after
+  // either; "recovery" says a recovery code was used and how many are left.
   const [step, setStep] = useState("loading");
   const [mfaToken, setMfaToken] = useState("");
   const [mfaCode, setMfaCode] = useState("");
@@ -47,13 +46,13 @@ export default function LoginScreen({ onAuthed }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const sentToRef = useRef("");
+  const requestRef = useRef(""); // names the code request; sent back with the code
 
   useEffect(() => {
     let cancelled = false;
     loadAuthConfig().then((cfg) => {
       if (cancelled) return;
-      const available = cfg.field_otp_enabled === true;
+      const available = cfg.otp_enabled === true;
       setOtpAvailable(available);
       setStep(available ? "phone" : "password");
     });
@@ -82,6 +81,17 @@ export default function LoginScreen({ onAuthed }) {
 
   // Signed in either way: store the session, read the full profile (it carries
   // field_app_mode, which picks the screens), hand it to App.
+  // An account with two-factor authentication continues to its code step instead.
+  async function signedIn(res) {
+    if (res.mfa_required && res.mfa_token) {
+      setMfaToken(res.mfa_token);
+      setMfaCode("");
+      setStep("mfa");
+      return;
+    }
+    await finish(res);
+  }
+
   async function finish(res) {
     setSession(res.token, res.user);
     let me = res.user;
@@ -104,8 +114,8 @@ export default function LoginScreen({ onAuthed }) {
     setError("");
     setBusy(true);
     try {
-      await postJson("/api/field-auth/send-otp", { phone: normalized });
-      sentToRef.current = normalized;
+      const sent = await postJson("/api/field-auth/send-otp", { phone: normalized });
+      requestRef.current = sent.request_id;
       setPhone(normalized);
       setCode("");
       setStep("otp");
@@ -121,18 +131,18 @@ export default function LoginScreen({ onAuthed }) {
     e.preventDefault();
     if (busy) return;
     const trimmed = code.trim();
-    if (!/^\d{4,8}$/.test(trimmed)) {
-      setError("Enter the numeric code you were given.");
+    if (!/^\d{6}$/.test(trimmed)) {
+      setError("Enter the 6-digit code.");
       return;
     }
     setError("");
     setBusy(true);
     try {
       const res = await postJson("/api/field-auth/verify-otp", {
-        phone: sentToRef.current,
+        request_id: requestRef.current,
         code: trimmed,
       });
-      await finish(res);
+      await signedIn(res);
     } catch (err) {
       if (phoneLoginUnavailable(err)) return;
       setError(messageFor(err, "That code didn’t work. Try again."));
@@ -154,14 +164,7 @@ export default function LoginScreen({ onAuthed }) {
     setError("");
     setBusy(true);
     try {
-      const res = await postJson("/api/auth/login", { identifier: identifier.trim(), password });
-      if (res.mfa_required && res.mfa_token) {
-        setMfaToken(res.mfa_token);
-        setMfaCode("");
-        setStep("mfa");
-        return;
-      }
-      await finish(res);
+      await signedIn(await postJson("/api/auth/login", { identifier: identifier.trim(), password }));
     } catch (err) {
       setError(messageFor(err, "Could not sign in. Check your details and password."));
     } finally {
@@ -204,7 +207,7 @@ export default function LoginScreen({ onAuthed }) {
         setMfaCode("");
         setError("That code didn’t work. Check it and try again. Each code works only once.");
       } else if (err instanceof ApiError && err.status === 401) {
-        backToPassword("Your sign-in timed out. Enter your password again.");
+        backToPassword("Your sign-in timed out. Sign in again.");
       } else if (err instanceof ApiError && err.status === 429) {
         setError(
           err.message === "Too many requests, try again later"
@@ -248,6 +251,10 @@ export default function LoginScreen({ onAuthed }) {
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
             />
+            <p className="muted">
+              Use a number you have verified in Settings in the BeamOS web app. To add or
+              verify one, sign in there another way first.
+            </p>
             {error && <p className="error" role="alert">{error}</p>}
             <button className="button" type="submit" disabled={busy}>
               {busy ? "Sending…" : "Send code"}
@@ -374,7 +381,8 @@ export default function LoginScreen({ onAuthed }) {
         {step === "otp" && (
           <form onSubmit={submitCode} noValidate>
             <p className="muted">
-              Enter the 6-digit code for <strong>{sentToRef.current}</strong>.
+              If <strong>{phone}</strong> can be used to sign in, a code is on its way. It is
+              valid for 5 minutes.
             </p>
             <label className="field-label" htmlFor="code">
               Verification code
@@ -386,7 +394,7 @@ export default function LoginScreen({ onAuthed }) {
               inputMode="numeric"
               autoComplete="one-time-code"
               autoFocus
-              maxLength={8}
+              maxLength={6}
               placeholder="——————"
               value={code}
               onChange={(e) => setCode(e.target.value.replace(/[^\d]/g, ""))}

@@ -173,7 +173,7 @@ async function sessionUserFromClaims(decoded, { ip = null } = {}) {
 }
 
 // Ref 5/8: shared message for LOGIN routes refusing a deactivated account (password,
-// TOTP verify, Google, Microsoft, field-tech OTP). Only ever returned AFTER the
+// TOTP verify, Google, Microsoft, mobile code). Only ever returned AFTER the
 // caller has proven possession of a valid credential, so it's not an account-
 // enumeration oracle. Session requests get the terse 'account_deactivated' above.
 const ACCOUNT_DEACTIVATED_MESSAGE = 'This account has been deactivated. Contact your administrator.';

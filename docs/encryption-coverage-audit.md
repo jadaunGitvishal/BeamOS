@@ -141,6 +141,7 @@ Every deployment secret is read from the process environment in
 - `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`
 - `GRAPH_CLIENT_SECRET` (+ tenant/client IDs)
 - `GOOGLE_CLIENT_SECRET`
+- `OTP_DUMMY_CODE` (testing only; refused in production)
 - `ENTRA_TENANT_ID` / `ENTRA_API_CLIENT_ID` / `SSO_TENANT_ID` /
   `MICROSOFT_CLIENT_ID` / `GOOGLE_CLIENT_ID` (identifiers, not secrets)
 - `DATA_PLATFORM_S3_ACCESS_KEY_ID` / `DATA_PLATFORM_S3_SECRET_ACCESS_KEY`
@@ -165,18 +166,10 @@ Two caveats, documented rather than changed:
 
 ## Related, out of scope for at-rest encryption
 
-- **Field-technician OTP (Ref 43) stores nothing, but it is a fixed
-  placeholder code (`000999`) in [`routes/field-auth.js`](../server/routes/field-auth.js).**
-  This isn't an encryption issue. It's an authentication placeholder, now
-  contained: the route is dev/test only, **disabled by default**
-  (`FIELD_OTP_ENABLED`, not mounted unless set), **refused in production**
-  (the server won't start with it set under `NODE_ENV=production`), and it
-  only issues sessions to technician-only accounts (no other org role, no
-  workspace membership, no TOTP). It must be replaced with a real
-  per-request SMS code (Stage 2) before field phone login is used in
-  production. Until then, technicians sign in with email and password, and
-  technicians in an SSO-only org have no production sign-in. It is listed
-  here so the audit doesn't look as if it missed it.
+- **One-time sign-in codes** (`otp_codes`, [`lib/otp.js`](../server/lib/otp.js))
+  are stored as HMAC-SHA-256 hashes keyed from `JWT_SECRET`, as are the number
+  and the address a code was asked for. Rows are deleted after a day. The fixed
+  placeholder code that `routes/field-auth.js` used is gone.
 - **Everything else in the database is plaintext at the application layer**:
   content metadata, telemetry, tickets, proof-of-play, users' names, emails
   and phones. Protecting it relies on database or disk encryption, an

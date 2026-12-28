@@ -2,6 +2,7 @@ import { showToast } from "../components/toast.js";
 import { t } from "../i18n.js";
 import { phoneFieldHtml, readPhone, validPhone } from "../components/phone-input.js";
 import { takeGoogleReturn } from "../components/google-account.js";
+import { cleanCode, isCode, otpErrorText, postOtp, resendCountdown } from "../components/mobile-code.js";
 
 let authConfig = null;
 
@@ -74,6 +75,8 @@ export async function render(container) {
   // says - so the "Create Account" option can never reappear even if
   // DISABLE_REGISTRATION were ever accidentally unset.
   const canRegister = false;
+
+  const showOtp = config.otp_enabled === true && !isSetup;
 
   applyLoginBrandingDoc(branding);
   const brandName = branding.brand_name || "BeamOS";
@@ -170,7 +173,27 @@ export async function render(container) {
             </button>
           </div>
 
-          <!-- Two-factor code step (shown after a correct password when the account uses it) -->
+          <!-- Sign in with a code sent to a verified mobile number: the number, then the code -->
+          <div id="otpPhoneForm" style="display:none">
+            <h2 style="font-size:16px;margin-bottom:6px">${t("otp.signin")}</h2>
+            <p style="color:var(--text-secondary);font-size:12px;margin-bottom:12px">${t("otp.signin_hint")}</p>
+            ${config.otp_enabled ? phoneFieldHtml({ idPrefix: "otpPhone", label: t("otp.phone_label"), cc: defaultCc, required: false }) : ""}
+            <button class="btn btn-primary" id="otpSendBtn" style="width:100%;justify-content:center;padding:10px">${t("otp.send")}</button>
+            <button class="btn btn-secondary" id="otpPhoneBackBtn" style="width:100%;justify-content:center;padding:10px;margin-top:8px">${t("auth.back_to_signin")}</button>
+          </div>
+          <div id="otpCodeForm" style="display:none">
+            <h2 style="font-size:16px;margin-bottom:6px">${t("otp.signin")}</h2>
+            <p id="otpSentText" style="color:var(--text-secondary);font-size:12px;margin-bottom:12px"></p>
+            <div class="form-group">
+              <label for="otpCode">${t("otp.code_label")}</label>
+              <input type="text" id="otpCode" class="input" inputmode="numeric" autocomplete="one-time-code" maxlength="10" style="font-family:monospace;letter-spacing:1px">
+            </div>
+            <button class="btn btn-primary" id="otpVerifyBtn" style="width:100%;justify-content:center;padding:10px">${t("auth.sign_in")}</button>
+            <button class="btn btn-secondary" id="otpResendBtn" style="width:100%;justify-content:center;padding:10px;margin-top:8px">${t("otp.resend")}</button>
+            <button class="btn btn-secondary" id="otpCodeBackBtn" style="width:100%;justify-content:center;padding:10px;margin-top:8px">${t("auth.back_to_signin")}</button>
+          </div>
+
+          <!-- Two-factor code step (shown after the first step when the account uses it) -->
           <div id="mfaForm" style="display:none">
             <h2 style="font-size:16px;margin-bottom:6px">${t("mfa.title")}</h2>
             <p style="color:var(--text-secondary);font-size:12px;margin-bottom:12px">${t("mfa.desc")}</p>
@@ -192,13 +215,21 @@ export async function render(container) {
 
           <div id="altSignIn">
           ${
-            config.googleEnabled || config.microsoftEnabled
+            showOtp || config.googleEnabled || config.microsoftEnabled
               ? `
           <div style="display:flex;align-items:center;gap:12px;margin:20px 0">
             <hr style="flex:1;border-color:var(--border)">
             <span style="color:var(--text-muted);font-size:12px">${t("auth.divider_or")}</span>
             <hr style="flex:1;border-color:var(--border)">
           </div>
+          `
+              : ""
+          }
+
+          ${
+            showOtp
+              ? `
+          <button class="btn btn-secondary" id="otpSignInBtn" style="width:100%;justify-content:center;padding:10px;margin-bottom:8px">${t("otp.signin")}</button>
           `
               : ""
           }
@@ -425,6 +456,77 @@ function setupHandlers(config, isSetup) {
     }
   }
 
+  // Mobile number + one-time code. The answers are the same whether the number belongs to
+  // an account or not, so the texts don't promise that a code was sent.
+  let otpRequest = null; // { id, phone, countryCode }
+  const byId = (id) => document.getElementById(id);
+  const sendOtp = async (btn, mobile) => {
+    showLoginError("");
+    btn.disabled = true;
+    try {
+      const r = await postOtp("/otp/send", { phone: mobile.phone, phone_country_code: mobile.countryCode });
+      if (!r.ok) {
+        btn.disabled = false;
+        showError(otpErrorText(r.data));
+        return;
+      }
+      btn.disabled = false;
+      otpRequest = { ...mobile, id: r.data.request_id };
+      showPanel("otpCode");
+      byId("otpSentText").textContent = t("otp.sent");
+      byId("otpCode").value = "";
+      byId("otpCode").focus();
+      resendCountdown(byId("otpResendBtn"), r.data.resend_after);
+    } catch {
+      btn.disabled = false;
+      showError(t("otp.error_failed"));
+    }
+  };
+  const sendFromForm = () => {
+    const mobile = readPhone("otpPhone");
+    if (!validPhone(mobile)) return showError(t("auth.error_phone_invalid"));
+    sendOtp(byId("otpSendBtn"), mobile);
+  };
+  const verifyOtp = async () => {
+    const code = cleanCode(byId("otpCode").value);
+    if (!isCode(code)) return showError(t("otp.error_code"));
+    showLoginError("");
+    const btn = byId("otpVerifyBtn");
+    btn.disabled = true;
+    try {
+      const r = await postOtp("/otp/verify", { request_id: otpRequest.id, code });
+      if (r.ok) return onAuthSuccess(r.data);
+      // The code was right, but this account can't sign in this way: offer the others.
+      if (r.status === 403) showPanel("password");
+      if (r.data.code === "SSO_REQUIRED") showAuthError(r.data);
+      else showError(otpErrorText(r.data));
+    } catch {
+      showError(t("otp.error_failed"));
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  const leaveOtp = () => {
+    showLoginError("");
+    showPanel("password");
+  };
+  byId("otpSignInBtn")?.addEventListener("click", () => {
+    showLoginError("");
+    showPanel("otpPhone");
+    byId("otpPhoneNumber").focus();
+  });
+  byId("otpSendBtn").addEventListener("click", sendFromForm);
+  byId("otpPhoneNumber")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") sendFromForm();
+  });
+  byId("otpVerifyBtn").addEventListener("click", verifyOtp);
+  byId("otpCode").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") verifyOtp();
+  });
+  byId("otpResendBtn").addEventListener("click", (e) => sendOtp(e.currentTarget, otpRequest));
+  byId("otpPhoneBackBtn").addEventListener("click", leaveOtp);
+  byId("otpCodeBackBtn").addEventListener("click", leaveOtp);
+
   // Google sign-in: the server gives the Google address to go to. Google sends the
   // browser back to the server, which returns it here with ?google=login; the session is
   // then collected with one request (it is never in an address).
@@ -496,8 +598,8 @@ function setupHandlers(config, isSetup) {
   }
 }
 
-// A session from any sign-in route. A password sign-in to an account with two-factor
-// authentication returns { mfa_required, mfa_token } instead: ask for the code first.
+// A session from any sign-in route. A password, Google or mobile code sign-in to an
+// account with two-factor authentication returns { mfa_required, mfa_token } instead: ask for the code first.
 function onAuthSuccess(data) {
   if (data.mfa_required && data.mfa_token) {
     showCodeStep(data.mfa_token);
@@ -524,8 +626,8 @@ function showLoginError(msg) {
   el.style.display = msg ? "block" : "none";
 }
 
-// The panels of the sign-in card: the password form, the code step, the
-// recovery-code notice. The other sign-in options show only with the password form.
+// The panels of the sign-in card: the password form, the mobile code sign-in (number,
+// then code), the two-factor step, the recovery-code notice. The other sign-in options show only with the password form.
 function showPanel(name) {
   const show = (id, on) => {
     const el = document.getElementById(id);
@@ -535,6 +637,8 @@ function showPanel(name) {
   show("registerForm", false);
   show("altSignIn", name === "password");
   show("supportAccess", name === "password");
+  show("otpPhoneForm", name === "otpPhone");
+  show("otpCodeForm", name === "otpCode");
   show("mfaForm", name === "code");
   show("mfaRecoveryNotice", name === "recovery");
 }

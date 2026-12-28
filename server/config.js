@@ -288,13 +288,12 @@ module.exports = {
   disableRegistration: ["true", "1"].includes(
     String(process.env.DISABLE_REGISTRATION || "").toLowerCase(),
   ),
-  // PMI security fix: the field-technician phone OTP (routes/field-auth.js) is a
-  // dev/test PLACEHOLDER that accepts one fixed code. Default OFF: /api/field-auth
-  // is not mounted at all. server.js refuses to start with this set when
-  // NODE_ENV=production. Only "true"/"1" (any case) enable it.
-  fieldOtpEnabled: ["true", "1"].includes(
-    String(process.env.FIELD_OTP_ENABLED || "").trim().toLowerCase(),
-  ),
+  // Sign-in with a mobile number and a one-time code (lib/otp.js). OTP_SENDER names the
+  // sender (lib/otp-senders.js); unset = off. "dummy" sends nothing and is for testing:
+  // the server refuses to start with it when NODE_ENV=production.
+  otpSender: String(process.env.OTP_SENDER || "").trim().toLowerCase(),
+  otpDummyCode: String(process.env.OTP_DUMMY_CODE || "").trim(),
+  otpDummyNumbers: process.env.OTP_DUMMY_NUMBERS || "",
   // Redirect / -> /app instead of serving the marketing landing page.
   // For self-hosted internal deployments that don't want the public homepage.
   disableHomepage: ["true", "1"].includes(

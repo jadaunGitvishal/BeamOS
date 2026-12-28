@@ -418,8 +418,8 @@ async function loadUsers() {
             .map(
               (u) => `
             <tr style="border-bottom:1px solid var(--border)">
-              <td style="padding:8px"><div style="font-weight:500">${u.name || u.email}</div><div style="font-size:11px;color:var(--text-muted)">${u.email}</div>${u.phone ? `<div style="font-size:11px;color:var(--text-muted)">${esc(u.phone)}</div>` : ""}</td>
-              <td style="padding:8px"><span style="background:var(--bg-primary);padding:2px 8px;border-radius:10px;font-size:11px">${u.auth_provider}</span>${u.totp_enabled ? ` <span data-twofa-badge="${esc(u.id)}" title="${esc(t("twofa.admin_badge_title"))}" style="background:var(--bg-primary);padding:2px 8px;border-radius:10px;font-size:11px;color:var(--success, #22c55e)">${t("twofa.admin_badge")}</span>` : ""}</td>
+              <td style="padding:8px"><div style="font-weight:500">${u.name || u.email}</div><div style="font-size:11px;color:var(--text-muted)">${u.email}</div>${u.phone ? `<div style="font-size:11px;color:var(--text-muted);white-space:nowrap">${esc(u.phone)}${u.phone_verified ? ` <span title="${esc(t("otp.admin_verified"))}" aria-label="${esc(t("otp.admin_verified"))}" style="color:var(--success, #22c55e)">&#10003;</span>` : ""}</div>` : ""}</td>
+              <td style="padding:8px"><span style="background:var(--bg-primary);padding:2px 8px;border-radius:10px;font-size:11px">${u.auth_provider}</span>${u.totp_enabled ? ` <span data-twofa-badge="${esc(u.id)}" title="${esc(t("twofa.admin_badge_title"))}" style="background:var(--bg-primary);padding:2px 8px;border-radius:10px;font-size:11px;color:var(--success, #22c55e)">${t("twofa.admin_badge")}</span>` : ""}${u.google_connected ? ` <span data-google-badge="${esc(u.id)}" title="${esc(t("google.admin_badge_title"))}" style="background:var(--bg-primary);padding:2px 8px;border-radius:10px;font-size:11px">Google</span>` : ""}</td>
               <td style="padding:8px;font-size:11px;color:var(--text-muted)">${u.last_login ? new Date(u.last_login * 1000).toLocaleString() : t("common.never")}</td>
               <td style="padding:8px">
                 <select class="input" style="max-width:120px;width:100%;background:var(--bg-input);font-size:12px;padding:4px" data-role-user="${u.id}">
@@ -431,6 +431,7 @@ async function loadUsers() {
               <td style="padding:8px;white-space:nowrap">
                 ${isPlatformAdmin(currentUser) && u.id !== currentUser.id ? `<button class="btn btn-secondary btn-sm" data-phone-user="${esc(u.id)}" style="margin-right:4px">${t("phone.admin_edit")}</button>` : ""}
                 ${isPlatformAdmin(currentUser) && u.id !== currentUser.id && u.totp_enabled ? `<button class="btn btn-secondary btn-sm" data-reset-twofa-user="${esc(u.id)}" style="margin-right:4px">${t("twofa.admin_reset")}</button>` : ""}
+                ${isPlatformAdmin(currentUser) && u.id !== currentUser.id && u.google_connected && u.auth_provider !== "google" ? `<button class="btn btn-secondary btn-sm" data-disconnect-google-user="${esc(u.id)}" style="margin-right:4px">${t("google.disconnect")}</button>` : ""}
                 ${u.auth_provider === "local" && u.id !== currentUser.id ? `<button class="btn btn-secondary btn-sm" data-reset-pw-user="${u.id}" data-user-email="${u.email}" style="margin-right:4px">${t("admin.reset_password")}</button>` : ""}
                 ${!isPlatformAdmin(u) ? `<button class="btn btn-danger btn-sm" data-delete-user="${u.id}">${t("admin.remove")}</button>` : `<span style="color:var(--text-muted);font-size:11px">${t("admin.owner")}</span>`}
               </td>
@@ -518,6 +519,25 @@ async function loadUsers() {
             t(r.changed ? "twofa.admin_reset_done" : "twofa.admin_reset_already_off", { email: u.email }),
             "success",
           );
+          loadUsers();
+        } catch (err) {
+          showToast(err.message, "error");
+          btn.disabled = false;
+        }
+      };
+    });
+
+    // Platform admin: disconnect another user's Google account. A password reset leaves
+    // Google sign-in working. The server also ends that user's sessions.
+    el.querySelectorAll("[data-disconnect-google-user]").forEach((btn) => {
+      btn.onclick = async () => {
+        const u = users.find((x) => x.id === btn.dataset.disconnectGoogleUser);
+        if (!u) return;
+        if (!confirm(t("google.admin_confirm", { email: u.email }))) return;
+        btn.disabled = true;
+        try {
+          await api.disconnectUserGoogle(u.id);
+          showToast(t("google.admin_done", { email: u.email }), "success");
           loadUsers();
         } catch (err) {
           showToast(err.message, "error");

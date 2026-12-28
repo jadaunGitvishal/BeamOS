@@ -355,6 +355,7 @@ export const api = {
   deleteUser: (id) => request(`/auth/users/${id}`, { method: 'DELETE' }),
   // Platform admin: turn off another user's two-factor authentication (and end their sessions).
   resetUserTwoFactor: (id) => request(`/admin/users/${encodeURIComponent(id)}/two-factor`, { method: 'DELETE' }),
+  disconnectUserGoogle: (id) => request(`/admin/users/${encodeURIComponent(id)}/google`, { method: 'DELETE' }),
   resetUserPassword: (id, password) => request(`/auth/users/${id}/password`, {
     method: 'PUT',
     body: JSON.stringify({ password }),

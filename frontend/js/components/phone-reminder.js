@@ -1,19 +1,25 @@
-// Reminds a password (local) account without a mobile number to add one, so they can
-// also sign in with it. A reminder only: nothing is blocked, and it can be dismissed
-// for the rest of the browser session. Re-rendered on every /me refresh, so it goes
-// away once a number is saved.
+// Reminds a user to add a mobile number (password accounts: it is a second way to sign
+// in) and, where signing in with a mobile code is on, to verify it. A reminder only:
+// nothing is blocked, and it can be dismissed for the rest of the browser session.
+// Re-rendered on every /me refresh, so it goes away once that is done.
 import { t } from '../i18n.js';
 import { esc } from '../utils.js';
+import { authConfig } from './phone-input.js';
 
 const ID = 'phoneReminder';
 const DISMISSED = 'phone_reminder_dismissed';
 
-export function renderPhoneReminder(user) {
+export async function renderPhoneReminder(user) {
+  const otpOn = (await authConfig()).otp_enabled === true;
   let el = document.getElementById(ID);
   let dismissed = false;
   try { dismissed = sessionStorage.getItem(DISMISSED) === '1'; } catch { /* storage off */ }
-  const show = user && user.auth_provider === 'local' && !user.phone && !user.must_change_password && !dismissed;
-  if (!show) {
+  let text = null;
+  if (user && !user.must_change_password && !dismissed) {
+    if (otpOn && !user.phone_verified) text = user.phone ? 'otp.reminder_verify' : 'otp.reminder_add';
+    else if (!user.phone && user.auth_provider === 'local') text = 'phone.reminder';
+  }
+  if (!text) {
     if (el) el.remove();
     return;
   }
@@ -28,8 +34,8 @@ export function renderPhoneReminder(user) {
       + 'font-size:13px;line-height:1.5;display:flex;gap:10px;align-items:flex-start';
     document.body.appendChild(el);
   }
-  el.innerHTML = `<div style="flex:1">${esc(t('phone.reminder'))} `
-    + `<a href="#/settings" style="color:var(--accent, #3b82f6);text-decoration:underline">${esc(t('phone.reminder_action'))}</a></div>`
+  el.innerHTML = `<div style="flex:1">${esc(t(text))} `
+    + `<a href="#/settings" style="color:var(--accent, #3b82f6);text-decoration:underline">${esc(t(text === 'phone.reminder' ? 'phone.reminder_action' : 'otp.reminder_action'))}</a></div>`
     + `<button type="button" class="btn-icon" aria-label="${esc(t('phone.reminder_dismiss'))}" style="padding:0;line-height:1">&times;</button>`;
   el.querySelector('button').addEventListener('click', () => {
     try { sessionStorage.setItem(DISMISSED, '1'); } catch { /* storage off */ }

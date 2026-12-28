@@ -4,7 +4,7 @@
 // the value stored on users.phone and the value looked up at OTP login always
 // match regardless of how the digits were typed. This module is the single
 // source of truth:
-//   - server/routes/field-auth.js       — OTP login lookup (send-otp / verify-otp)
+//   - server/routes/auth.js             — the sign-in lookups (password and mobile code)
 //   - server/routes/auth.js  PUT /me    — the phone-WRITE path (canonicalize before store)
 //   - frontend/field-tech-src/src/lib/phone.js  — MIRRORS this logic (keep in
 //     sync; the client can't read server env, so it hard-codes the default CC).

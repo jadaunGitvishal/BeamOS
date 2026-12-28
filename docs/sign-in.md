@@ -1,4 +1,4 @@
-# Sign-in: email or mobile number, and two-factor authentication
+# Sign-in: email or mobile number, Google, mobile code, and two-factor authentication
 
 A password account can sign in with its email address or its mobile number,
 using the same password. Both lead to the same account and follow the same
@@ -46,6 +46,85 @@ Google or Microsoft), the password is checked against a dummy hash of the same
 cost, so these responses take about as long as a wrong password. The message
 changed from `Invalid email or password`.
 
+## Mobile code sign-in
+
+A user can sign in with a mobile number and a one-time code instead of the
+password, on the main sign-in page and in the field-tech app. It is for every
+role: owners, admins, workspace users, viewers, technicians and platform
+admins. The session has the same workspace, role and permissions as after a
+password sign-in. Accounts are never created this way.
+
+It is off until a sender is set:
+
+| Variable | Value |
+| --- | --- |
+| `OTP_SENDER` | how codes are sent. Unset = off. `dummy` = for testing, sends nothing |
+| `OTP_DUMMY_CODE` | with `dummy`: the 6-digit code to accept |
+| `OTP_DUMMY_NUMBERS` | with `dummy`: the only numbers it works for, separated by commas |
+
+There is no SMS sender yet. The server refuses to start with
+`OTP_SENDER=dummy` when `NODE_ENV=production`, and with a missing or wrong
+setting. A new sender is an entry in
+[`server/lib/otp-senders.js`](../server/lib/otp-senders.js) with its settings;
+the sign-in code stays the same. Real senders get a random code each time.
+`FIELD_OTP_ENABLED` and the fixed code it used are gone.
+
+### Verifying a number
+
+Only a number its owner has verified can be used. *Settings → Account → Mobile
+number* shows whether it is verified and sends a code to verify it. A platform
+admin can add or change a user's number, but the user still verifies it.
+
+- A changed number has to be verified again.
+- Numbers verified with `dummy` don't count once another sender is used.
+- An account without a password must have signed in within the last 15 minutes
+  (`403 RECENT_SIGN_IN_REQUIRED`).
+- The user must sign in some other way first. A technician in an organization
+  that requires Microsoft sign-in can't use a password, so they need Microsoft
+  for that first sign-in.
+- Recorded as `phone_verified`, with the number masked.
+
+`POST /api/auth/phone/send-code` (no body) sends the code to the caller's own
+number; `POST /api/auth/phone/verify` `{ "request_id", "code" }` checks it.
+
+### Signing in with a code
+
+`POST /api/auth/otp/send` `{ "phone": "98765 43210", "phone_country_code": "91" }`
+
+```
+200 { "sent": true, "request_id": "...", "resend_after": 60, "expires_in": 300 }
+```
+
+`POST /api/auth/otp/verify` `{ "request_id": "...", "code": "123456" }` answers like
+`/api/auth/login`: a session, or `{ mfa_required, mfa_token }`.
+
+The first answer is the same whether or not the number belongs to an account or
+is verified. A wrong, used or expired code and an unknown number all get
+`401 OTP_INVALID`. After the right code:
+
+1. a deactivated account: `403` with the deactivation message;
+2. an organization that requires Microsoft sign-in: `403 SSO_REQUIRED`;
+3. a platform account without two-factor: `403 OTP_TWO_FACTOR_REQUIRED`;
+4. two-factor, when it is on: the code step, as after a password;
+5. the session, with the forced password change if one is due.
+
+The session's sign-in method is `otp`, also after the two-factor step.
+
+The field-tech app uses `POST /api/field-auth/send-otp` and `/verify-otp`,
+with the same bodies, answers and checks. One difference: a technician-only
+user may sign in there although their organization requires Microsoft sign-in
+(method `field_otp`, see [sso-scim-integration.md](sso-scim-integration.md)).
+
+### Limits
+
+- A code is valid for 5 minutes, works once and allows 5 tries.
+- A new code for the same number: after 60 seconds, at most 5 an hour.
+- From one address: at most 30 codes an hour, for all numbers together.
+- Over a limit: `429 { "code": "OTP_WAIT", "retry_after": <seconds> }`.
+
+The database (`otp_codes`) holds keyed hashes of the code, the number and the
+address, never the values, and rows are deleted after a day.
+
 ## Google sign-in
 
 Any verified Google account works, Gmail included; there is no list of allowed
@@ -61,6 +140,10 @@ when all three settings are present:
 If only some are set, or the address can't be used, the server says so in its log
 at startup and Google sign-in stays off. People must open BeamOS at the address
 used in `GOOGLE_REDIRECT_URI`: a sign-in started at another address can't finish.
+
+**Set `DISABLE_REGISTRATION=true` before switching Google sign-in on**, unless
+open sign-up is wanted. While registration is open, anyone with a Google
+account can create a BeamOS account with it.
 
 ### Who can sign in
 
@@ -95,6 +178,23 @@ Google.
   can't disconnect it. Sessions already open stay open.
 - Both are recorded: `account_linked_google`, `account_unlinked_google`.
 - Members of an organization that requires Microsoft sign-in can't connect it.
+
+### Disconnecting another user's Google account
+
+Resetting a user's password leaves a connected Google account working. On the
+Users page (Admin → All Users) a platform admin sees a **Google** badge on
+accounts with Google connected, and a **Disconnect Google** button. It calls:
+
+`DELETE /api/admin/users/:id/google` → `200 { "id": "...", "changed": true }`
+
+- Platform admins only (`403`), and not for their own account (`400`, use
+  Settings). `404` for an unknown user; `changed: false` when no Google account
+  was connected.
+- `409 GOOGLE_ONLY_SIGN_IN` when Google is the user's only way in: an account
+  created with Google, or a password account that has no password.
+- The user's sessions are ended (see [Ended sessions](#resetting-another-users-two-factor)).
+- Recorded as `admin_google_disconnected`, details
+  `target: <email>, sessions ended`, in the same transaction.
 
 ### How it works
 
@@ -251,7 +351,8 @@ numbers masked), in the same transaction as the change.
 
 - `GET /api/workspaces/:id/members` includes `phone` only for callers who hold
   `members.manage` in that workspace.
-- `GET /api/auth/users` includes `phone` only for platform admins.
+- `GET /api/auth/users` includes `phone`, `phone_verified` and `google_connected`
+  only for platform admins.
 - `GET /api/auth/me` includes the caller's own `phone`.
 
 Member exports don't include numbers.
@@ -259,12 +360,11 @@ Member exports don't include numbers.
 ### `GET /api/auth/config`
 
 Two new fields: `phone_default_country_code` (the default for the selectors)
-and `field_otp_enabled` (whether the field-tech app's phone + code sign-in is
-available).
+and `otp_enabled` (whether signing in with a mobile code is available).
 
 ### `GET /api/auth/me`
 
-Two new fields: `phone`, and `field_app_mode` (`technician` or `management`,
+New fields: `phone`, `phone_verified`, and `field_app_mode` (`technician` or `management`,
 see below).
 
 ## Two-factor authentication
@@ -272,14 +372,15 @@ see below).
 Password accounts can turn on two-factor authentication with an authenticator
 app (TOTP). Accounts linked to Google or Microsoft can't turn it on; they use
 their provider's own two-factor settings instead. If two-factor is on for an
-account that signs in with Google, the code is asked for there too.
+account that signs in with Google or a mobile code, the code is asked for there
+too.
 
 ### Signing in
 
 After a correct password, `POST /api/auth/login` returns
 `200 { "mfa_required": true, "mfa_token": "..." }` and no session. The web app
-and the field-tech app then ask for a code and send (`POST /api/auth/google`
-works the same way):
+and the field-tech app then ask for a code and send (Google and mobile code
+sign-in work the same way):
 
 `POST /api/auth/totp/verify`
 
@@ -468,21 +569,19 @@ not sessions and keep working.
 ## Field-tech app
 
 - Technicians and management sign in with email or mobile number + password on
-  the same form. The phone + code sign-in is unchanged and still offered when
-  it is available.
-- When the code sign-in is unavailable (`FIELD_OTP_ENABLED` off, or
-  production), the app opens on the password form.
+  the same form, or with a [mobile code](#mobile-code-sign-in) when that is on.
+- When mobile code sign-in is off, the app opens on the password form.
 - The screens are chosen by the server from the user's roles
   (`field_app_mode`), not by the form used. A user whose only roles are
   `field_technician` gets the visit screens. Everyone else gets the reports.
 - Session rules and the SSO-only rule are unchanged. A technician in an
-  organization that requires Microsoft sign-in can't use a password, and the
-  phone code sign-in is not available in production either, so in production
-  they have no way in.
+  organization that requires Microsoft sign-in can't use a password, only
+  Microsoft in the web app or a mobile code in this app. Until an SMS sender
+  exists, codes are not available in production.
 - An account that must change its password is told to do so in the web app
   first.
 - Two-factor accounts get the same code step as the web app after the
-  password (authenticator or recovery code). Two-factor is turned on and off in
+  password or the mobile code (authenticator or recovery code). Two-factor is turned on and off in
   the web app's Settings.
 
 ## Logging
@@ -495,6 +594,10 @@ They are shown as `***` plus the last three digits:
 - successful ones: `auth:login_success`, details
   `<email> (signed in with mobile number)`;
 - `admin_create_user`, `phone_changed`, `admin_phone_changed`;
-- the field-tech placeholder code log line.
+- mobile code sign-ins: `auth:login_success`, details
+  `<email> (signed in with mobile code)`; refused ones `auth:login_failed`,
+  details `***210 - Wrong or expired mobile code`;
+- `phone_verified`, and a failed delivery in the server's console. Codes are
+  never logged.
 
 Error responses never repeat the number.

@@ -523,23 +523,16 @@ app.use("/api/auth/totp/recovery-codes/regenerate", rateLimit(60000, 10));
 // cap the blast radius to 20 resets/min/IP. Express matches the longest
 // path prefix first, so this fires before /api/auth catches the request.
 app.use("/api/auth/users", rateLimit(60000, 20));
+// One-time codes: per address and path, on top of the limits in lib/otp.js.
+app.use("/api/auth/otp", rateLimit(60000, 10));
+app.use("/api/auth/phone", rateLimit(60000, 10));
 // Google sign-in: each step has its own per-address count (the key is the full path).
 app.use("/api/auth/google", rateLimit(60000, 30));
 app.use("/api/auth", require("./routes/auth"));
 
-// Ref 43 (Field Visit Inspections): PLACEHOLDER field-technician OTP login.
-// Public (pre-session, like /api/auth) and mounted before the JWT-only routers.
-// The OTP is a hardcoded dev stub (see routes/field-auth.js) - the per-IP rate
-// limit here is the only brute-force control, so keep it tight. verify-otp is
-// the 6-digit-guess surface; send-otp just logs.
-// PMI security fix: mounted ONLY when FIELD_OTP_ENABLED (default off) - otherwise
-// nothing is registered and both routes fall through to the ordinary 404. boot()
-// refuses to start with the flag set under NODE_ENV=production.
-if (config.fieldOtpEnabled) {
-  app.use("/api/field-auth/verify-otp", rateLimit(60000, 10));
-  app.use("/api/field-auth/send-otp", rateLimit(60000, 5));
-  app.use("/api/field-auth", require("./routes/field-auth"));
-}
+// The field technician app's sign-in with a mobile code (404 while OTP_SENDER is unset).
+app.use("/api/field-auth", rateLimit(60000, 10));
+app.use("/api/field-auth", require("./routes/field-auth"));
 // Rate limit pairing to prevent brute force (5 attempts per minute per IP).
 // #88: bind this to the whole /api/provision surface, not just /pair - the bare
 // POST /api/provision (routes/provisioning.js) is a second pairing endpoint that
@@ -977,12 +970,13 @@ process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 // /api/branding, etc.) already happened synchronously, and the process can't receive any HTTP
 // traffic until server.listen() inside boot() actually runs.
 async function boot() {
-  // PMI security fix: the field OTP accepts one fixed, publicly known code. Never
-  // allow it in production - fail startup (non-zero exit via boot().catch below).
-  if (isProd && config.fieldOtpEnabled) {
-    throw new Error(
-      "FIELD_OTP_ENABLED cannot be used in production: the field OTP is a development/test placeholder",
-    );
+  // A wrong one-time code setting, or the test sender in production, stops the start
+  // (non-zero exit via boot().catch below).
+  const otpProblem = require("./lib/otp").startupProblem();
+  if (otpProblem) throw new Error(otpProblem);
+  if (config.otpSender) console.log(`[otp] sign-in with a mobile code is on, sender: ${config.otpSender}`);
+  if (["true", "1"].includes(String(process.env.FIELD_OTP_ENABLED || "").trim().toLowerCase())) {
+    console.warn("[otp] FIELD_OTP_ENABLED is no longer used: set OTP_SENDER instead (docs/sign-in.md)");
   }
   if (!screenshotUrl.secretUsable()) {
     console.warn(

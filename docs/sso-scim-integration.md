@@ -202,21 +202,16 @@ works, because password login only accepts `auth_provider = 'local'` accounts.
 - **Platform admins** (`superadmin`, `platform_admin`) are always exempt.
   They are the recovery path if the tenant is misconfigured or Entra is
   unavailable.
-- **Field technicians' phone OTP login** ([`routes/field-auth.js`](../server/routes/field-auth.js))
-  is not subject to the SSO-only check, and its sessions (`auth_method`
-  `field_otp`) are kept, but it is no longer a way around it.
-  The route is a dev/test placeholder that is **off by default**
-  (`FIELD_OTP_ENABLED`, not mounted unless set) and **impossible in
-  production** (the server refuses to start with it set under
-  `NODE_ENV=production`) until a real SMS OTP ships (Stage 2). It only ever
-  issues a session to **technician-only** accounts: `users.role = 'user'`,
-  only `field_technician` org memberships, no workspace membership, no TOTP.
-  Everyone else, including an org admin or owner of an SSO-only org who has a
-  phone on file, gets the same generic `401` as a wrong code. Consequence:
-  **technicians in an SSO-only org have no production sign-in until Stage 2**,
-  because password login refuses them (`SSO_REQUIRED`) and the OTP route is
-  off in production. (Earlier versions of this note said the OTP login was
-  "unchanged"; that was the bypass fixed here.)
+- **Mobile code sign-in** ([sign-in.md](sign-in.md#mobile-code-sign-in)) is
+  refused for members of an SSO-only organization (`403 SSO_REQUIRED`), with
+  one exception: a **technician-only** account in the field technician app
+  ([`routes/field-auth.js`](../server/routes/field-auth.js)). That is
+  `users.role = 'user'`, only `field_technician` org memberships, no workspace
+  membership, no TOTP. Its session is recorded as `field_otp`. The technician
+  must have verified their number first, which needs one sign-in with Microsoft
+  because password login refuses them. There is no SMS sender yet, and the
+  test sender is refused in production, so **in production technicians in an
+  SSO-only org can only use Microsoft for now**.
 - **Existing sessions** are covered: see *Sessions* below.
 - **API tokens, SCIM tokens, Entra Service Principals and device auth** are
   unaffected: they are not session JWTs.
@@ -232,7 +227,8 @@ claim `auth_method`:
 | `microsoft_unverified` | Microsoft without `SSO_TENANT_ID` (Graph profile only) |
 | `password` | email and password, with or without the TOTP step |
 | `google` | Google |
-| `field_otp` | field-technician phone OTP |
+| `otp` | mobile number and one-time code, with or without the TOTP step |
+| `field_otp` | the same, by a technician-only user in the field technician app |
 | `recovery` | `scripts/reset-admin.js` recovery token |
 
 **The rule** ([`lib/session-policy.js`](../server/lib/session-policy.js)). A
@@ -258,13 +254,11 @@ SSO-only on, or a user joins an SSO-only organization, with no new sign-in.
   memberships, no workspace membership, no TOTP) such a token counts as
   `field_otp`, so it is kept until it expires. For any other member of an
   SSO-only organization it is refused, and they sign in again with Microsoft.
-- **Technicians have no production sign-in under SSO-only.** Only existing
-  `field_otp` sessions are kept, and new ones can't be created in production
-  (the phone OTP route is off there, see above). A technician who signs in
-  with a password gets a `password` session, which is refused
-  (`SSO_REQUIRED`). So once a kept session ends, a technician in an SSO-only
-  organization has no way in until Stage 2. Don't turn SSO-only on for an
-  organization with technicians until they have another way in.
+- **Technicians under SSO-only.** Existing `field_otp` sessions are kept. New
+  ones need a mobile code, which is not available in production until there is
+  an SMS sender (see above). A technician's password session is refused
+  (`SSO_REQUIRED`). Don't turn SSO-only on for an organization with technicians
+  who can't sign in with Microsoft.
 
 **Fixed session end.** A session ends at the time set at sign-in: 7 days, or
 `SSO_SESSION_HOURS` for a verified Microsoft sign-in. `POST
@@ -286,9 +280,7 @@ take every organization down).
 - Password, Google and existing non-Microsoft sessions stay refused, as before.
 - Platform admins and organizations without SSO-only are unaffected.
 - Existing `field_otp` sessions of technicians are kept, as with
-  `SSO_TENANT_ID` set. New ones can't be created in production, and a
-  technician's password session is refused, so technicians in an SSO-only
-  organization still have no way in once those sessions end (see above).
+  `SSO_TENANT_ID` set. New ones still need a mobile code (see above).
 - At startup the server logs a warning with the ids of the SSO-only
   organizations (`[sso] SSO_TENANT_ID is not set …`).
 - Platform admins, and the owners and admins of each such organization, see a
@@ -336,7 +328,7 @@ Ref 17 hash chain as `user:deactivated` / `user:reactivated`).
 | Entra Service Principal (Ref 9) | `401` | `entraTokenAuth`. The SP borrows `created_by`'s workspace role, so a deactivated registrant is treated like a deleted one (which already 401'd) |
 | JWT side doors outside `requireAuth` | Refused | `/api/devices/:id/screenshot` ([`server.js`](../server/server.js); also when reached through a signed screenshot link. A signed link carries no session token: it is bound to the session that requested it, never outlives that session, and is re-checked on every request against the same session rules and the caller's current workspace access), [`routes/public-content.js`](../server/routes/public-content.js), `/dashboard` socket handshake ([`ws/dashboardSocket.js`](../server/ws/dashboardSocket.js)) |
 | Already-open dashboard sockets | Disconnected at deactivation time | `disconnectUserSockets()` |
-| New logins: password, TOTP verify, Google, Microsoft, field-tech OTP | `403 "This account has been deactivated…"`, **only after** the credential checks out (no enumeration oracle). The Google/Microsoft check runs before the provider-link UPDATE, so a refused login changes nothing | [`routes/auth.js`](../server/routes/auth.js), [`routes/field-auth.js`](../server/routes/field-auth.js) |
+| New logins: password, TOTP verify, Google, Microsoft, mobile code | `403 "This account has been deactivated…"`, **only after** the credential checks out (no enumeration oracle). The Google/Microsoft check runs before the provider-link UPDATE, so a refused login changes nothing | [`routes/auth.js`](../server/routes/auth.js), [`routes/field-auth.js`](../server/routes/field-auth.js) |
 | SCIM token itself | **Not** affected by its creator's deactivation | [`middleware/scimAuth.js`](../server/middleware/scimAuth.js). It acts as no user, so an admin leaving doesn't stop provisioning. Revoke the token instead |
 
 > **Operational consequence (Ref 9):** offboarding the admin who registered
@@ -495,7 +487,7 @@ claim is never read, and SCIM `/Groups` is still `501`.
 
 The sync needs `SSO_TENANT_ID`. Without it, the Microsoft login uses the old
 Graph flow, there is no verified token, and **no sync runs**. Password,
-Google, field-technician OTP, API tokens, SCIM tokens and service principals
+Google, mobile code, API tokens, SCIM tokens and service principals
 never sync.
 
 ### Mapping roles in BeamOS

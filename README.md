@@ -159,7 +159,17 @@ Default plans (Free, Starter, Pro, Enterprise) can be edited directly in the `pl
 | `GOOGLE_CLIENT_SECRET` | Its client secret |
 | `GOOGLE_REDIRECT_URI` | `https://<your address>/api/auth/google/callback`, as registered with Google |
 
-All three are needed; without them Google sign-in is off. See [docs/sign-in.md](docs/sign-in.md#google-sign-in).
+All three are needed; without them Google sign-in is off. Set `DISABLE_REGISTRATION=true` first, unless anyone with a Google account may sign up. See [docs/sign-in.md](docs/sign-in.md#google-sign-in).
+
+### Mobile code sign-in
+
+| Variable | Description |
+|---|---|
+| `OTP_SENDER` | How one-time codes are sent; unset = off. Only `dummy` (testing, refused in production) exists so far |
+| `OTP_DUMMY_CODE` | The 6-digit code `dummy` accepts |
+| `OTP_DUMMY_NUMBERS` | The only numbers `dummy` works for, separated by commas |
+
+See [docs/sign-in.md](docs/sign-in.md#mobile-code-sign-in).
 
 ### Microsoft OAuth
 

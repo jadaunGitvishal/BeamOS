@@ -9,8 +9,8 @@
 //   - RBAC matrix: org-wide field_technician works across MULTIPLE workspaces
 //     with no per-workspace membership; a regular workspace_editor works for
 //     their own single workspace; everyone else is denied.
-//   - OTP flow: correct dummy code succeeds, wrong code fails, and the dummy
-//     nature is unmistakable in routes/field-auth.js.
+//   - OTP flow: a correct code succeeds, a wrong code fails, and the code is
+//     not in the login screen.
 //   - Telemetry auto-snapshot accuracy.
 //   - GPS validation genuinely REJECTS bad input at the API level.
 //   - Duplicate-submission safeguard actually prevents a double-post.
@@ -26,17 +26,15 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-// PMI: the placeholder OTP route is off unless FIELD_OTP_ENABLED (dev/test only).
-process.env.FIELD_OTP_ENABLED = 'true';
 const PHOTO_DIR = path.join(os.tmpdir(), 'beamos-fv-test-' + crypto.randomBytes(4).toString('hex'));
 fs.mkdirSync(PHOTO_DIR, { recursive: true });
 process.env.UPLOADS_DIR = PHOTO_DIR; // config.fieldVisitPhotosDir = <this>/field-visit-photos
 fs.mkdirSync(path.join(PHOTO_DIR, 'field-visit-photos'), { recursive: true });
 
-const config = require('../config');
 const { db } = require('../db/database');
 const { generateToken } = require('../middleware/auth');
 const { startInProcessApp } = require('./helpers/inprocess-app');
+const otp = require('./helpers/otp');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
 
 const P = `fv-${randTag()}`;
@@ -59,7 +57,7 @@ let app;
 const userIds = [];
 const U = {};
 const T = {};
-const savedFlag = config.fieldOtpEnabled;
+let restoreOtp;
 
 async function mkUser(key, { role = 'user', phone = null } = {}) {
   const uid = id(key);
@@ -73,7 +71,7 @@ async function mkUser(key, { role = 'user', phone = null } = {}) {
 test.before(async () => {
   app = await startInProcessApp({ only: ['/api/workspaces'] });
   app.app.use('/api/field-auth', require('../routes/field-auth'));
-  config.fieldOtpEnabled = true;
+  restoreOtp = otp.useDummyOtp([TECH_PHONE]);
   const run = (sql, ...p) => app.db.prepare(sql).run(...p);
   const taken = await app.db.prepare('SELECT COUNT(*) AS n FROM users WHERE phone IN (?, ?, ?)').get(TECH_PHONE, `+1${EDITOR_NUM}`, UNKNOWN_PHONE);
   assert.equal(Number(taken.n), 0, 'the test phones are unused');
@@ -117,7 +115,7 @@ test.before(async () => {
 test.after(async () => {
   try {
     if (app) {
-      config.fieldOtpEnabled = savedFlag;
+      restoreOtp();
       // Members first, org owners last: an owner is deletable only once its org's
       // other members (here the technician) are gone.
       const owners = [U['owner-a'], U.nobody];
@@ -325,16 +323,11 @@ test('concurrent identical POSTs with the same client_visit_uuid still yield ONE
 
 // ============================ OTP FLOW ============================
 
-const DUMMY_CODE = '000999';
-
-test('OTP: correct dummy code issues a working BeamOS session token', async () => {
-  const send = await call('POST', '/api/field-auth/send-otp', null, { phone: TECH_PHONE_TYPED });
-  assert.equal(send.status, 200);
-  assert.deepEqual(await send.json(), { sent: true });
-
-  const verify = await call('POST', '/api/field-auth/verify-otp', null, { phone: TECH_PHONE, code: DUMMY_CODE });
-  assert.equal(verify.status, 200);
-  const out = await verify.json();
+test('OTP: a correct code issues a working BeamOS session token', async () => {
+  await otp.markVerified(app.db, U.tech);
+  const verify = await otp.otpSignIn(app, TECH_PHONE_TYPED, { field: true });
+  assert.equal(verify.status, 200, verify.text);
+  const out = verify.body;
   assert.ok(out.token, 'token issued');
   assert.equal(out.user.id, U.tech);
 
@@ -343,21 +336,13 @@ test('OTP: correct dummy code issues a working BeamOS session token', async () =
   assert.equal(c.status, 201);
 });
 
-test('OTP: wrong code and unknown phone both fail with 401', async () => {
-  assert.equal((await call('POST', '/api/field-auth/verify-otp', null, { phone: TECH_PHONE, code: '000000' })).status, 401);
-  // the PREVIOUS dummy code (123456) must now be rejected
-  assert.equal((await call('POST', '/api/field-auth/verify-otp', null, { phone: TECH_PHONE, code: '123456' })).status, 401);
-  assert.equal((await call('POST', '/api/field-auth/verify-otp', null, { phone: UNKNOWN_PHONE, code: DUMMY_CODE })).status, 401);
-  assert.equal((await call('POST', '/api/field-auth/verify-otp', null, { phone: 'not-a-phone', code: DUMMY_CODE })).status, 400);
-});
-
-test('OTP: the placeholder/dummy nature is unmistakable in the source', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'routes', 'field-auth.js'), 'utf8');
-  assert.match(src, /PLACEHOLDER/);
-  assert.match(src, /NOT PRODUCTION-READY/i);
-  assert.match(src, /DUMMY_OTP_CODE\s*=\s*'000999'/);
-  // the "send" path does not actually send anything - it logs
-  assert.match(src, /no SMS sent|logs the fixed dummy code|console\.warn/);
+test('OTP: wrong code and unknown phone both fail with 401; an invalid number with 400', async () => {
+  const wrong = await otp.otpSignIn(app, TECH_PHONE, { field: true, code: otp.WRONG });
+  const unknown = await otp.otpSignIn(app, UNKNOWN_PHONE, { field: true });
+  assert.equal(wrong.status, 401);
+  assert.equal(unknown.status, 401);
+  assert.equal(unknown.text, wrong.text);
+  assert.equal((await otp.otpSignIn(app, 'not-a-phone', { field: true })).status, 400);
 });
 
 test('OTP: the dummy code is NOT shown anywhere in the login UI', () => {

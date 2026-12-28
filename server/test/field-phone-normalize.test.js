@@ -16,8 +16,6 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 
 process.env.FIELD_AUTH_DEFAULT_CC = '91';
-// PMI: the placeholder OTP route is off unless FIELD_OTP_ENABLED (dev/test only).
-process.env.FIELD_OTP_ENABLED = 'true';
 
 // ---------------- pure unit: normalizePhone ----------------
 const { normalizePhone } = require('../lib/field-phone');
@@ -62,10 +60,10 @@ test('the CC is configurable per call', () => {
 });
 
 // ---------------- integration: write path + login lookup ----------------
-const config = require('../config');
 const { db } = require('../db/database');
 const { generateToken } = require('../middleware/auth');
 const { startInProcessApp } = require('./helpers/inprocess-app');
+const otp = require('./helpers/otp');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
 
 const P = `fpn-${randTag()}`;
@@ -82,7 +80,7 @@ let app;
 let tech;
 let techTok;
 const userIds = [];
-const savedFlag = config.fieldOtpEnabled;
+let restoreOtp;
 
 async function mkUser(suffix, phone = null) {
   const id = `${P}-${suffix}`;
@@ -96,7 +94,7 @@ async function mkUser(suffix, phone = null) {
 test.before(async () => {
   app = await startInProcessApp({ only: [] }); // /api/auth
   app.app.use('/api/field-auth', require('../routes/field-auth'));
-  config.fieldOtpEnabled = true;
+  restoreOtp = otp.useDummyOtp([E164]);
   // Precondition: nobody else in the shared test DB holds these numbers.
   const taken = await app.db.prepare('SELECT COUNT(*) AS n FROM users WHERE phone IN (?, ?)').get(E164, `+91${OTHER_NSN}`);
   assert.equal(Number(taken.n), 0, 'the random test phones are unused');
@@ -115,7 +113,7 @@ test.before(async () => {
 test.after(async () => {
   try {
     if (app) {
-      config.fieldOtpEnabled = savedFlag;
+      restoreOtp();
       // Newest first: the org owner is deletable once the tech's membership is gone.
       await cleanupUsers(app.db, [...userIds].reverse());
     }
@@ -140,10 +138,11 @@ test('write path: PUT /api/auth/me stores the phone CANONICALIZED, not as typed'
 });
 
 test('login then works with EVERY format, because both sides canonicalized', async () => {
+  await otp.markVerified(app.db, tech.id);
   for (const fmt of FORMATS) {
-    const v = await call('POST', '/api/field-auth/verify-otp', null, { phone: fmt, code: '000999' });
+    const v = await otp.otpSignIn(app, fmt, { field: true });
     assert.equal(v.status, 200, `login with "${fmt}" should succeed`);
-    assert.equal((await v.json()).user.id, tech.id);
+    assert.equal(v.body.user.id, tech.id);
   }
 });
 
