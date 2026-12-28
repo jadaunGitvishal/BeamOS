@@ -10,6 +10,7 @@
 const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { emailCode } = require('./helpers/pii-rows');
 const { startInProcessApp } = require('./helpers/inprocess-app');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
 
@@ -32,7 +33,7 @@ test('admin can GET /api/billing/usage; returns a current-month report', async (
   const r0 = await (await fetch(base + '/api/auth/register', reg({ phone: testPhone(), email, password: 'Passw0rd123' }))).json();
   created.userIds.push(r0.user.id);
   const tok = r0.token;
-  await db.prepare("UPDATE users SET role = 'platform_admin' WHERE email = ?").run(email);
+  await db.prepare("UPDATE users SET role = 'platform_admin' WHERE email_lookup = ?").run(emailCode(email));
 
   const r = await fetch(base + '/api/billing/usage', auth(tok));
   assert.equal(r.status, 200);

@@ -22,6 +22,7 @@ process.env.MYSQL_DATABASE = DB_NAME;
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const mysql = require('mysql2/promise');
 const config = require('../config');
 const mysqlTls = require('../lib/mysql-tls');
@@ -85,8 +86,7 @@ async function mkUser(role, { deactivated = false, scimMember = false } = {}) {
   n += 1;
   const id = `u${n}-${crypto.randomBytes(3).toString('hex')}`;
   const email = `${id}@x.local`;
-  await db.prepare("INSERT INTO users (id, email, name, password_hash, auth_provider, role, deactivated_at) VALUES (?, ?, ?, NULL, 'local', ?, ?)")
-    .run(id, email, id, role, deactivated ? Math.floor(Date.now() / 1000) : null);
+  await insertUser(db, { id, email, name: id, password_hash: null, auth_provider: 'local', role, deactivated_at: deactivated ? Math.floor(Date.now() / 1000) : null });
   if (scimMember) await db.prepare("INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, 'org_admin')").run(ORG, id);
   return { id, email, token: generateToken({ id, email, role }, null) };
 }

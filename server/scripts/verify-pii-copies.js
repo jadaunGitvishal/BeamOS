@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// Checks every encrypted copy of personal data (docs/encryption.md, section 4d): decrypts
-// it, compares it with the readable value, and works out the lookup codes again.
+// Checks all personal data (docs/encryption.md, section 4d): decrypts every value and works
+// out every lookup code again from it. On an older database that still has the readable
+// columns, it also compares every value with the readable one.
 //
 //   node scripts/verify-pii-copies.js
 //
-// Read-only. Prints counts and row IDs only. Exit code 0: every copy is there and right.
+// Read-only. Prints counts and row IDs only. Exit code 0: every value is there and right.
 // 1: something is missing, different or unreadable, or the check couldn't run.
 
 const { verifyCopies } = require('../lib/pii-copies');
@@ -27,7 +28,9 @@ async function main() {
       console.error(`FAILED: ${r.bad} problem(s).`);
       return 1;
     }
-    console.log('OK: every copy is there and matches.');
+    console.log('OK: every encrypted value and lookup code is right.');
+    const left = Object.entries(r.readable).flatMap(([t, columns]) => columns.map((c) => `${t}.${c}`));
+    if (left.length) console.log(`Still readable, compared and equal: ${left.join(', ')}. Next: scripts/remove-readable-pii.js`);
     return 0;
   } finally {
     await db.close();

@@ -21,6 +21,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, phoneCode } = require('./helpers/pii-rows');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -61,8 +62,7 @@ let restoreOtp;
 
 async function mkUser(key, { role = 'user', phone = null } = {}) {
   const uid = id(key);
-  await app.db.prepare("INSERT INTO users (id, email, name, password_hash, auth_provider, role, phone) VALUES (?, ?, ?, NULL, 'local', ?, ?)")
-    .run(uid, `${uid}@t.test`, uid, role, phone);
+  await insertUser(app.db, { id: uid, email: `${uid}@t.test`, name: uid, password_hash: null, auth_provider: 'local', role, phone });
   userIds.push(uid);
   U[key] = uid;
   T[key] = generateToken({ id: uid, email: `${uid}@t.test`, role }, null);
@@ -73,7 +73,7 @@ test.before(async () => {
   app.app.use('/api/field-auth', require('../routes/field-auth'));
   restoreOtp = otp.useDummyOtp([TECH_PHONE]);
   const run = (sql, ...p) => app.db.prepare(sql).run(...p);
-  const taken = await app.db.prepare('SELECT COUNT(*) AS n FROM users WHERE phone IN (?, ?, ?)').get(TECH_PHONE, `+1${EDITOR_NUM}`, UNKNOWN_PHONE);
+  const taken = await app.db.prepare('SELECT COUNT(*) AS n FROM users WHERE phone_lookup IN (?, ?, ?)').get(...[TECH_PHONE, `+1${EDITOR_NUM}`, UNKNOWN_PHONE].map(phoneCode));
   assert.equal(Number(taken.n), 0, 'the test phones are unused');
 
   // Org A: two workspaces (a1, a2). Org B: one workspace (b1).

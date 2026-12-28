@@ -514,7 +514,9 @@ system**:
 | `users.totp_secret_enc` | `users` | A user's TOTP MFA secret ([`server/lib/totp.js`](../server/lib/totp.js)) — stored reversibly (not hashed like a password) because the server must recompute the current code to verify a login, which a one-way hash can't support |
 
 Everything else in the database — device names, content metadata, ticket
-text, activity logs, usernames, emails — is stored as plain columns.
+text, activity logs — is stored as plain columns, except users' names,
+emails and phone numbers, which have their own keys
+([encryption.md](encryption.md) §4d).
 Passwords are `bcrypt`-hashed (one-way, not `secretbox`, since nothing ever
 needs to recover the original password). **There is no general
 column-level or row-level encryption across tenant data**, and no per-tenant

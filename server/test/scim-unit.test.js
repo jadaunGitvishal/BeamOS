@@ -17,6 +17,7 @@ process.env.MYSQL_DATABASE = DB_NAME;
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, emailCode } = require('./helpers/pii-rows');
 const mysql = require('mysql2/promise');
 const config = require('../config');
 const mysqlTls = require('../lib/mysql-tls');
@@ -53,10 +54,10 @@ test.after(async () => {
 
 test('assertNotLastPlatformAdmin: refuses to deactivate the only active platform admin; allows it once another exists', async () => {
   await db.exec('DELETE FROM users');
-  const user = "INSERT INTO users (id, email, name, role, deactivated_at) VALUES (?, ?, ?, ?, ?)";
-  await db.prepare(user).run('a1', 'a1@x', 'a1', 'platform_admin', null);
-  await db.prepare(user).run('u1', 'u1@x', 'u1', 'user', null);
-  await db.prepare(user).run('a2', 'a2@x', 'a2', 'platform_admin', 123);
+  const user = (id, email, name, role, deactivated_at) => insertUser(db, { id, email, name, role, deactivated_at });
+  await user('a1', 'a1@x', 'a1', 'platform_admin', null);
+  await user('u1', 'u1@x', 'u1', 'user', null);
+  await user('a2', 'a2@x', 'a2', 'platform_admin', 123);
   const a1 = { id: 'a1', role: 'platform_admin', deactivated_at: null };
   await assert.rejects(() => assertNotLastPlatformAdmin(a1), (e) => e.status === 403 && /last active platform admin/.test(e.message));
   // a deactivated admin (a2) doesn't count as "another"
@@ -80,7 +81,7 @@ test('splitAnd: splits on top-level "and" only (not inside quotes or [] value fi
 });
 
 test('compileFilter: lowercases userName, keeps externalId exact, rejects or/other operators', () => {
-  assert.deepEqual(compileFilter('userName eq "Bob@X.com"'), { where: ['u.email = ?'], params: ['bob@x.com'] });
+  assert.deepEqual(compileFilter('userName eq "Bob@X.com"'), { where: ['u.email_lookup = ?'], params: [emailCode('bob@x.com')] });
   assert.deepEqual(compileFilter('externalId eq JYoung'), { where: ['u.scim_external_id = ?'], params: ['JYoung'] });
   assert.throws(() => compileFilter('userName sw "b"'), (e) => e.scimType === 'invalidFilter');
   assert.throws(() => compileFilter('userName eq "a" or userName eq "b"'), (e) => e.scimType === 'invalidFilter');

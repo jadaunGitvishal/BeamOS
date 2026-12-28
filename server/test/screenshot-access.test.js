@@ -16,6 +16,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -40,7 +41,7 @@ const D = {};
 async function mkUser(key) {
   const id = `${P}-${key}-${randTag()}`;
   const email = `${id}@x.local`;
-  await db.prepare("INSERT INTO users (id, email, name, password_hash, auth_provider, role) VALUES (?, ?, ?, 'x', 'local', 'user')").run(id, email, id);
+  await insertUser(db, { id, email, name: id, password_hash: 'x', auth_provider: 'local', role: 'user' });
   userIds.push(id);
   U[key] = { id, email, token: generateToken({ id, email, role: 'user' }, null, { authMethod: 'password' }) };
   return U[key];

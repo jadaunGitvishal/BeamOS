@@ -27,6 +27,7 @@ const failHook = require('./helpers/fail-audit-in-tx'); // before services/activ
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, usersWhereEmail, emailCode } = require('./helpers/pii-rows');
 const https = require('node:https');
 const crypto = require('node:crypto');
 const { PassThrough } = require('node:stream');
@@ -145,7 +146,7 @@ test.after(async () => {
       await app.db.prepare('DELETE FROM entra_role_mappings WHERE organization_id = ?').run(F.orgId);
       await app.db.prepare('DELETE FROM scim_tokens WHERE organization_id = ?').run(F.orgId);
       // Every account this file made (directly or through a route) has the P prefix.
-      const ids = (await app.db.prepare('SELECT id FROM users WHERE email LIKE ? ORDER BY created_at, id').all(`${P}%`)).map((r) => r.id);
+      const ids = (await usersWhereEmail(app.db, (e) => e.startsWith(P))).sort((a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : 1)).map((r) => r.id);
       // Newest first: an org owner is deletable only once its other members are gone.
       await cleanupUsers(app.db, ids.reverse());
     }
@@ -163,9 +164,7 @@ const newEmail = (tag) => `${P}-${tag}-${randTag()}@x.local`;
 async function mkUser({ role = 'user', password = PW, provider = 'local' } = {}) {
   const id = `${P}-${randTag()}`;
   const email = `${id}@x.local`;
-  await app.db.prepare(
-    `INSERT INTO users (id, email, name, password_hash, auth_provider, role, plan_id) VALUES (?, ?, ?, ?, ?, ?, 'enterprise')`,
-  ).run(id, email, id, password ? bcrypt.hashSync(password, 4) : null, provider, role);
+  await insertUser(app.db, { id, email, name: id, password_hash: password ? bcrypt.hashSync(password, 4) : null, auth_provider: provider, role, plan_id: 'enterprise' });
   return { id, email, role, token: generateToken({ id, email, role }, null) };
 }
 async function call(method, path, token, body, headers = {}) {
@@ -194,7 +193,7 @@ async function oneRow(since, action) {
 async function snapshot(emails) {
   const q = (sql, ...p) => app.db.prepare(sql).all(...p);
   const ph = emails.map(() => '?').join(',');
-  const users = emails.length ? await q(`SELECT id, email, role, auth_provider, provider_id, deactivated_at FROM users WHERE email IN (${ph}) ORDER BY email`, ...emails) : [];
+  const users = emails.length ? await q(`SELECT id, email_enc, email_lookup, role, auth_provider, provider_id, deactivated_at FROM users WHERE email_lookup IN (${ph}) ORDER BY email_lookup`, ...emails.map(emailCode)) : [];
   const ids = users.map((u) => u.id);
   const iph = ids.map(() => '?').join(',');
   return JSON.stringify({
@@ -248,7 +247,7 @@ test('race: 8 concurrent registrations of one email -> one 201, seven 409 (no 50
   const since = await maxAuditId(app.db);
   const results = await Promise.all(Array.from({ length: 8 }, () => call('POST', '/api/auth/register', null, { phone: testPhone(), email, password: PW, createOrg: false })));
   assert.deepEqual(results.map((r) => r.status).sort(), [201, 409, 409, 409, 409, 409, 409, 409], results.map((r) => `${r.status} ${r.text}`).join(' | '));
-  assert.equal((await app.db.prepare('SELECT COUNT(*) AS n FROM users WHERE email = ?').get(email)).n, 1);
+  assert.equal((await app.db.prepare('SELECT COUNT(*) AS n FROM users WHERE email_lookup = ?').get(emailCode(email))).n, 1);
   assert.equal((await rowsOf(since, 'user_registered')).filter((r) => r.details.startsWith(`email: ${email},`)).length, 1);
 });
 
@@ -414,7 +413,7 @@ test('SCIM reactivation (PATCH active: true): audit failure -> 503 (SCIM shape),
   assert.equal(ok.json.active, true);
   const row = await oneRow(since, 'user:reactivated');
   assert.equal(row.details, `${email} (via scim)`);
-  assert.equal((await app.db.prepare('SELECT deactivated_at FROM users WHERE email = ?').get(email)).deactivated_at, null);
+  assert.equal((await app.db.prepare('SELECT deactivated_at FROM users WHERE email_lookup = ?').get(emailCode(email))).deactivated_at, null);
 });
 
 test('personal org minted at sign-in (existing account, no workspace): audit failure -> 503, no org; next sign-in -> org + one personal_org_created row', async () => {

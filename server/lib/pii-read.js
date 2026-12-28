@@ -1,16 +1,15 @@
 'use strict';
 
-// Reading personal data (docs/encryption.md, section 4d). With PII keys set, every read goes
-// through this module and uses only the encrypted copies and the lookup codes; without
-// keys, the readable columns, as before. The columns are in lib/pii-fields.js.
+// Reading personal data (docs/encryption.md, section 4d): every read goes through this
+// module, from the encrypted columns and the lookup codes. They are in lib/pii-fields.js.
 //
 //   const rows = open(await db.prepare(
 //     `SELECT o.id, ${pick('users', 'u', ['name', ['email', 'owner_email']])} FROM ...`).all());
 //   const by = where('users.email', email);
 //   openRow('users', await db.prepare(`SELECT * FROM users WHERE ${by.sql}`).get(by.param));
 //
-// A copy that is missing or can't be decrypted never falls back to the readable value:
-// the value becomes UNAVAILABLE, and only the table, column and row ID are logged. Code
+// A value that is missing or can't be decrypted becomes UNAVAILABLE, and only the table,
+// column and row ID are logged. Code
 // that can't work without the value uses needReadable() (a clear 503), text for the audit
 // log uses nameFor(), and mail goes only to recipients().
 //
@@ -42,13 +41,13 @@ function report(table, column, id, reason) {
   console.error(`[pii] ${contextOf(table, column)} of row ${id} can't be read: ${reason}`);
 }
 
-// One value from its copy. code: the stored lookup code, for a column that has one.
+// One value. enc: what is stored. code: the stored lookup code, for a column that has one.
 function reveal(pii, table, column, id, enc, code) {
   const field = FIELDS[table][column], shown = field.silent ? null : UNAVAILABLE;
   if (isBlank(enc)) {
-    // A required value, or one with a lookup code, must have a copy.
+    // A required value, or one with a lookup code, must be there.
     if (!field.required && isBlank(code)) return null;
-    report(table, column, id, 'the encrypted copy is missing');
+    report(table, column, id, 'the encrypted value is missing');
     return shown;
   }
   try {
@@ -63,22 +62,20 @@ function reveal(pii, table, column, id, enc, code) {
 // ---- SQL ------------------------------------------------------------------
 
 // The columns of `table` for a SELECT list; alias '' for none. columns: 'email' or
-// ['email', 'owner_email'] (AS). With keys the names say what they are, for open().
+// ['email', 'owner_email'] (AS). The names say what they are, for open().
 const HELPER = '_pii:';
 function pick(table, alias, columns) {
   const at = alias ? `${alias}.` : '';
-  const { configured } = piiCrypto();
   const out = [];
   for (const c of columns) {
     const [column, as] = Array.isArray(c) ? c : [c, c];
     const field = FIELDS[table][column];
     if (!field) throw new Error(`${contextOf(table, column)} is not in lib/pii-fields.js`);
-    if (!configured) { out.push(`${at}${column}${as === column ? '' : ` AS ${as}`}`); continue; }
     const helper = (kind) => `\`${HELPER}${kind}:${alias}:${table}:${column}:${as}\``;
     out.push(`${at}${encOf(column)} AS ${helper('enc')}`);
     if (field.lookup) out.push(`${at}${lookupOf(column)} AS ${helper('code')}`);
   }
-  if (configured) out.push(`${at}id AS \`${HELPER}id:${alias}\``);
+  out.push(`${at}id AS \`${HELPER}id:${alias}\``);
   return out.join(', ');
 }
 
@@ -87,11 +84,9 @@ function pick(table, alias, columns) {
 function where(field, value, alias = '') {
   const [table, column] = field.split('.');
   const at = alias ? `${alias}.` : '';
-  const pii = piiCrypto();
-  if (!pii.configured) return { sql: `${at}${column} = ?`, param: value };
   let code = null;
   try {
-    code = pii.lookup(value, FIELDS[table][column].lookup);
+    code = piiCrypto().lookup(value, FIELDS[table][column].lookup);
   } catch (e) {
     if (!(e instanceof PiiCryptoError) || e.code !== 'PII_BAD_INPUT') throw e;
   }
@@ -121,12 +116,10 @@ function open(rows) {
   return Array.isArray(rows) ? rows.map(openOne) : openOne(rows);
 }
 
-// A row read with SELECT *: the readable values are replaced, the copies removed.
+// A row read with SELECT *, with the values under their own names and without the encrypted columns.
 function openRow(table, row) {
   if (!row) return row;
-  const pii = piiCrypto();
-  if (!pii.configured) return row;
-  const out = withoutCopies(row);
+  const pii = piiCrypto(), out = withoutCopies(row);
   for (const [column, field] of Object.entries(FIELDS[table])) {
     out[column] = reveal(pii, table, column, row.id, row[encOf(column)], field.lookup && row[lookupOf(column)]);
   }

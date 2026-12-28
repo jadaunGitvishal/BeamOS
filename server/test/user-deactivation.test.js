@@ -15,6 +15,7 @@
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { updateUser } = require('./helpers/pii-rows');
 const http = require('node:http');
 const https = require('node:https');
 const crypto = require('node:crypto');
@@ -142,7 +143,7 @@ test('API token (st_): acts AS its owner, so it dies with the owner\'s deactivat
 test('field-tech OTP login: a deactivated technician gets 403 (after the code check), not a session', async () => {
   const u = await register();
   const phone = `+9199${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`;
-  await app.db.prepare('UPDATE users SET phone = ? WHERE id = ?').run(phone, u.id);
+  await updateUser(app.db, u.id, { phone });
   await otp.markVerified(app.db, u.id);
   otp.allowNumber(phone);
   // Turn the registered owner into a technician (the org

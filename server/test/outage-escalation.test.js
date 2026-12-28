@@ -9,6 +9,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, sqliteColumns, openRow } = require('./helpers/pii-rows');
 const Database = require('better-sqlite3');
 
 process.env.JWT_SECRET = 'test-secret-outage-escalation';
@@ -16,7 +17,7 @@ process.env.JWT_SECRET = 'test-secret-outage-escalation';
 const db = new Database(':memory:');
 db.exec(`
   CREATE TABLE users (
-    id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT DEFAULT '',
+    id TEXT PRIMARY KEY, ${sqliteColumns('users')},
     role TEXT NOT NULL DEFAULT 'user'
   );
   CREATE TABLE organizations (id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_user_id TEXT NOT NULL);
@@ -35,7 +36,7 @@ db.exec(`
   CREATE TABLE app_settings (\`key\` TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER DEFAULT 0);
   CREATE TABLE outage_escalations (
     id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
-    outage_start INTEGER NOT NULL, alerted_at INTEGER NOT NULL DEFAULT 0, recipient_email TEXT NOT NULL,
+    outage_start INTEGER NOT NULL, alerted_at INTEGER NOT NULL DEFAULT 0, recipient_email_enc TEXT NOT NULL,
     UNIQUE (device_id, outage_start)
   );
   -- Phase 4 Stage B: the escalation tick now also drives the SLA-breach ticket
@@ -64,7 +65,7 @@ db.prepare("INSERT INTO workspaces (id, organization_id, name) VALUES ('ws-other
 db.prepare("INSERT INTO workspaces (id, organization_id, name) VALUES ('ws-empty', 'org', 'No Admins WS')").run();
 
 const user = (id, email) =>
-  db.prepare("INSERT INTO users (id, email, name, role) VALUES (?, ?, ?, 'user')").run(id, email, id);
+  insertUser(db, { id, email, name: id, role: 'user' });
 user('u-admin', 'admin@corp.test');
 user('u-admin2', 'admin2@corp.test');
 user('u-editor', 'editor@corp.test');
@@ -125,7 +126,7 @@ test('first tick: exactly one alert fires for the breaching device, emailed to b
   const row = db.prepare("SELECT * FROM outage_escalations WHERE device_id = 'dev1'").get();
   assert.equal(row.outage_start, NOW - 9 * H);
   assert.equal(row.workspace_id, 'ws');
-  assert.equal(row.recipient_email, 'admin@corp.test, admin2@corp.test');
+  assert.equal(openRow('outage_escalations', row).recipient_email, 'admin@corp.test, admin2@corp.test');
 
   // emailed to BOTH admins, nobody else
   const to = calls.map((c) => c.to).sort();

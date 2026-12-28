@@ -18,6 +18,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, userById } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const { initDb, db } = require('../db/database');
 const { hashToken } = require('../middleware/apiToken');
@@ -37,7 +38,7 @@ const extraRows = { devices: [], content: [] };
 async function mkUser(role = 'user') {
   const id = `${P}-${randTag()}`;
   const email = `${id}@x.local`;
-  await db.prepare("INSERT INTO users (id, email, name, auth_provider, role) VALUES (?, ?, ?, 'microsoft', ?)").run(id, email, id, role);
+  await insertUser(db, { id, email, name: id, auth_provider: 'microsoft', role });
   userIds.push(id);
   return { id, email };
 }
@@ -59,7 +60,8 @@ const addWsMember = (wsId, u, role = 'workspace_editor') =>
 
 const isOrgMember = async (orgId, u) => !!(await db.prepare('SELECT 1 AS hit FROM organization_members WHERE organization_id = ? AND user_id = ?').get(orgId, u.id));
 const isWsMember = async (wsId, u) => !!(await db.prepare('SELECT 1 AS hit FROM workspace_members WHERE workspace_id = ? AND user_id = ?').get(wsId, u.id));
-const account = (u) => db.prepare('SELECT email, deactivated_at FROM users WHERE id = ?').get(u.id);
+const pickFields = (row, ...fields) => Object.fromEntries(fields.map((f) => [f, row[f]]));
+const account = async (u) => pickFields(await userById(db, u.id), 'email', 'deactivated_at');
 
 async function scim(method, path, body) {
   const headers = { authorization: `Bearer ${SCIM}` };
@@ -306,7 +308,7 @@ test('userName change: shared account or platform staff -> 400 mutability, and n
     ]);
     assert.equal(r.status, 400, r.text);
     assert.equal(r.json.scimType, 'mutability');
-    const row = await db.prepare('SELECT email, name, deactivated_at FROM users WHERE id = ?').get(u.id);
+    const row = pickFields(await userById(db, u.id), 'email', 'name', 'deactivated_at');
     assert.deepEqual(row, { email: u.email, name: u.id, deactivated_at: null });
     assert.equal(await isOrgMember(X.orgId, u), true, 'still a member');
   }
@@ -321,7 +323,7 @@ test('userName change: shared account or platform staff -> 400 mutability, and n
 // ===================== another organization's accounts =====================
 
 const snapshot = async (u, orgId) => ({
-  user: await db.prepare('SELECT email, name, deactivated_at, scim_user_name, scim_external_id FROM users WHERE id = ?').get(u.id),
+  user: pickFields(await userById(db, u.id), 'email', 'name', 'deactivated_at', 'scim_user_name', 'scim_external_id'),
   inOrg: await isOrgMember(orgId, u),
   inX: await isOrgMember(X.orgId, u),
 });
@@ -395,5 +397,5 @@ test('an account of this org alone can still be renamed', async () => {
   assert.equal((await post(u)).status, 201);
   const r = await patch(u, [{ op: 'replace', path: 'displayName', value: 'Renamed' }]);
   assert.equal(r.status, 200, r.text);
-  assert.equal((await db.prepare('SELECT name FROM users WHERE id = ?').get(u.id)).name, 'Renamed');
+  assert.equal((await userById(db, u.id)).name, 'Renamed');
 });

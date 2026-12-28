@@ -19,6 +19,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const http = require('node:http');
 const { Server } = require('socket.io');
 const ioClient = require('socket.io-client');
@@ -38,7 +39,7 @@ test.before(async () => {
   const run = (sql, ...p) => db.prepare(sql).run(...p);
   for (const uid of userIds) {
     const role = uid === U['u-platadmin'] ? 'platform_admin' : 'user';
-    await run("INSERT INTO users (id, email, name, password_hash, auth_provider, role) VALUES (?, ?, ?, NULL, 'local', ?)", uid, `${uid}@test.local`, uid, role);
+    await insertUser(db, { id: uid, email: `${uid}@test.local`, name: uid, password_hash: null, auth_provider: 'local', role });
   }
   await run("INSERT INTO organizations (id, name, owner_user_id, plan_id, subscription_status) VALUES (?, ?, ?, 'enterprise', 'active')", ID.org, `${P} Org`, OWNER);
   await run('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)', ID.ws, ID.org, 'WS One');

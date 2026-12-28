@@ -9,6 +9,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, sqliteColumns } = require('./helpers/pii-rows');
 const Database = require('better-sqlite3');
 
 process.env.JWT_SECRET = 'test-secret-ticket-escalation';
@@ -16,7 +17,7 @@ process.env.JWT_SECRET = 'test-secret-ticket-escalation';
 const db = new Database(':memory:');
 db.exec(`
   CREATE TABLE users (
-    id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT DEFAULT '',
+    id TEXT PRIMARY KEY, ${sqliteColumns('users')},
     role TEXT NOT NULL DEFAULT 'user'
   );
   CREATE TABLE organizations (id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_user_id TEXT NOT NULL);
@@ -38,7 +39,7 @@ db.exec(`
   );
   CREATE TABLE ticket_escalations (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
-    alerted_at INTEGER NOT NULL DEFAULT 0, recipient_email TEXT NOT NULL,
+    alerted_at INTEGER NOT NULL DEFAULT 0, recipient_email_enc TEXT NOT NULL,
     UNIQUE (ticket_id)
   );
 `);
@@ -54,7 +55,7 @@ db.prepare("INSERT INTO workspaces (id, organization_id, name) VALUES ('ws', 'or
 db.prepare("INSERT INTO workspaces (id, organization_id, name) VALUES ('ws-empty', 'org', 'No Admins WS')").run();
 
 const user = (id, email) =>
-  db.prepare("INSERT INTO users (id, email, name, role) VALUES (?, ?, ?, 'user')").run(id, email, id);
+  insertUser(db, { id, email, name: id, role: 'user' });
 user('u-admin', 'admin@corp.test');
 user('u-admin2', 'admin2@corp.test');
 user('u-editor', 'editor@corp.test');

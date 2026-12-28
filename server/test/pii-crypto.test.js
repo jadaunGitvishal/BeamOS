@@ -9,6 +9,7 @@ const { spawnSync } = require('child_process');
 const path = require('path');
 const { createPiiCrypto, parseSettings } = require('../lib/pii-crypto');
 const { generate } = require('../scripts/generate-pii-keys');
+const { TEST_ONLY_KEYS } = require('./helpers/pii-test-keys');
 
 const key = () => crypto.randomBytes(32);
 const b64 = (k) => k.toString('base64');
@@ -87,11 +88,20 @@ test('lookup codes: stable, normalised as at sign-in, separate per type and key'
   }
 });
 
-test('settings: hex and base64 are the same key; none set = not set up', () => {
+test('settings: hex and base64 are the same key; none set = refused', () => {
   assert.equal(make(`k1:${K1.toString('hex')}`, 'k1', LK.toString('base64url')).decrypt(pii.encrypt('v', CTX), CTX), 'v');
-  assert.equal(parseSettings({ encryptionKeys: '', activeKeyId: ' ', lookupKey: undefined }), null);
-  const none = createPiiCrypto(null);
-  for (const f of [() => none.encrypt('x', CTX), () => none.decrypt('x', CTX), () => none.lookup('a@b.com', 'email')]) assert.throws(f, code('PII_NOT_CONFIGURED'));
+  assert.throws(() => parseSettings({ encryptionKeys: '', activeKeyId: ' ', lookupKey: undefined }), code('PII_NOT_CONFIGURED'));
+});
+
+test('the keys of the tests are refused in production, in every form', () => {
+  const [id, hex] = TEST_ONLY_KEYS.PII_ENCRYPTION_KEYS.split(':'), lookup = TEST_ONLY_KEYS.PII_LOOKUP_KEY;
+  const parse = (e, a, l, production) => parseSettings({ encryptionKeys: e, activeKeyId: a, lookupKey: l }, [], { production });
+  parse(`${id}:${hex}`, id, lookup, false);
+  for (const text of [hex, Buffer.from(hex, 'hex').toString('base64')]) {
+    assert.throws(() => parse(`k1:${b64(K1)},k2:${text}`, 'k1', b64(LK), true), /PII_ENCRYPTION_KEYS entry 2 is a public test-only key/);
+  }
+  assert.throws(() => parse(`k1:${b64(K1)}`, 'k1', lookup, true), /PII_LOOKUP_KEY is a public test-only key/);
+  parse(`k1:${b64(K1)}`, 'k1', b64(LK), true);
 });
 
 test('bad settings are refused, naming the setting and never its value', () => {

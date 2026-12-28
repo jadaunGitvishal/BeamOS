@@ -21,6 +21,7 @@
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { openRow } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const mysql = require('mysql2/promise');
 const config = require('../config');
@@ -90,7 +91,7 @@ test('8 concurrent first registrations on an empty install -> exactly ONE platfo
     // Every account audited once, and the row's role matches the account's.
     const [rows] = await conn.query("SELECT user_id, details FROM activity_log WHERE action = 'user_registered'");
     assert.equal(rows.length, 8);
-    const [users] = await conn.query('SELECT id, email, role FROM users');
+    const users = (await conn.query('SELECT * FROM users'))[0].map((u) => openRow('users', u));
     for (const u of users) {
       const mine = rows.filter((r) => r.user_id === u.id);
       assert.equal(mine.length, 1, u.email);

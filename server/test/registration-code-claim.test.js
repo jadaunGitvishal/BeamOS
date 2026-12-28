@@ -17,6 +17,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 
 const { db, initDb } = require('../db/database');
@@ -76,8 +77,8 @@ let server, base;
 test.before(async () => {
   await initDb();
   // --- Seed ----------------------------------------------------------------
-  await db.prepare("INSERT INTO users (id, email, role) VALUES (?, ?, 'user'), (?, ?, 'user')")
-    .run(U_ADMIN, `${U_ADMIN.toLowerCase()}@a.test`, U_ADMIN_B, `${U_ADMIN_B.toLowerCase()}@b.test`);
+  await insertUser(db, { id: U_ADMIN, email: `${U_ADMIN.toLowerCase()}@a.test`, role: 'user' });
+  await insertUser(db, { id: U_ADMIN_B, email: `${U_ADMIN_B.toLowerCase()}@b.test`, role: 'user' });
   await db.prepare('INSERT INTO organizations (id, name, owner_user_id) VALUES (?, ?, ?), (?, ?, ?)')
     .run(id('org-a'), 'Org A', U_ADMIN, id('org-b'), 'Org B', U_ADMIN_B);
   await db.prepare('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?), (?, ?, ?)')

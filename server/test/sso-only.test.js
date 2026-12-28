@@ -125,7 +125,7 @@ const addOrgMember = (orgId, userId, role) =>
   app.db.prepare('INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, ?)').run(orgId, userId, role);
 const addWsMember = (wsId, userId, role) =>
   app.db.prepare('INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, ?)').run(wsId, userId, role);
-const userRow = (id) => app.db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+const userRow = (id) => require('./helpers/pii-rows').userById(app.db, id);
 const failedLogins = (email) =>
   app.db.prepare("SELECT details FROM activity_log WHERE action = 'auth:login_failed' AND details LIKE ? ORDER BY id").all(`${email} - %`);
 const login = (email, password = PASSWORD) => j('POST', '/api/auth/login', { body: { email, password } });

@@ -21,6 +21,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const sharp = require('sharp');
 const jsQR = require('jsqr');
 const { db } = require('../db/database');
@@ -54,7 +55,7 @@ test.before(async () => {
   const mk = async (key, role, wsId) => {
     const uid = id(key);
     const email = `${uid}@t.test`;
-    await run("INSERT INTO users (id, email, name, password_hash, auth_provider, role) VALUES (?, ?, ?, NULL, 'local', ?)", uid, email, uid, role);
+    await insertUser(app.db, { id: uid, email, name: uid, password_hash: null, auth_provider: 'local', role });
     userIds.push(uid);
     U[key] = uid;
     tok[key] = generateToken({ id: uid, email, role }, wsId);

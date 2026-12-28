@@ -99,7 +99,14 @@ npm install
 
 ````
 
-**Step 3 — Start the server:**
+**Step 3 — Make the keys for personal data:** names, emails and phone numbers are saved only
+encrypted, so the server needs three keys. Keep them in a safe place: a lost key means lost data.
+
+node scripts/generate-pii-keys.js key1
+
+**Step 4 — Start the server:** with the three `PII_*` settings from step 3 in the environment
+or in `server/.env`:
+
 MYSQL_PASSWORD=ChooseAStrongPassword SELF_HOSTED=true npm start
 
 
@@ -125,6 +132,7 @@ Schema is applied automatically on first boot — no manual migration commands.
 | `DISABLE_HOMEPAGE` | Redirect `/` straight to the app | false |
 | `APP_URL` | Your public URL | (none) |
 | `JWT_SECRET` | JWT signing key | (auto-generated) |
+| `PII_ENCRYPTION_KEYS`, `PII_ACTIVE_KEY_ID`, `PII_LOOKUP_KEY` | Keys for names, emails and phone numbers. Make them with `node scripts/generate-pii-keys.js <keyId>`. See [docs/encryption.md](docs/encryption.md) §4d | (none — must be set) |
 | `MYSQL_HOST` | MySQL server host | localhost |
 | `MYSQL_PORT` | MySQL server port | 3306 |
 | `MYSQL_USER` | MySQL username | beamos_user |
@@ -222,6 +230,8 @@ Environment=MYSQL_HOST=localhost
 Environment=MYSQL_USER=beamos_user
 Environment=MYSQL_PASSWORD=ChangeThisPassword
 Environment=MYSQL_DATABASE=beamos
+# Required too: PII_ENCRYPTION_KEYS, PII_ACTIVE_KEY_ID, PII_LOOKUP_KEY. Load them from a
+# secret store: docs/encryption.md, section 4d
 # Environment=DISABLE_REGISTRATION=true
 # Environment=APP_URL=https://signage.yourcompany.com
 
@@ -335,6 +345,8 @@ MYSQL_USER=beamos_user
 MYSQL_PASSWORD=your_password
 MYSQL_DATABASE=beamos
 APP_URL=https://localhost:3443
+
+and add the three `PII_*` lines that `node scripts/generate-pii-keys.js dev` prints.
 
 
 ## Project Structure

@@ -5,6 +5,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const https = require('node:https');
 const { PassThrough } = require('node:stream');
@@ -70,7 +71,7 @@ test('welcome, signup notice and activation nudge log the user ID', async (t) =>
   const self = config.selfHosted;
   t.after(() => { config.selfHosted = self; });
   config.selfHosted = false;
-  await db.prepare('INSERT INTO users (id, email, name, created_at) VALUES (?, ?, ?, UNIX_TIMESTAMP() - 5 * 86400)').run(id, address, 'Private Person');
+  await insertUser(db, { id, email: address, name: 'Private Person', created_at: Math.floor(Date.now() / 1000) - 5 * 86400 });
   sendSignupEmails({ id }, { headers: {}, socket: {} });
   for (let i = 0; i < 100 && !(await db.prepare('SELECT welcome_email_sent_at AS at FROM users WHERE id = ?').get(id)).at; i++) await new Promise((r) => setTimeout(r, 20));
   await runActivationNudgeSweep();

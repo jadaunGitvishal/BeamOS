@@ -1,83 +1,235 @@
 'use strict';
 
-// Personal data saved before the PII keys: the schema upgrade, lib/pii-copies.js, and the
-// scripts encrypt-existing-pii.js and verify-pii-copies.js. Uses its own database.
+// An older database, with readable personal data: the server refuses it, and
+// encrypt-existing-pii.js, verify-pii-copies.js and remove-readable-pii.js convert it.
+// Uses its own database.
 
 const crypto = require('node:crypto');
+// Before anything that reads the settings.
+process.env.MYSQL_DATABASE = `beamos_test_pii_${crypto.randomBytes(4).toString('hex')}`;
 const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { KEYS } = require('./helpers/pii-write-paths');
+const { TEST_ONLY_KEYS: KEYS } = require('./helpers/pii-test-keys');
+const { makeOldSchema, shapeOf } = require('./helpers/pii-old-schema');
+const { dumpText, findInDump, PII_TABLES } = require('./helpers/pii-dump');
 
-process.env.MYSQL_DATABASE = `beamos_test_pii_${crypto.randomBytes(4).toString('hex')}`;
-Object.assign(process.env, KEYS);
 
+const bcrypt = require('bcryptjs');
 const mysql = require('mysql2/promise');
 const config = require('../config');
 const mysqlTls = require('../lib/mysql-tls');
 const { assertSafeTestDb } = require('../lib/test-db-guard');
 const { FIELDS, copyColumns, copyIndexes, write } = require('../lib/pii-fields');
 const { piiCrypto, createPiiCrypto, parseSettings } = require('../lib/pii-crypto');
-const { encryptExisting, verifyCopies } = require('../lib/pii-copies');
+const { readableColumns, encryptExisting, verifyCopies } = require('../lib/pii-copies');
+const { removeReadable, removalSql } = require('../scripts/remove-readable-pii');
 const { verifyAndRepairSchema } = require('../lib/schema-check');
 const { checkPiiKeys } = require('../lib/pii-key-check');
 const { startServer } = require('./helpers/spawn-server');
 
 const NAME = config.mysqlDatabase;
 const pii = piiCrypto();
+const PASSWORD = 'pii-test-pass-1';
+const backups = fs.mkdtempSync(path.join(os.tmpdir(), 'pii-backups-'));
+const options = () => ({
+  host: config.mysqlHost, port: config.mysqlPort, user: config.mysqlUser, password: config.mysqlPassword,
+  ...(config.mysqlSocketPath && { socketPath: config.mysqlSocketPath }), ssl: mysqlTls.mysqlSslOptions(config),
+});
 let admin, db;
-const run = (sql, ...p) => db.prepare(sql).run(...p);
-const row = (sql, ...p) => db.prepare(sql).get(...p);
+// A connection of its own for each statement: remove-readable-pii.js refuses while another
+// one is open. The pool (db) is first used after its tests.
+const query = async (sql, p = []) => {
+  const c = await mysql.createConnection({ ...options(), database: NAME });
+  try { return (await c.query(sql, p))[0]; } finally { await c.end(); }
+};
+const run = (sql, ...p) => query(sql, p);
+const row = async (sql, ...p) => (await query(sql, p))[0];
 const addUser = (id, email, phone = null, name = `Name ${id}`) => run('INSERT INTO users (id, email, phone, name, updated_at) VALUES (?, ?, ?, ?, 1000)', id, email, phone, name);
 const script = (name, args = [], env = {}) => {
-  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', name), ...args], { encoding: 'utf8', env: { ...process.env, ...env }, timeout: 60000 });
-  for (const secret of ['pii.test', 'Name ', '98765', KEYS.PII_LOOKUP_KEY, KEYS.PII_ENCRYPTION_KEYS.slice(3)]) assert.ok(!(r.stdout + r.stderr).includes(secret), `${name} prints a value`);
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', name), ...args], { encoding: 'utf8', env: { ...process.env, BACKUP_DIR: backups, ...env }, timeout: 60000 });
+  for (const secret of ['pii.test', 'Name ', '98765', KEYS.PII_LOOKUP_KEY, KEYS.PII_ENCRYPTION_KEYS.split(':')[1]]) assert.ok(!(r.stdout + r.stderr).includes(secret), `${name} prints a value`);
   return r;
 };
 
+const NONE = { PII_ENCRYPTION_KEYS: '', PII_ACTIVE_KEY_ID: '', PII_LOOKUP_KEY: '' };
+const refused = (r, why) => { assert.equal(r.status, 1, r.stdout); assert.match(r.stderr, why); };
+const recorded = async () => (await query('SELECT * FROM pii_key_checks')).length;
+const server = (expectExit = false) => startServer({ name: 'pii-old', env: KEYS, ...(expectExit && { expectExit }) });
+const verified = () => { const r = script('verify-pii-copies.js'); assert.equal(r.status, 0, r.stdout + r.stderr); return r.stdout; };
+const remove = (...args) => script('remove-readable-pii.js', args);
+const APPLY = ['--apply', `--database=${NAME}`];
+const left = () => readableColumns({ prepare: (sql) => ({ all: (...p) => query(sql, p) }) });
+let fresh;
+
 before(async () => {
   assertSafeTestDb({ database: NAME, user: config.mysqlUser });
-  admin = await mysql.createConnection({
-    host: config.mysqlHost, port: config.mysqlPort, user: config.mysqlUser, password: config.mysqlPassword,
-    ...(config.mysqlSocketPath && { socketPath: config.mysqlSocketPath }), ssl: mysqlTls.mysqlSslOptions(config),
-  });
+  admin = await mysql.createConnection(options());
   await admin.query(`CREATE DATABASE \`${NAME}\``);
-  const database = require('../db/database');
-  await database.initDb();
-  db = database.db;
+  // The real server makes the new database.
+  await (await server()).stop();
+  fresh = await shapeOf(query);
 });
 after(async () => {
   if (db) await db.close();
   await admin.query(`DROP DATABASE IF EXISTS \`${NAME}\``);
   await admin.end();
+  fs.rmSync(backups, { recursive: true, force: true });
 });
 
-test('the upgrade of an existing database gives the same columns and indexes as a new one, also after an interruption', async () => {
-  const shape = async () => {
-    const tables = Object.keys(FIELDS), marks = tables.map(() => '?').join(', ');
-    return {
-      columns: await db.prepare(`SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (${marks}) ORDER BY 1, 2`).all(...tables),
-      indexes: await db.prepare(`SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME, NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (${marks}) ORDER BY 1, 2, 3`).all(...tables),
+test('a new database has no readable column, and requires the encrypted ones', async () => {
+  assert.deepEqual(await left(), {});
+  const columns = Object.fromEntries(fresh.columns.map((c) => [`${c.TABLE_NAME}.${c.COLUMN_NAME}`, c.IS_NULLABLE]));
+  for (const t of Object.keys(FIELDS)) {
+    for (const c of copyColumns(t)) assert.equal(columns[`${t}.${c.column}`], c.required ? 'NO' : 'YES', `${t}.${c.column}`);
+  }
+  for (const i of ['uniq_users_email_lookup', 'uniq_users_phone_lookup']) assert.equal(Number(fresh.indexes.find((x) => x.INDEX_NAME === i).NON_UNIQUE), 0);
+});
+
+test('an old database, the whole way: refused, encrypted, verified, removed, started, signed in', async () => {
+  await makeOldSchema(query);
+  await query('DROP TABLE pii_key_checks');
+  await addUser('pre-1', 'pre1@pii.test', '+919876500001');
+  await addUser('pre-2', ' PRE1@pii.test');
+  await run('UPDATE users SET password_hash = ? WHERE id = ?', bcrypt.hashSync(PASSWORD, 4), 'pre-1');
+  await run("INSERT INTO organizations (id, name, owner_user_id) VALUES ('org', 'O', 'pre-1')");
+  await run("INSERT INTO workspaces (id, organization_id, name, billing_contact_email, billing_notes) VALUES ('ws', 'org', 'W', 'bill@pii.test', 'Call Billie')");
+  await run("INSERT INTO workspace_invites (id, workspace_id, email, invited_by, expires_at) VALUES ('inv', 'ws', 'inv@pii.test', 'pre-1', 1)");
+  for (const [t, columns, values] of [['outage_escalations', 'device_id, workspace_id, outage_start', "'d', 'ws', 1"], ['ticket_escalations', 'ticket_id, workspace_id', "'t', 'ws'"], ['warranty_alerts', 'device_id, workspace_id, warranty_expiry_date', "'d', 'ws', '2030-01-01'"]]) {
+    await run(`INSERT INTO ${t} (${columns}, recipient_email) VALUES (${values}, 'a@pii.test, b@pii.test')`);
+  }
+
+  // The server names the scripts, in order, and changes nothing.
+  const old = await shapeOf(query);
+  const said = await server(true);
+  assert.equal(said.code, 1);
+  assert.doesNotMatch(said.output, /listening on|applySchema|pii\.test|Name |98765/);
+  assert.match(said.output, new RegExp(`users\\.email, .*1\\. "node scripts/encrypt-existing-pii\\.js --apply"  2\\. "node scripts/verify-pii-copies\\.js"  3\\. "node scripts/remove-readable-pii\\.js --apply --database=${NAME}"`));
+  assert.deepEqual(await shapeOf(query), old);
+
+  // Counts first: nothing is written.
+  const dry = script('encrypt-existing-pii.js');
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /users: 2 row\(s\), 0 to encrypt\n[^]*skipped: 2\n/);
+  assert.deepEqual(await shapeOf(query), old);
+
+  // Two users with the same email: refused before the keys are recorded.
+  const clash = script('encrypt-existing-pii.js', ['--apply']);
+  assert.equal(clash.status, 1);
+  assert.match(clash.stdout, /same email or number as another user: pre-1, pre-2/);
+  assert.match(clash.stderr, /the keys are not recorded/);
+  assert.equal(await recorded(), 0);
+  refused(script('verify-pii-copies.js'), /has not recorded these PII keys yet/);
+  refused(remove(...APPLY), /has not recorded these PII keys yet/);
+  await run("UPDATE users SET email = 'pre2@pii.test' WHERE id = 'pre-2'");
+
+  const applied = script('encrypt-existing-pii.js', ['--apply']);
+  assert.equal(applied.status, 0, applied.stdout + applied.stderr);
+  assert.equal(await recorded(), 2);
+  assert.match(verified(), /Still readable, compared and equal: users\.email, .*Next: scripts\/remove-readable-pii\.js/);
+  assert.match((await server(true)).output, /still has readable personal data/);
+
+  // Dry run, then every reason to refuse. None of them removes anything.
+  const counts = remove();
+  assert.equal(counts.status, 0, counts.stderr);
+  assert.match(counts.stdout, /users: 2 row\(s\), to remove: email, name, phone, scim_user_name, avatar_url\n[^]*missing or wrong: 0\nOther connections to this database: 0\n/);
+  refused(remove('--apply'), /needs the exact name of the database/);
+  for (const name of [NAME.toUpperCase(), `${NAME} `, 'beamos', '']) refused(remove('--apply', `--database=${name}`), /needs the exact name of the database/);
+  refused(remove('--aply'), /Usage/);
+  refused(script('remove-readable-pii.js', APPLY, NONE), /are not set\. They are required/);
+  refused(script('remove-readable-pii.js', APPLY, { PII_LOOKUP_KEY: crypto.randomBytes(32).toString('hex') }), /PII_LOOKUP_KEY is not the key/);
+  const other = await mysql.createConnection({ ...options(), database: NAME });
+  assert.match(remove().stdout, /Other connections to this database: 1\n/);
+  refused(remove(...APPLY), /1 other connection\(s\) to this database\. Stop every BeamOS server/);
+  await other.end();
+  await run("UPDATE users SET name = 'Name changed' WHERE id = 'pre-2'");
+  refused(remove(...APPLY), /1 encrypted value\(s\) or lookup code\(s\) are missing or wrong \(users\.name_enc: 1 different\)/);
+  await run("UPDATE users SET name = 'Name pre-2' WHERE id = 'pre-2'");
+  refused(script('remove-readable-pii.js', [...APPLY, `--backup-dir=${path.join(backups, 'x')}`], { PATH: '', Path: '' }), /mysqldump/);
+  assert.equal(Object.keys(await left()).length, PII_TABLES.length, 'nothing was removed');
+  assert.deepEqual(fs.readdirSync(backups), ['x'], 'no backup was made before these refusals');
+
+  const readable = ['pre1@pii.test', 'pre2@pii.test', 'Name pre-1', 'Name pre-2', '9876500001', 'bill@pii.test', 'Call Billie', 'inv@pii.test', 'a@pii.test', 'b@pii.test'];
+  assert.equal(Object.values(findInDump(await dumpText(config), readable).found).flat().length, 14, 'the search finds them before the removal');
+  const done = remove(...APPLY);
+  assert.equal(done.status, 0, done.stdout + done.stderr);
+  assert.match(done.stdout, /STILL in:[^]*older database backup[^]*snapshots[^]*binary logs[^]*doesn't delete any/);
+  assert.equal(fs.readdirSync(backups).filter((f) => /^mysql-pre-pii-removal-[\d-]+\.sql\.gz$/.test(f)).length, 1);
+  assert.deepEqual(await shapeOf(query), fresh, 'the same tables as a new database');
+  assert.deepEqual(findInDump(await dumpText(config), readable).found, {}, 'a full mysqldump has none of them');
+  assert.match(verified(), /Checked \d+ row\(s\) with 11 value\(s\)\.\nOK/);
+
+  // Again: nothing to do.
+  assert.match(remove(...APPLY).stdout, /Nothing to remove/);
+  assert.match(script('encrypt-existing-pii.js', ['--apply']).stdout, /Nothing to do/);
+
+  const srv = await server();
+  try {
+    const post = async (body) => {
+      const res = await fetch(`${srv.base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      return { status: res.status, body: await res.json() };
     };
-  };
-  const fresh = await shape();
-  const names = fresh.columns.map((c) => `${c.TABLE_NAME}.${c.COLUMN_NAME}`);
-  for (const t of Object.keys(FIELDS)) for (const c of copyColumns(t)) assert.ok(names.includes(`${t}.${c.column}`), `${t}.${c.column}`);
+    const login = await post({ identifier: 'Pre1@pii.test', password: PASSWORD });
+    assert.equal(login.status, 200, JSON.stringify(login.body));
+    assert.deepEqual([login.body.user.email, login.body.user.name], ['pre1@pii.test', 'Name pre-1']);
+  } finally { await srv.stop(); }
+});
 
-  for (const t of Object.keys(FIELDS)) await db.exec(`ALTER TABLE ${t} ${copyColumns(t).map((c) => `DROP COLUMN ${c.column}`).join(', ')}`);
-  await addUser('old', 'old@pii.test');
-  const missing = [];
-  await verifyAndRepairSchema(db, { onMissing: (m) => missing.push(...m) });
-  assert.deepEqual(await shape(), fresh);
+test('an interrupted removal: the rest is untouched, the server refuses, running it again finishes it', async () => {
+  // Everything removed; put the readable columns back, with their values.
+  for (const t of ['outage_escalations', 'ticket_escalations', 'warranty_alerts', 'activity_log', 'workspace_invites', 'workspaces', 'organization_members', 'organizations', 'users']) await query(`DELETE FROM ${t}`);
+  await makeOldSchema(query);
+  await addUser('int-1', 'int1@pii.test', '+919876500011');
+  await run("INSERT INTO organizations (id, name, owner_user_id) VALUES ('org', 'O', 'int-1')");
+  await run("INSERT INTO workspaces (id, organization_id, name, billing_contact_email) VALUES ('ws', 'org', 'W', 'bill@pii.test')");
+  await run("INSERT INTO workspace_invites (id, workspace_id, email, invited_by, expires_at) VALUES ('inv', 'ws', 'inv@pii.test', 'int-1', 1)");
+  assert.equal(script('encrypt-existing-pii.js', ['--apply']).status, 0);
 
-  // Columns there, indexes not: only the indexes are added.
-  for (const t of Object.keys(FIELDS)) for (const i of copyIndexes(t)) await db.exec(`ALTER TABLE ${t} DROP INDEX ${i.name}`);
-  await verifyAndRepairSchema(db, { onMissing: (m) => missing.push(...m) });
-  assert.deepEqual(await shape(), fresh);
-  assert.deepEqual(missing, []);
-  assert.equal((await row("SELECT name, updated_at FROM users WHERE id = 'old'")).name, 'Name old');
-  await run('DELETE FROM users');
+  const database = require('../db/database');
+  const one = await database.connectOne();
+  let tables = 0;
+  await assert.rejects(removeReadable(one.db, pii, {
+    backup: async () => {}, log: () => {},
+    beforeTable: async () => { if (++tables > 2) throw new Error('power cut'); },
+  }), /power cut/);
+  await one.close();
+  assert.equal(Object.keys(await left()).length, PII_TABLES.length - 2);
+  assert.equal((await left()).users, undefined);
+  assert.match((await server(true)).output, /still has readable personal data \(columns team_invites\.email/);
+
+  // In between, the other two scripts leave what is done alone.
+  const values = await row("SELECT email_enc, name_enc, phone_enc FROM users WHERE id = 'int-1'");
+  verified();
+  assert.equal(script('encrypt-existing-pii.js', ['--apply']).status, 0);
+  assert.deepEqual(await row("SELECT email_enc, name_enc, phone_enc FROM users WHERE id = 'int-1'"), values);
+
+  const rest = remove(...APPLY);
+  assert.equal(rest.status, 0, rest.stdout + rest.stderr);
+  assert.match(rest.stdout, /users: 1 row\(s\), done already\n/);
+  assert.deepEqual(await shapeOf(query), fresh);
+  verified();
+  for (const t of PII_TABLES) assert.match(removalSql(t, ['x']), /, ALGORITHM=COPY$/);
+  for (const t of ['workspace_invites', 'workspaces', 'organizations', 'users']) await query(`DELETE FROM ${t}`);
+});
+
+test('verify without readable columns: damaged, moved, missing values and wrong codes are found', async () => {
+  for (const [id, phone] of [['v1', '+919876500021'], ['v2', '+919876500022'], ['v3', null], ['v4', '+919876500024'], ['v5', null]]) {
+    const w = write('users', { email: `${id}@pii.test`, name: `Name ${id}`, phone });
+    await run(`INSERT INTO users (id, ${w.columns}) VALUES (?, ${w.marks})`, id, ...w.values);
+  }
+  verified();
+  await run("UPDATE users SET name_enc = email_enc WHERE id = 'v1'");
+  await run("UPDATE users SET email_lookup = REPEAT('0', 64) WHERE id = 'v2'");
+  await run("UPDATE users SET email_enc = CONCAT(email_enc, 'x') WHERE id = 'v3'");
+  await run("UPDATE users SET phone_enc = NULL WHERE id = 'v4'");
+  await run("UPDATE users SET phone_lookup = REPEAT('1', 64) WHERE id = 'v5'");
+  const r = script('verify-pii-copies.js');
+  refused(r, /5 problem\(s\)/);
+  for (const line of ['users.name_enc: 1 unreadable. Row IDs: v1', 'users.email_lookup: 1 different. Row IDs: v2', 'users.email_enc: 1 unreadable. Row IDs: v3', 'users.phone_enc: 2 missing. Row IDs: v4, v5']) assert.ok(r.stdout.includes(line), r.stdout);
+  await query('DELETE FROM users');
 });
 
 test('the longest values fit, and long key IDs too', async () => {
@@ -95,60 +247,38 @@ test('the longest values fit, and long key IDs too', async () => {
     await run(`DELETE FROM ${t}`);
   }
   for (const t of ['workspaces', 'organizations', 'users']) await run(`DELETE FROM ${t}`);
-});
-
-test('a database from before the keys: the server refuses, the script prepares it, the server starts', async () => {
-  const recorded = async () => (await db.prepare('SELECT * FROM pii_key_checks').all()).length;
-  const start = (env = {}, expectExit = false) => startServer({ name: 'pii-prepare', env: { ...KEYS, ...env }, ...(expectExit && { expectExit }) });
-  for (const t of Object.keys(FIELDS)) await db.exec(`ALTER TABLE ${t} ${copyColumns(t).map((c) => `DROP COLUMN ${c.column}`).join(', ')}`);
-  await db.exec('DROP TABLE pii_key_checks');
-  await addUser('pre-1', 'pre1@pii.test', '+919876500001');
-  await addUser('pre-2', ' PRE1@pii.test');
-
-  // Counts first, on the old tables: nothing is written.
-  const dry = script('encrypt-existing-pii.js');
-  assert.equal(dry.status, 0, dry.stderr);
-  assert.match(dry.stdout, /users: 2 row\(s\), 0 need copies\n[^]*skipped: 2\n/);
-  assert.equal(await row("SELECT 1 AS hit FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'pii_key_checks'"), undefined);
-
-  // Two users with the same email: refused before the keys are recorded, so that a server
-  // without keys can still start to correct them.
-  const clash = script('encrypt-existing-pii.js', ['--apply']);
-  assert.equal(clash.status, 1);
-  assert.match(clash.stdout, /same email or number as another user: pre-1, pre-2/);
-  assert.match(clash.stderr, /the keys are not recorded/);
-  assert.equal(await recorded(), 0);
-  await run("UPDATE users SET email = 'pre2@pii.test' WHERE id = 'pre-2'");
-
-  const refused = await start({}, true);
-  assert.equal(refused.code, 1);
-  assert.doesNotMatch(refused.output, /listening on|pii\.test|Name |98765/);
-  assert.match(refused.output, /users\.email: 2, users\.name: 2, users\.phone: 1\)\. Run "node scripts\/encrypt-existing-pii\.js --apply"/);
-  assert.equal(await recorded(), 0, 'a refused server records nothing');
-
-  const applied = script('encrypt-existing-pii.js', ['--apply']);
-  assert.equal(applied.status, 0, applied.stdout + applied.stderr);
-  assert.equal(await recorded(), 2);
-  assert.equal(script('verify-pii-copies.js').status, 0);
-  await (await start()).stop();
-
-  // One lookup code gone.
-  await run("UPDATE users SET phone_lookup = NULL WHERE id = 'pre-1'");
-  assert.match((await start({}, true)).output, /\(users\.phone: 1\)/);
-  for (const t of ['users', 'pii_key_checks']) await run(`DELETE FROM ${t}`);
-});
-
-test('the scripts refuse without keys, with other keys, and verify before the keys are recorded', async () => {
-  const none = { PII_ENCRYPTION_KEYS: '', PII_ACTIVE_KEY_ID: '', PII_LOOKUP_KEY: '' };
-  const refused = (r, why) => { assert.equal(r.status, 1); assert.match(r.stderr, why); };
-  refused(script('verify-pii-copies.js'), /has not recorded these PII keys yet/);
-  assert.equal((await db.prepare('SELECT * FROM pii_key_checks').all()).length, 0);
-  await checkPiiKeys(db, pii);
-  for (const s of ['encrypt-existing-pii.js', 'verify-pii-copies.js']) {
-    refused(script(s, [], none), /are not set/);
-    refused(script(s, [], { PII_LOOKUP_KEY: crypto.randomBytes(32).toString('hex') }), /PII_LOOKUP_KEY is not the key/);
+  // One more is refused, without showing the value.
+  for (const [t, fields] of Object.entries(FIELDS)) {
+    for (const [c, { max, maxBytes }] of Object.entries(fields)) {
+      assert.throws(() => write(t, { [c]: 'x'.repeat((max || maxBytes) + 1) }), (e) => e.code === 'PII_TOO_LONG' && e.status === 400 && !e.message.includes('xx'), `${t}.${c}`);
+    }
   }
+});
+
+test('the scripts refuse without keys and with other keys', async () => {
+  for (const name of ['encrypt-existing-pii.js', 'verify-pii-copies.js', 'remove-readable-pii.js']) {
+    refused(script(name, [], NONE), /are not set\. They are required/);
+    refused(script(name, [], { PII_LOOKUP_KEY: crypto.randomBytes(32).toString('hex') }), /PII_LOOKUP_KEY is not the key/);
+  }
+  refused(script('migrate-sqlite-to-mysql.js', ['--yes', '--sqlite-path', __filename], NONE), /are not set\. They are required/);
   refused(script('encrypt-existing-pii.js', ['--aply']), /Usage/);
+});
+
+test('the upgrade adds the encrypted columns, also after an interruption', async () => {
+  db = require('../db/database').db;
+  await makeOldSchema(query);
+  await addUser('old', 'old@pii.test');
+  const missing = [], repair = () => verifyAndRepairSchema(db, { onMissing: (m) => missing.push(...m) });
+  await repair();
+  const added = await shapeOf(query);
+  for (const t of Object.keys(FIELDS)) for (const c of copyColumns(t)) assert.ok(added.columns.some((x) => x.TABLE_NAME === t && x.COLUMN_NAME === c.column), `${t}.${c.column}`);
+  // Columns there, indexes not: only the indexes are added.
+  for (const t of Object.keys(FIELDS)) for (const i of copyIndexes(t)) await db.exec(`ALTER TABLE ${t} DROP INDEX ${i.name}`);
+  await repair();
+  assert.deepEqual(await shapeOf(query), added);
+  assert.deepEqual(missing, []);
+  assert.equal((await row("SELECT name FROM users WHERE id = 'old'")).name, 'Name old');
+  await run('DELETE FROM users');
 });
 
 test('dry run, stop, resume, run again, verify', async () => {
@@ -164,14 +294,15 @@ test('dry run, stop, resume, run again, verify', async () => {
   await run("INSERT INTO workspaces (id, organization_id, name, billing_contact_email, updated_at) VALUES ('ws', 'org', 'W', 'bill@pii.test', 1000)");
   await run("INSERT INTO workspace_invites (id, workspace_id, email, invited_by, expires_at) VALUES ('inv', 'ws', 'inv@pii.test', 'u00', 1)");
   await run("INSERT INTO outage_escalations (device_id, workspace_id, outage_start, recipient_email) VALUES ('d', 'ws', 1, 'a@pii.test, b@pii.test'), ('d', 'ws', 2, 'a@pii.test')");
+  await checkPiiKeys(db, pii, { preparing: true });
   const copies = async () => Number((await row('SELECT COUNT(name_enc) AS n FROM users')).n);
-  const readable = () => db.prepare('SELECT id, email, name, phone, updated_at FROM users ORDER BY id').all();
+  const readable = () => query('SELECT id, email, name, phone, updated_at FROM users ORDER BY id');
   const original = await readable();
 
   const dry = script('encrypt-existing-pii.js');
   assert.equal(dry.status, 0, dry.stderr);
-  assert.match(dry.stdout, /users: 32 row\(s\), 28 need copies\n/);
-  assert.match(dry.stdout, /outage_escalations: 2 row\(s\), 2 need copies\n/);
+  assert.match(dry.stdout, /users: 32 row\(s\), 28 to encrypt\n/);
+  assert.match(dry.stdout, /outage_escalations: 2 row\(s\), 2 to encrypt\n/);
   assert.match(dry.stdout, /start or end: 2\n/);
   assert.match(dry.stdout, /non-ASCII characters: 1\n/);
   assert.match(dry.stdout, /can't have a lookup code: 1\n/);
@@ -186,9 +317,9 @@ test('dry run, stop, resume, run again, verify', async () => {
   assert.ok(done > 0 && done < 28, `${done} written before the stop`);
 
   const first = script('encrypt-existing-pii.js', ['--apply']);
-  assert.equal(first.status, 1, 'the server would still refuse');
-  assert.match(first.stderr, /refuses to start with the keys until the values above are corrected/);
-  assert.match(first.stdout, new RegExp(`users: 32 row\\(s\\), ${28 - done} need copies, ${28 - done} written\n`));
+  assert.equal(first.status, 1, 'some need correcting');
+  assert.match(first.stderr, /correct the values above in the database, then run this again/);
+  assert.match(first.stdout, new RegExp(`users: 32 row\\(s\\), ${28 - done} to encrypt, ${28 - done} written\n`));
   assert.match(first.stdout, /No lookup code \(not a valid email or number\): users badphone\n/);
   const listed = first.stdout.match(/same email or number as another user: (.*)/)[1].split(', ').sort();
   assert.deepEqual(listed, ['dup-a', 'dup-b', 'tel-a', 'tel-b']);
@@ -198,7 +329,7 @@ test('dry run, stop, resume, run again, verify', async () => {
 
   const all = await db.prepare('SELECT * FROM users ORDER BY id').all();
   const again = script('encrypt-existing-pii.js', ['--apply']);
-  assert.match(again.stdout, /users: 32 row\(s\), 0 need copies, 0 written\n/);
+  assert.match(again.stdout, /users: 32 row\(s\), 0 to encrypt, 0 written\n/);
   assert.deepEqual(await db.prepare('SELECT * FROM users ORDER BY id').all(), all, 'a second run changes nothing');
 
   const failing = script('verify-pii-copies.js');
@@ -231,22 +362,18 @@ test('verify finds changed, moved, damaged and leftover copies; the script repai
   assert.deepEqual(await problems(), {});
 });
 
-test('while the server runs: its save wins, and an email it has just used counts as a clash', async () => {
+test('an email that someone else has just used counts as a clash', async () => {
   await addUser('busy', 'busy@pii.test');
   await addUser('late', ' late@pii.test');
-  // The script reads the batch, then waits for the row this save holds.
+  // The script reads the batch, then waits for the row this transaction holds.
   let work;
   await db.transaction(async (tx) => {
     await tx.prepare("SELECT id FROM users WHERE id = 'busy' FOR UPDATE").get();
     work = encryptExisting(db, pii, { apply: true });
     await new Promise((r) => setTimeout(r, 500));
-    const w = write('users', { name: 'Name saved' });
-    await tx.prepare(`UPDATE users SET ${w.set} WHERE id = 'busy'`).run(...w.values);
     const n = write('users', { email: 'late@pii.test', name: 'Name n' });
-    await tx.prepare(`INSERT INTO users (id, ${n.columns}) VALUES ('new', ${n.marks})`).run(...n.values);
+    await tx.prepare(`INSERT INTO users (id, email, name, ${n.columns}) VALUES ('new', 'late@pii.test', 'Name n', ${n.marks})`).run(...n.values);
   })();
-  const r = await work;
-  assert.deepEqual([...r.clashes], ['late']);
-  assert.equal(pii.decrypt((await row("SELECT name_enc FROM users WHERE id = 'busy'")).name_enc, 'users.name'), 'Name saved');
+  assert.deepEqual([...(await work).clashes], ['late']);
   assert.deepEqual(Object.values((await verifyCopies(db, pii)).problems).flatMap((k) => Object.values(k).flat()).filter((id) => id !== 'late'), []);
 });

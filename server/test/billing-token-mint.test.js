@@ -11,6 +11,7 @@
 const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { emailCode } = require('./helpers/pii-rows');
 const { startInProcessApp } = require('./helpers/inprocess-app');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
 const { mintBillingToken, revokeBillingToken, listBillingTokens } = require('../lib/billing-token');
@@ -26,7 +27,7 @@ before(async () => {
   const email = `billmint-own-${randTag()}@x.local`;
   const r0 = await (await fetch(base + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: testPhone(), email, password: 'Passw0rd123' }) })).json();
   created.userIds.push(r0.user.id);
-  await db.prepare("UPDATE users SET role = 'platform_admin' WHERE email = ?").run(email);
+  await db.prepare("UPDATE users SET role = 'platform_admin' WHERE email_lookup = ?").run(emailCode(email));
 
   minted = await mintBillingToken(db, { name: 'Bold invoicing' }); // the function the CLI wraps
 });

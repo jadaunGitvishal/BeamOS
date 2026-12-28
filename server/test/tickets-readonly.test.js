@@ -22,6 +22,7 @@
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const { db } = require('../db/database');
 const { generateToken } = require('../middleware/auth');
 const { startInProcessApp } = require('./helpers/inprocess-app');
@@ -52,9 +53,9 @@ before(async () => {
   app = await startInProcessApp({ only: ['/api/tokens', '/api/workspaces', '/api/tickets'] });
   const run = (sql, ...p) => app.db.prepare(sql).run(...p);
 
-  const user = "INSERT INTO users (id, email, name, password_hash, auth_provider, role) VALUES (?, ?, ?, NULL, 'local', 'user')";
-  await run(user, ID.admin, `${ID.admin}@t.test`, ID.admin);
-  await run(user, ID.other, `${ID.other}@t.test`, ID.other);
+  const user = (id, email, name) => insertUser(app.db, { id, email, name, auth_provider: 'local', role: 'user' });
+  await user(ID.admin, `${ID.admin}@t.test`, ID.admin);
+  await user(ID.other, `${ID.other}@t.test`, ID.other);
   const org = "INSERT INTO organizations (id, name, owner_user_id, plan_id, subscription_status) VALUES (?, ?, ?, 'enterprise', 'active')";
   await run(org, ID.orgA, `${P} Org A`, ID.admin);
   await run(org, ID.orgB, `${P} Org B`, ID.other);

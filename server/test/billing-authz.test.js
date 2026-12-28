@@ -11,6 +11,7 @@
 const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { emailCode } = require('./helpers/pii-rows');
 const { startInProcessApp } = require('./helpers/inprocess-app');
 const { randTag, cleanupUsers } = require('./helpers/disposable');
 
@@ -25,7 +26,7 @@ async function register(email) {
   created.userIds.push(r.user.id);
   return r.token;
 }
-const setRole = (email, role) => db.prepare('UPDATE users SET role = ? WHERE email = ?').run(role, email);
+const setRole = (email, role) => db.prepare('UPDATE users SET role = ? WHERE email_lookup = ?').run(role, emailCode(email));
 
 let adminJwt, userJwt, billingToken, billingTokenId, readToken;
 

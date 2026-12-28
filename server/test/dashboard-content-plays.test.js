@@ -14,6 +14,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const { db } = require('../db/database');
 const { generateToken } = require('../middleware/auth');
 const { startInProcessApp } = require('./helpers/inprocess-app');
@@ -38,8 +39,8 @@ test.before(async () => {
   const run = (sql, ...p) => app.db.prepare(sql).run(...p);
 
   // --- Seed two tenants ---
-  await run("INSERT INTO users (id, email, role, password_hash, auth_provider) VALUES (?, ?, 'user', NULL, 'local')", ID.userA, EMAIL_A);
-  await run("INSERT INTO users (id, email, role, password_hash, auth_provider) VALUES (?, ?, 'user', NULL, 'local')", ID.userB, `${P}-b@tenant-b.test`);
+  await insertUser(app.db, { id: ID.userA, email: EMAIL_A, role: 'user', password_hash: null, auth_provider: 'local' });
+  await insertUser(app.db, { id: ID.userB, email: `${P}-b@tenant-b.test`, role: 'user', password_hash: null, auth_provider: 'local' });
   const org = "INSERT INTO organizations (id, name, owner_user_id, plan_id, subscription_status) VALUES (?, ?, ?, 'enterprise', 'active')";
   await run(org, ID.orgA, `${P} Org A`, ID.userA);
   await run(org, ID.orgB, `${P} Org B`, ID.userB);

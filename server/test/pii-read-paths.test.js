@@ -1,11 +1,13 @@
 'use strict';
 
-// With PII keys, nothing reads the readable columns (lib/pii-read.js). Every save in this
-// file stores the right encrypted copy next to a WRONG readable value, at once, so any read
-// of a readable column gives an answer with BAD in it, or finds nobody. No response and no
-// email may contain that, a copy, or its column. Uses its own database.
+// Every sign-in, list, search, report, export, invite, SCIM call and email gives the right
+// personal data, although the database has it only encrypted. No response and no email may
+// contain an encrypted value or its column. Then a full mysqldump is searched for every
+// value that was saved. Uses its own database.
 
 const crypto = require('node:crypto');
+// Before anything that reads the settings.
+process.env.MYSQL_DATABASE = `beamos_test_pii_${crypto.randomBytes(4).toString('hex')}`;
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -14,30 +16,26 @@ const { execFile } = require('node:child_process');
 const { PassThrough } = require('node:stream');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { KEYS } = require('./helpers/pii-write-paths');
+const { dumpText, findInDump, PII_TABLES } = require('./helpers/pii-dump');
 
-process.env.MYSQL_DATABASE = `beamos_test_pii_${crypto.randomBytes(4).toString('hex')}`;
 process.env.HOSTED_INSTANCE = 'true';
-Object.assign(process.env, KEYS);
 
 const piiFields = require('../lib/pii-fields');
 const { FIELDS, UNAVAILABLE, encOf, lookupOf } = piiFields;
 
-// ---- the wrong readable values, and the emails sent; before anything loads them ----
-const BAD = 'zzbad';
-let made = 0;
-const badValue = (column) => (/email|user_name/.test(column) ? `${BAD}${++made}@bad.test` : `${BAD}${++made}`);
+// ---- every value saved, and the emails sent; before anything loads them ----
+const savedValues = new Set();
 const realWrite = piiFields.write;
 piiFields.write = (table, values, ...rest) => {
   const w = realWrite(table, values, ...rest);
-  const names = w.columns.split(', ');
-  return { ...w, values: w.values.map((v, i) => (FIELDS[table][names[i]] && v !== null ? badValue(names[i]) : v)) };
+  for (const v of Object.values(values)) if (v) savedValues.add(String(v).trim());
+  return w;
 };
 const mail = [];
 const emailService = require('../services/email');
 emailService.isConfigured = () => true;
 emailService.sendEmail = async (m) => {
-  assert.doesNotMatch(JSON.stringify(m), new RegExp(`${BAD}|v1:t1:`), 'an email uses a readable value');
+  assert.doesNotMatch(JSON.stringify(m), /v1:test-only:/, 'an email has an encrypted value');
   mail.push(m);
   return { sent: true };
 };
@@ -69,13 +67,15 @@ const otp = require('./helpers/otp');
 
 const NAME = config.mysqlDatabase;
 const PASSWORD = 'pii-test-pass-1';
+// Personal data that is not covered: docs/encryption.md, section 4d.
+const OTHER_PLACES = ['activity_log', 'organizations'];
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pii-read-'));
 let server, db, app, google, graphProfile, boss, ann, guest, ws, org, scimToken, device;
 const run = (sql, ...p) => db.prepare(sql).run(...p);
 const row = (sql, ...p) => db.prepare(sql).get(...p);
 
 function clean(text, what, { unavailable = false } = {}) {
-  assert.doesNotMatch(text, new RegExp(`${BAD}|_pii:|v1:t1:`), `${what} uses a readable value or returns a copy`);
+  assert.doesNotMatch(text, /_pii:|v1:test-only:/, `${what} returns an encrypted value`);
   for (const fields of Object.values(FIELDS)) {
     for (const c of Object.keys(fields)) for (const copy of [encOf(c), lookupOf(c)]) assert.ok(!text.includes(copy), `${what} returns ${copy}`);
   }
@@ -158,9 +158,6 @@ before(async () => {
   device = 'pii-dev';
   await run("INSERT INTO devices (id, workspace_id, user_id, name, status, last_heartbeat) VALUES (?, ?, ?, 'Lobby', 'offline', UNIX_TIMESTAMP() - 3600)", device, ws, ann.id);
 
-  const stored = await db.prepare('SELECT email, name, phone FROM users').all();
-  assert.equal(stored.length, 2);
-  for (const u of stored) for (const v of Object.values(u)) assert.match(v, new RegExp(BAD), 'the readable values are wrong');
 });
 
 after(async () => {
@@ -434,7 +431,6 @@ test('changes to a user are audited with the right email; scripts find users by 
   assert.match(await last('password_reset_for_user'), /ann@pii\.test/);
   ok(await api('PUT', `/api/admin/users/${ann.id}/phone`, boss, { phone: ann.phone }));
   ann.token = ok(await login(ann.email)).token;
-  assert.equal(Number((await row(`SELECT COUNT(*) AS n FROM activity_log WHERE details LIKE '%${BAD}%'`)).n), 0, 'the audit log has a readable value');
 
   assert.equal((await require('../lib/billing-token').mintBillingToken(db, { name: 'b' })).owner_email, boss.email);
   const again = await script('create-platform-admin.js', ann.email, 'A', PASSWORD, testPhone());
@@ -444,20 +440,20 @@ test('changes to a user are audited with the right email; scripts find users by 
 
 // ---- values that can't be read --------------------------------------------------
 
-test('a damaged or missing copy: neutral text, no fallback, one log line, never saved, a sign-in that needs it fails', async (t) => {
+test('a damaged or missing value: neutral text, one log line, never saved, a sign-in that needs it fails', async (t) => {
   const logged = [];
   t.mock.method(console, 'error', (...a) => logged.push(a.join(' ')));
   const list = async () => (await api('GET', '/api/auth/users', boss, undefined, { unavailable: true })).body;
   const good = await list();
   const keep = await row('SELECT * FROM users WHERE id = ?', ann.id);
-  await run('UPDATE users SET name_enc = CONCAT(name_enc, "x"), email_enc = NULL, phone_enc = NULL WHERE id = ?', ann.id);
+  await run('UPDATE users SET name_enc = CONCAT(name_enc, "x"), email_enc = "damaged", phone_enc = NULL WHERE id = ?', ann.id);
 
   const damaged = await list();
   await list();
   assert.deepEqual(damaged, good.map((u) => (u.id === ann.id ? { ...u, email: UNAVAILABLE, name: UNAVAILABLE, phone: UNAVAILABLE } : u)));
   const lines = logged.filter((l) => l.startsWith('[pii]'));
   assert.deepEqual(lines.map((l) => l.replace(/:.*/, '')).sort(), ['email', 'name', 'phone'].map((c) => `[pii] users.${c} of row ${ann.id} can't be read`));
-  assert.doesNotMatch(lines.join(), new RegExp(`${BAD}|pii\\.test|v1:`));
+  assert.doesNotMatch(lines.join(), /pii\.test|v1:/);
 
   const signIn = await login(ann.email);
   assert.deepEqual([signIn.status, signIn.body.code], [503, 'PII_UNAVAILABLE']);
@@ -476,7 +472,7 @@ test('a damaged or missing copy: neutral text, no fallback, one log line, never 
 
   // Two unreadable emails are not "the same email".
   const invite = ok(await api('POST', `/api/workspaces/${ws}/invites`, boss, { email: 'someone@pii.test', role: 'workspace_viewer' }));
-  await run('UPDATE workspace_invites SET email_enc = NULL WHERE id = ?', invite.id);
+  await run('UPDATE workspace_invites SET email_enc = "damaged" WHERE id = ?', invite.id);
   assert.equal((await api('POST', `/api/auth/accept-invite/${invite.id}`, ann, {})).body.code, 'PII_UNAVAILABLE');
 
   // The audit log names the user by ID, and no mail is sent to the text.
@@ -485,15 +481,21 @@ test('a damaged or missing copy: neutral text, no fallback, one log line, never 
   assert.deepEqual((await require('../services/report-digest').resolveWorkspaceAdmins(db, ws)).map((u) => u.email), [boss.email]);
 
   await run('UPDATE users SET name_enc = ?, email_enc = ?, phone_enc = ? WHERE id = ?', keep.name_enc, keep.email_enc, keep.phone_enc, ann.id);
-  for (const [table, fields] of Object.entries(FIELDS)) {
-    for (const c of Object.keys(fields)) assert.equal(Number((await row(`SELECT COUNT(*) AS n FROM ${table} WHERE ${c} = ?`, UNAVAILABLE)).n), 0);
-  }
+  assert.ok(![...savedValues].includes(UNAVAILABLE));
   assert.equal(Number((await row('SELECT COUNT(*) AS n FROM activity_log WHERE details LIKE ?', '%[unavailable]%')).n), 0);
 });
 
-// Last: the audit log records the email that was typed.
-test('the readable email signs nobody in', async () => {
-  assert.equal((await login((await row('SELECT email FROM users WHERE id = ?', ann.id)).email)).status, 401);
+test('a full mysqldump has no email, name or phone in these tables', async (t) => {
+  const values = [...savedValues].filter((v) => v.length > 2);
+  for (const v of [boss.email, boss.name, boss.phone, ann.email, ann.name, ann.phone, 'mia@pii.test']) assert.ok(values.includes(v), v);
+  const dump = await dumpText(config);
+  // Numbers also without the country code.
+  const search = [...values, ...values.filter((v) => /^\+\d{11,}$/.test(v)).map((v) => v.slice(-10))];
+  const { found, tables } = findInDump(dump, search);
+  for (const table of PII_TABLES.filter((x) => x !== 'team_invites')) assert.ok(tables.includes(table), `${table} has no rows: nothing was searched`);
+  for (const table of PII_TABLES) assert.equal(found[table], undefined, `${table} has readable values`);
+  t.diagnostic(`searched ${search.length} values in ${tables.length} tables. Still in other tables: ${Object.keys(found).sort().join(', ')}`);
+  assert.deepEqual(Object.keys(found).sort(), OTHER_PLACES, 'the tables listed in docs/encryption.md, section 4d');
 });
 
 test('a list of 2,000 users stays fast', async (t) => {

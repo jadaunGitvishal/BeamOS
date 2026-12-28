@@ -10,6 +10,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, userById, userByEmail, usersWhereEmail } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -58,8 +59,8 @@ const userIds = [];
 const orgIds = [];
 const run = (sql, ...p) => app.db.prepare(sql).run(...p);
 const row = (sql, ...p) => app.db.prepare(sql).get(...p);
-const userRow = (id) => row('SELECT * FROM users WHERE id = ?', id);
-const byEmail = (e) => row('SELECT * FROM users WHERE email = ?', e);
+const userRow = (id) => userById(app.db, id);
+const byEmail = (e) => userByEmail(app.db, e);
 
 let seq = 0;
 const newSub = () => `${Date.now()}${crypto.randomInt(1e6)}${seq++}`;
@@ -115,10 +116,7 @@ const google = (credential) => post('/api/auth/google', { credential });
 // googleId: the connected Google account; by default only for one created with Google.
 async function seed(key, { provider = 'google', sub = newSub(), googleId = provider === 'google' ? sub : null, password = null, twoFactor = false, mustChange = 0, role = 'user' } = {}) {
   const u = { id: crypto.randomUUID(), email: newEmail(key), sub };
-  await run(
-    'INSERT INTO users (id, email, name, password_hash, auth_provider, provider_id, google_id, role, must_change_password) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    u.id, u.email, key, password ? bcrypt.hashSync(password, 4) : null, provider, provider === 'local' ? null : sub, googleId, role, mustChange,
-  );
+  await insertUser(app.db, { id: u.id, email: u.email, name: key, password_hash: password ? bcrypt.hashSync(password, 4) : null, auth_provider: provider, provider_id: provider === 'local' ? null : sub, google_id: googleId, role, must_change_password: mustChange });
   userIds.push(u.id);
   if (twoFactor) {
     u.secret = totp.generateSecret();
@@ -158,7 +156,7 @@ test.after(async () => {
       await run('DELETE FROM organization_members WHERE organization_id = ?', o);
       await run('DELETE FROM organizations WHERE id = ?', o);
     }
-    for (const r of await app.db.prepare('SELECT id FROM users WHERE email LIKE ?').all(`${E}-%`)) userIds.push(r.id);
+    for (const r of await usersWhereEmail(app.db, (e) => e.startsWith(`${E}-`))) userIds.push(r.id);
     await cleanupUsers(app.db, [...new Set(userIds)]);
   } finally {
     await fake.stop();

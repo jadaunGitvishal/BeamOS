@@ -983,8 +983,8 @@ async function boot() {
       "[screenshot-url] JWT_SECRET is empty or a placeholder: signed screenshot URLs are disabled (screenshots need an Authorization header)",
     );
   }
-  // Bad PII_* settings stop the start before the database is touched; wrong or missing
-  // keys, right after the schema is ready.
+  // Missing or bad PII_* settings stop the start before the database is touched; wrong keys,
+  // right after the schema is ready.
   const pii = require("./lib/pii-crypto").piiCrypto();
   const { db, initDb } = require("./db/database");
   await initDb();

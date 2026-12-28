@@ -13,6 +13,7 @@
 
 const { test, before, beforeEach, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 
 const { db } = require('../db/database');
@@ -25,7 +26,7 @@ const TOKENS = [id('tok1'), id('tok2')];
 
 before(async () => {
   for (const u of ['owner', 'admin', 'viewer', 'plowner']) {
-    await db.prepare('INSERT INTO users (id, email, name) VALUES (?, ?, ?)').run(id(`u-${u}`), email(u), u);
+    await insertUser(db, { id: id(`u-${u}`), email: email(u), name: u });
   }
   await db.prepare('INSERT INTO organizations (id, name, owner_user_id) VALUES (?, ?, ?)').run(id('org'), `${RID} Org`, id('u-owner'));
   await db.prepare('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)').run(id('ws1'), id('org'), `${RID} WS`);

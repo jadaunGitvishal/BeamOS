@@ -56,7 +56,6 @@ const { logActivity, auditInTx, AuditUnavailableError, getClientIp } = require('
 const { isDuplicateKeyError } = require('../lib/outage-format');
 const piiFields = require('../lib/pii-fields');
 const { pick, where: whereIs, open, isUnavailable, nameFor } = require('../lib/pii-read');
-const { piiCrypto } = require('../lib/pii-crypto');
 
 const router = express.Router();
 
@@ -399,8 +398,8 @@ function parseFilterValue(raw) {
 // (utf8mb4_0900_ai_ci): upper/lower case and accents don't matter.
 const { compare: compareNames } = new Intl.Collator('en', { sensitivity: 'base' });
 
-// Returns { where: [sql], params: [] } to AND onto the org-scoped user query. With PII keys,
-// also { names }: displayName values to compare after decrypting.
+// Returns { where: [sql], params: [] } to AND onto the org-scoped user query. Also
+// { names }: displayName values to compare after decrypting.
 function compileFilter(filter) {
   const where = [], params = [], names = [];
   for (const clause of splitAnd(filter)) {
@@ -420,8 +419,7 @@ function compileFilter(filter) {
     } else if (attr === 'id') {
       where.push('u.id = ?'); params.push(String(value));
     } else if (attr === 'displayname') {
-      if (piiCrypto().configured) names.push(String(value));
-      else { where.push('u.name = ?'); params.push(String(value)); }
+      names.push(String(value));
     } else if (attr === 'active') {
       where.push(parseActive(value) ? 'u.deactivated_at IS NULL' : 'u.deactivated_at IS NOT NULL');
     } else {
@@ -795,7 +793,7 @@ router.use((err, req, res, _next) => {
   // Phase 1C: a grant whose audit row couldn't be written was rolled back - a retryable
   // 503 in the SCIM error shape (Entra's provisioning service retries 5xx).
   if (err instanceof AuditUnavailableError) return scimError(res, 503, err.message);
-  if (err && err.expose && err.code === 'PII_UNAVAILABLE_TEXT') return scimError(res, 400, err.message, 'invalidValue');
+  if (err && err.expose && err.name === 'PiiValueError') return scimError(res, 400, err.message, 'invalidValue');
   if (err && err.type === 'entity.parse.failed') return scimError(res, 400, 'Request body is not valid JSON', 'invalidSyntax');
   if (err && err.type === 'entity.too.large') return scimError(res, 413, 'Request body too large');
   console.error(`[scim] ${req.method} ${req.originalUrl}:`, err);

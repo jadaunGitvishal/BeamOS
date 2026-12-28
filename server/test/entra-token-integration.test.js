@@ -34,14 +34,15 @@ process.env.ENTRA_API_CLIENT_ID = AUDIENCE;
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, sqliteColumns } = require('./helpers/pii-rows');
 const jose = require('jose');
 const Database = require('better-sqlite3');
 
 const db = new Database(':memory:');
 db.exec(`
   CREATE TABLE users (
-    id TEXT PRIMARY KEY, email TEXT, name TEXT, role TEXT DEFAULT 'user',
-    auth_provider TEXT DEFAULT 'local', avatar_url TEXT, plan_id TEXT DEFAULT 'free',
+    id TEXT PRIMARY KEY, ${sqliteColumns('users')}, role TEXT DEFAULT 'user',
+    auth_provider TEXT DEFAULT 'local', plan_id TEXT DEFAULT 'free',
     email_alerts INTEGER DEFAULT 1, must_change_password INTEGER DEFAULT 0, deactivated_at INTEGER
   );
   CREATE TABLE workspaces (id TEXT PRIMARY KEY, organization_id TEXT, name TEXT);
@@ -67,7 +68,7 @@ db.exec(`
 const dbModulePath = require.resolve('../db/database');
 require.cache[dbModulePath] = { id: dbModulePath, filename: dbModulePath, loaded: true, exports: { db } };
 
-db.prepare("INSERT INTO users (id, email, role) VALUES ('u-admin', 'admin@a.test', 'user')").run();
+insertUser(db, { id: 'u-admin', email: 'admin@a.test', role: 'user' });
 db.prepare("INSERT INTO workspaces (id, organization_id, name) VALUES ('ws-a', 'org-a', 'Workspace A')").run();
 db.prepare("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('ws-a', 'u-admin', 'workspace_admin')").run();
 db.prepare(

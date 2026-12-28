@@ -19,6 +19,7 @@
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 
@@ -37,7 +38,7 @@ const D1 = id('d1');
 const D2 = id('d2');
 
 before(async () => {
-  await db.prepare('INSERT INTO users (id, email, name) VALUES (?, ?, ?)').run(id('u-owner'), `${RID}-owner@test.local`, 'Owner');
+  await insertUser(db, { id: id('u-owner'), email: `${RID}-owner@test.local`, name: 'Owner' });
   await db.prepare('INSERT INTO organizations (id, name, owner_user_id) VALUES (?, ?, ?)').run(id('org'), `${RID} Org`, id('u-owner'));
   await db.prepare('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)').run(WS1, id('org'), `${RID} WS One`);
   await db.prepare('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)').run(WS2, id('org'), `${RID} WS Two`);

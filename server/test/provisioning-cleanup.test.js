@@ -18,6 +18,7 @@ process.env.DATA_DIR = path.join(os.tmpdir(), 'st-provclean-' + crypto.randomByt
 
 const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const { db } = require('../db/database');
 const { pruneProvisioningDevices } = require('../services/heartbeat');
 
@@ -59,8 +60,7 @@ test('sweeps unclaimed provisioning devices older than 24h, keeps the rest', asy
   }
 
   // A real owner for the "imported" device, so the user_id FK holds without disabling checks.
-  await db.prepare('INSERT INTO users (id, email, name) VALUES (?, ?, ?)')
-    .run(USER_ID, `${PREFIX}imported@pc-test.local`, 'provisioning-cleanup test');
+  await insertUser(db, { id: USER_ID, email: `${PREFIX}imported@pc-test.local`, name: 'provisioning-cleanup test' });
   const ins = db.prepare('INSERT INTO devices (id, status, user_id, created_at) VALUES (?, ?, ?, ?)');
   const t0 = now();
   await ins.run(`${PREFIX}old-unclaimed`, 'provisioning', null, t0 - 25 * 3600);   // >24h, unclaimed  -> SWEPT

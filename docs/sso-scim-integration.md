@@ -419,6 +419,8 @@ than a guess. Both are exercised in tests.
 
 ### Attribute mapping
 
+Emails and names are stored encrypted ([encryption.md](encryption.md) §4d).
+
 | SCIM | BeamOS | Notes |
 |---|---|---|
 | `id` | `users.id` | Server-assigned UUID |

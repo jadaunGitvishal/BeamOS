@@ -16,6 +16,7 @@
 const { testPhone } = require('./helpers/test-phone');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { emailCode } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const ioClient = require('socket.io-client');
 const { db } = require('../db/database');
@@ -87,7 +88,7 @@ test('debug block: present by default (env), and gated by the admin flag', async
   const userReg = await (await fetch(BASE + '/api/auth/register', reg({ phone: testPhone(), email: userEmail, password: 'Passw0rd123' }))).json();
   created.userIds.push(adminReg.user.id, userReg.user.id);
   const adminTok = adminReg.token, userTok = userReg.token;
-  await db.prepare("UPDATE users SET role = 'platform_admin' WHERE email = ?").run(adminEmail);
+  await db.prepare("UPDATE users SET role = 'platform_admin' WHERE email_lookup = ?").run(emailCode(adminEmail));
 
   // non-admin cannot flip it
   assert.equal((await fetch(BASE + '/api/admin/status-debug', put(userTok, { enabled: false }))).status, 403, 'non-admin denied');

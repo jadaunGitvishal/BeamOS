@@ -160,6 +160,13 @@ const db = {
   },
 };
 
+// A single connection as { db, close }, for a script that must not use the pool
+// (scripts/remove-readable-pii.js).
+async function connectOne() {
+  const conn = await pool.getConnection();
+  return { db: makeHandle(conn), close: async () => conn.destroy() };
+}
+
 // Forward migrations for the LIVE MySQL schema, applied idempotently at every boot. Empty
 // at cutover time because server/db/schema.sql already IS the full target shape (every
 // historical SQLite ALTER TABLE / CREATE TABLE from the old inline migrations array, and
@@ -370,7 +377,9 @@ async function runStartupSchema(conn, lockWaitS) {
 // schema (idempotent - safe on every restart), applies any pending forward migrations,
 // re-asserts boot invariants, and fails loudly (verifyAndRepairSchema) if the resulting
 // schema is still missing something the code requires.
-async function initDb() {
+// An older database with readable personal data is refused before anything is changed
+// (lib/pii-key-check.js). preparing: for scripts/encrypt-existing-pii.js, which converts it.
+async function initDb({ preparing = false } = {}) {
   if (_initialized) return db;
   const lockWaitS = resolveBootLockWaitTimeout(config.bootLockWaitTimeoutS);
 
@@ -384,6 +393,7 @@ async function initDb() {
     const cipher = await mysqlTls.assertMysqlTlsActive(conn, config);
     if (cipher) console.log(`[db] MySQL TLS active: ${cipher} (${config.mysqlSsl})`);
 
+    if (!preparing) await require("../lib/pii-key-check").refuseReadableColumns(makeHandle(conn));
     await runStartupSchema(conn, lockWaitS);
   } finally {
     conn.destroy();
@@ -548,6 +558,7 @@ module.exports = {
   pruneScreenshots,
   pruneStatusLog,
   getMaintenanceStats,
+  connectOne,
   resolveBootLockWaitTimeout,
   runStartupSchema,
 };

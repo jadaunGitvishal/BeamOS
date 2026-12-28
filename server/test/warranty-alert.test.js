@@ -10,6 +10,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, sqliteColumns, openRow } = require('./helpers/pii-rows');
 const Database = require('better-sqlite3');
 
 process.env.JWT_SECRET = 'test-secret-warranty-alert';
@@ -17,7 +18,7 @@ process.env.JWT_SECRET = 'test-secret-warranty-alert';
 const db = new Database(':memory:');
 db.exec(`
   CREATE TABLE users (
-    id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT DEFAULT '',
+    id TEXT PRIMARY KEY, ${sqliteColumns('users')},
     role TEXT NOT NULL DEFAULT 'user'
   );
   CREATE TABLE organizations (id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_user_id TEXT NOT NULL);
@@ -32,7 +33,7 @@ db.exec(`
   );
   CREATE TABLE warranty_alerts (
     id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
-    warranty_expiry_date TEXT NOT NULL, alerted_at INTEGER NOT NULL DEFAULT 0, recipient_email TEXT NOT NULL,
+    warranty_expiry_date TEXT NOT NULL, alerted_at INTEGER NOT NULL DEFAULT 0, recipient_email_enc TEXT NOT NULL,
     UNIQUE (device_id, warranty_expiry_date)
   );
 `);
@@ -53,7 +54,7 @@ db.prepare("INSERT INTO workspaces (id, organization_id, name) VALUES ('ws', 'or
 db.prepare("INSERT INTO workspaces (id, organization_id, name) VALUES ('ws-empty', 'org', 'No Admins WS')").run();
 
 const user = (id, email) =>
-  db.prepare("INSERT INTO users (id, email, name, role) VALUES (?, ?, ?, 'user')").run(id, email, id);
+  insertUser(db, { id, email, name: id, role: 'user' });
 user('u-admin', 'admin@corp.test');
 user('u-admin2', 'admin2@corp.test');
 user('u-editor', 'editor@corp.test');
@@ -101,7 +102,7 @@ test('first tick: alert fires for the device within the window, emailed to both 
   const row = db.prepare("SELECT * FROM warranty_alerts WHERE device_id = 'dev-within'").get();
   assert.equal(row.warranty_expiry_date, iso(20));
   assert.equal(row.workspace_id, 'ws');
-  assert.equal(row.recipient_email, 'admin@corp.test, admin2@corp.test');
+  assert.equal(openRow('warranty_alerts', row).recipient_email, 'admin@corp.test, admin2@corp.test');
 
   // emailed to BOTH admins, nobody else
   const to = calls.map((c) => c.to).sort();

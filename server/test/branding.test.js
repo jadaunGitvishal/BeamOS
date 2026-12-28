@@ -11,6 +11,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 
 const { db, initDb } = require('../db/database');
@@ -32,8 +33,8 @@ test.before(async () => {
   base = app.base;
   savedPlatformDefault = (await db.prepare('SELECT * FROM white_labels WHERE id = ?').get(PLATFORM_DEFAULT_ID)) || null;
 
-  await db.prepare("INSERT INTO users (id, email, role, password_hash) VALUES (?, ?, 'platform_admin', 'x')").run(id('u-admin'), `${id('admin').toLowerCase()}@test.local`);
-  await db.prepare("INSERT INTO users (id, email, role, password_hash) VALUES (?, ?, 'user', 'x')").run(id('u-reg'), `${id('reg').toLowerCase()}@test.local`);
+  await insertUser(db, { id: id('u-admin'), email: `${id('admin').toLowerCase()}@test.local`, role: 'platform_admin', password_hash: 'x' });
+  await insertUser(db, { id: id('u-reg'), email: `${id('reg').toLowerCase()}@test.local`, role: 'user', password_hash: 'x' });
   await db.prepare('INSERT INTO organizations (id, name, owner_user_id) VALUES (?, ?, ?)').run(id('org'), `${P} Org`, id('u-admin'));
   await db.prepare('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?), (?, ?, ?)')
     .run(id('ws1'), id('org'), 'WS One', id('ws-dom'), id('org'), 'WS Dom');

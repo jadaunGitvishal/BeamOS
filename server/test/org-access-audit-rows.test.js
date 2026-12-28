@@ -19,6 +19,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser, emailCode } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const config = require('../config');
 const email = require('../services/email');
@@ -61,8 +62,7 @@ test.after(async () => {
 async function mkUser(role = 'user') {
   const id = `${P}-${randTag()}`;
   const mail = `${id}@x.local`;
-  await app.db.prepare("INSERT INTO users (id, email, name, password_hash, auth_provider, role) VALUES (?, ?, ?, 'x', 'local', ?)")
-    .run(id, mail, id, role);
+  await insertUser(app.db, { id, email: mail, name: id, password_hash: 'x', auth_provider: 'local', role });
   userIds.push(id);
   const token = generateToken({ id, email: mail, role }, null);
   tokens.push(token);
@@ -223,7 +223,7 @@ test('workspace_invite_created / _cancelled: email, role, expiry - never the inv
   assert.equal(failed.details, created.details);
   assert.match(failed.details, new RegExp(`email: ${failEmail.replace(/[.]/g, '[.]')}, role: workspace_viewer`));
   assert.ok(failed.id > created.id);
-  assert.equal((await app.db.prepare('SELECT COUNT(*) AS n FROM workspace_invites WHERE email = ?').get(failEmail)).n, 0);
+  assert.equal((await app.db.prepare('SELECT COUNT(*) AS n FROM workspace_invites WHERE email_lookup = ?').get(emailCode(failEmail))).n, 0);
   emailResult = { sent: false, reason: 'not_configured' };
 });
 

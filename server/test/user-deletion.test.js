@@ -12,6 +12,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 
 const { db, initDb } = require('../db/database');
@@ -28,7 +29,7 @@ const tokens = {};
 
 async function user(key, role = 'user') {
   const u = { id: id(key), email: `${id(key).toLowerCase()}@test.local`, role };
-  await db.prepare("INSERT INTO users (id, email, role, password_hash) VALUES (?, ?, ?, 'x')").run(u.id, u.email, role);
+  await insertUser(db, { id: u.id, email: u.email, role, password_hash: 'x' });
   return u;
 }
 const run = (sql, ...params) => db.prepare(sql).run(...params);

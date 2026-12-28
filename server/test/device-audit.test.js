@@ -18,6 +18,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { insertUser } = require('./helpers/pii-rows');
 const { db } = require('../db/database');
 const config = require('../config');
 const { recordDeviceEvent, buildDeviceAuditTrail, phraseEvent, buildStatusHeatmap, detectHeatmapPattern } = require('../lib/device-audit');
@@ -54,8 +55,8 @@ test.before(async () => {
   const run = (sql, ...p) => db.prepare(sql).run(...p);
 
   // --- fixtures ----------------------------------------------------------
-  await run("INSERT INTO users (id, email, role, password_hash, auth_provider) VALUES (?, ?, 'user', NULL, 'local')", ID.admin, `${P}-admin@t.test`);
-  await run("INSERT INTO users (id, email, role, password_hash, auth_provider) VALUES (?, ?, 'user', NULL, 'local')", ID.outsider, `${P}-out@t.test`);
+  await insertUser(db, { id: ID.admin, email: `${P}-admin@t.test`, role: 'user', password_hash: null, auth_provider: 'local' });
+  await insertUser(db, { id: ID.outsider, email: `${P}-out@t.test`, role: 'user', password_hash: null, auth_provider: 'local' });
   await run("INSERT INTO organizations (id, name, owner_user_id, plan_id, subscription_status) VALUES (?, ?, ?, 'enterprise', 'active')", ID.org, `${P} Org`, ID.admin);
   await run('INSERT INTO workspaces (id, organization_id, name) VALUES (?, ?, ?)', ID.ws, ID.org, 'WS');
   await run("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_admin')", ID.ws, ID.admin);
