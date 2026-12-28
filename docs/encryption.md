@@ -409,6 +409,8 @@ format and a KMS client per cloud.
 
 ### 4c. Rotation
 
+This is about `DATA_ENCRYPTION_KEY`. For the `PII_*` keys, see §4d, "Changing the keys".
+
 There is a single active key, and no key ID is stored in the ciphertext. So
 **any key change makes previously encrypted values unreadable**:
 
@@ -698,19 +700,98 @@ read its data.
 The first start with valid settings ties the database to those keys, so save both copies
 **before** that start. A backup restored elsewhere needs the same keys.
 
-#### Changing the encryption key
+#### Changing the keys
 
-An old and a new key work side by side:
+Keep these rules in every case:
 
-1. `node scripts/generate-pii-keys.js --add 2027b`. Add the printed pair to
-   `PII_ENCRYPTION_KEYS`, after the old one. Update the second copy too.
-2. Restart **every** server, with the old key still active. All of them can now read values
+- **Keep an old key until every backup made with it is deleted.** Old backups, snapshots and
+  MySQL binary logs still need the old encryption key, and a restored old database also needs
+  the old lookup key. Store it as safely as the current keys, with a note of the backups that
+  need it. Without it, those backups can't be read.
+- The scripts run in `server/` with the same settings as the server. They print counts, row
+  IDs and key IDs, never a key or a value. Without `--apply` they change nothing.
+- `--apply` needs the exact database name, and makes a backup first with `mysqldump`
+  (`BACKUP_DIR`, or `--backup-dir=<folder>`).
+- "Stop every server" means everything that uses this database. The scripts refuse while they
+  see another connection, but without the `PROCESS` privilege MySQL shows them only
+  connections of the same MySQL user.
+
+##### Planned change of the encryption key
+
+The servers keep running until step 5.
+
+1. Make a key: `node scripts/generate-pii-keys.js --add 2027b`. Add the printed pair to
+   `PII_ENCRYPTION_KEYS`, after the old one. Save it in the second copy too.
+2. Restart **every** server, with the old key still active. Now all of them can read values
    made with either key.
-3. Set `PII_ACTIVE_KEY_ID=2027b` and restart. New values use the new key.
+3. Set `PII_ACTIVE_KEY_ID=2027b` and restart every server. New values use the new key.
+4. Move the old values:
 
-**Keep the old key.** Old values still need it, and the server refuses to start without it.
-Moving old values to the new key, retiring a key, and changing the lookup key are not built
-yet.
+```bash
+node scripts/reencrypt-pii.js                             # dry run: values per key ID
+node scripts/reencrypt-pii.js --apply --database=<name>
+```
+
+   It can be stopped with Ctrl+C and run again. It doesn't change `updated_at`.
+
+5. **Stop every server** and retire the old key. This checks every value again:
+
+```bash
+node scripts/reencrypt-pii.js --retire=2027a              # dry run
+node scripts/reencrypt-pii.js --retire=2027a --apply --database=<name>
+```
+
+6. **Before any server starts,** remove the old pair from `PII_ENCRYPTION_KEYS` on every
+   server. A server that still has it records the key again when it starts, and step 5 has to
+   be repeated.
+7. Start the servers and sign in. Keep the old key for the old backups (above).
+
+##### Planned change of the lookup key
+
+All codes change at once, so the servers are stopped for the whole change.
+
+1. Make a key: `node scripts/generate-pii-keys.js --lookup`. Save it in the secret store and
+   the second copy, next to the current one.
+2. **Stop every server.** Set `PII_NEW_LOOKUP_KEY` to the new key, and leave `PII_LOOKUP_KEY`
+   as it is:
+
+```bash
+node scripts/change-pii-lookup-key.js                     # dry run
+node scripts/change-pii-lookup-key.js --apply --database=<name>
+```
+
+3. On every server, set `PII_LOOKUP_KEY` to the new key and remove `PII_NEW_LOOKUP_KEY`.
+4. Start the servers. Sign in with an email, and with a mobile code if you use them.
+
+The change happens completely or not at all. After an interruption, run the script again: it
+says whether the change was made. A server with the wrong one of the two keys refuses to
+start, and says so.
+
+##### A key has leaked, or may have
+
+Whoever has the encryption key **and** the database or a backup can read the values. The
+lookup key alone doesn't decrypt anything, but with the database it shows whether a guessed
+email or number is in it.
+
+1. **Close the leak:** remove the access that exposed the key, and check who could reach the
+   database and its backups. Change the MySQL password if it was in the same place.
+2. Change the key as above, without delay. If all keys were kept in one place, change **both**.
+   Also change the other secrets that were there (`JWT_SECRET`, `DATA_ENCRYPTION_KEY`: §4c).
+3. **Changing the key doesn't protect copies made before.** Delete old backups, snapshots and
+   binary logs as soon as you can do without them, including the ones these scripts made.
+   Then delete the old key.
+4. If someone may also have a copy of the database, treat the names, emails and phone numbers
+   in it as exposed. Ask whoever is responsible for privacy whether people have to be told.
+
+##### A person with access to the keys leaves
+
+1. On the same day, remove their access to the secret store, the servers, the database, the
+   backups and the second copy. If they were one of the two people who can reach the second
+   copy, name another.
+2. Change both keys as planned above. They may have a copy of the old ones. If they could also
+   reach backups or the database, follow "A key has leaked".
+3. Save the new keys in the store and the second copy, and check that both named people can
+   open it.
 
 #### If a key is lost
 
@@ -719,11 +800,12 @@ yet.
 - **The lookup key:** the codes can't be made or compared any more, and the server refuses
   to start. The encrypted values themselves stay readable with their own key.
 
-If a key may have **leaked**, add a new one as above and treat the old values as exposed
-until they have been moved to it.
+The scripts that change a key need the current one, so they can't replace a lost key.
+Restore it from the second copy.
 
 **Tests.** [`pii-crypto.test.js`](../server/test/pii-crypto.test.js),
 [`pii-key-check.test.js`](../server/test/pii-key-check.test.js),
+[`pii-key-change.test.js`](../server/test/pii-key-change.test.js) (both key changes),
 [`pii-write-paths.test.js`](../server/test/pii-write-paths.test.js),
 [`pii-read-paths.test.js`](../server/test/pii-read-paths.test.js) and
 [`pii-existing-data.test.js`](../server/test/pii-existing-data.test.js) (converting an older
@@ -737,8 +819,8 @@ database). The last two also search a full `mysqldump` for every value that was 
    the deployment's database and disk encryption.
 2. **No KMS/HSM API integration, and no envelope encryption.** The key is
    supplied from outside and held in memory (§4b).
-3. **No key rotation tooling.** A key change needs a maintenance event
-   (§4c).
+3. **No key rotation tooling for `DATA_ENCRYPTION_KEY`.** A change needs a
+   maintenance event (§4c). The keys for personal data can be changed (§4d).
 4. **App-to-MySQL TLS is opt-in.** It is off by default, so a remote DB
    stays plaintext until `MYSQL_SSL` is set. BeamOS warns at start-up when
    that happens (§3d). `verify-full` needs a DNS name, not an IP, and a

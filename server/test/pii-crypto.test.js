@@ -140,7 +140,8 @@ test('generate-pii-keys: usable keys, new every time, only to a terminal', () =>
   assert.notEqual(read(generate(['2027a'])).PII_LOOKUP_KEY, s.PII_LOOKUP_KEY);
   const added = generate(['--add', '2027b']).at(-1);
   assert.doesNotThrow(() => make(`${s.PII_ENCRYPTION_KEYS},${added}`, '2027b', s.PII_LOOKUP_KEY));
-  for (const bad of [[], ['a:b'], ['--add'], ['a', 'b']]) assert.throws(() => generate(bad), /usage/);
+  assert.match(generate(['--lookup']).join(), /^PII_NEW_LOOKUP_KEY=[\w+/]{43}=$/);
+  for (const bad of [[], ['a:b'], ['--add'], ['a', 'b'], ['--lookup', 'a']]) assert.throws(() => generate(bad), /usage/);
   const piped = spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'generate-pii-keys.js'), '2027a'], { encoding: 'utf8' });
   assert.equal(piped.status, 1);
   assert.equal(piped.stdout, '');

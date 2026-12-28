@@ -26,9 +26,13 @@ const refuse = (why) => new Error(`[pii] refusing to start: ${why}. See docs/enc
 function verify(pii, rows) {
   for (const row of rows) {
     if (row.purpose === 'lookup') {
-      if (row.check_value !== pii.lookupCheck()) throw refuse('PII_LOOKUP_KEY is not the key this database was set up with');
+      if (row.check_value !== pii.lookupCheck()) {
+        throw refuse('PII_LOOKUP_KEY is not the key the lookup codes in this database were made with. '
+          + 'If the lookup key is being changed: before scripts/change-pii-lookup-key.js has finished, PII_LOOKUP_KEY must be the old key; after that, the new one. '
+          + 'Set the other one of the two. Otherwise restore the right key from the secret store or its second copy');
+      }
     } else if (!pii.keyIds.includes(row.key_id)) {
-      throw refuse(`PII_ENCRYPTION_KEYS has no key with ID "${row.key_id}", which this database uses`);
+      throw refuse(`PII_ENCRYPTION_KEYS has no key with ID "${row.key_id}", which this database uses. Add it again. To stop using a key, retire it with scripts/reencrypt-pii.js`);
     } else {
       let text = null;
       try { text = pii.decrypt(row.check_value, CONTEXT); } catch (_) { /* text stays null */ }
@@ -69,7 +73,8 @@ async function checkPiiKeys(db, pii = require('./pii-crypto').piiCrypto(), { pre
   console.log(`[pii] keys verified: ${pii.keyIds.join(', ')} (active: ${pii.activeKeyId})`);
 }
 
-// For scripts that work on existing data: the keys are the ones already recorded here. With { orNone }, nothing recorded yet is fine too. Read-only.
+// For scripts that work on existing data: the keys are the ones already recorded here.
+// With { orNone }, nothing recorded yet is fine too. Read-only.
 // Returns { pii, recorded }.
 async function requireVerifiedKeys(db, { pii = require('./pii-crypto').piiCrypto(), orNone = false } = {}) {
   const table = await db.prepare("SELECT 1 AS hit FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'pii_key_checks'").get();
@@ -78,7 +83,7 @@ async function requireVerifiedKeys(db, { pii = require('./pii-crypto').piiCrypto
   if (!rows.length && orNone) return { pii, recorded: false };
   const has = (purpose, keyId) => rows.some((r) => r.purpose === purpose && r.key_id === keyId);
   if (!has('encryption', pii.activeKeyId) || !has('lookup', '')) {
-    throw new Error('this database has not recorded these PII keys yet: run "node scripts/encrypt-existing-pii.js --apply" or start the server with them first');
+    throw new Error('this database has not recorded these PII keys yet: start the server with them first (for an older database: run "node scripts/encrypt-existing-pii.js --apply")');
   }
   return { pii, recorded: true };
 }
