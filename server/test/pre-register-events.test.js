@@ -92,7 +92,7 @@ test('events sent while device:register is still running: no auth-error, and the
   const sid = crypto.randomUUID();
   assert.deepEqual(await play(s, d.id, sid), { ok: false }, 'the play event stays queued on the player');
   assert.equal(s.got.registered.length, 0, 'register was still running');
-  assert.match(srv.output(), /\[slow-query\] delaying/, 'the delay fired');
+  await srv.waitForOutput(/\[slow-query\] delaying/); // the delay fired
 
   await until(() => s.got.registered.length, 5000, 'registered on the same connection');
   assert.equal(s.got.registered[0].device_id, d.id);
