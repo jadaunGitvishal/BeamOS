@@ -71,7 +71,9 @@ async function evaluateDevice(deviceId, { now = new Date(), push } = {}) {
     if (!device) return false;
     const row = await tx.prepare('SELECT * FROM schedule_overrides WHERE device_id = ?').get(deviceId);
     const schedules = await tx.prepare(SCHEDULES_FOR_DEVICE).all(deviceId, deviceId);
-    const active = schedules.find((s) => isScheduleActiveNow(s, now, deviceTz(device))) || null;
+    // Only schedules that set a playlist or layout count: one with neither (content- or
+    // widget-only) changes nothing here and must not block a lower-priority schedule.
+    const active = schedules.find((s) => (s.playlist_id || s.layout_id) && isScheduleActiveNow(s, now, deviceTz(device))) || null;
 
     const plan = planScheduleState(device, row, active);
     if (!plan) return false;

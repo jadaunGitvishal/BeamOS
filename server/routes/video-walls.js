@@ -265,7 +265,12 @@ router.delete('/:id', requireWallWrite('walls.delete'), asyncHandler(async (req,
   const wallWorkspaceId = req.wall.workspace_id; // capture before the DELETE
   const members = await db.prepare('SELECT device_id FROM video_wall_devices WHERE wall_id = ?').all(req.params.id);
   const tx = db.transaction(async (t) => {
-    await t.prepare("UPDATE devices SET wall_id = NULL, playlist_id = NULL WHERE wall_id = ?").run(req.params.id);
+    // Each former member returns to no playlist. Under a running schedule that is saved
+    // as the playlist to return to, so the display doesn't go back to this wall's
+    // playlist when the schedule ends (lib/schedule-overrides.js).
+    const former = await t.prepare('SELECT id FROM devices WHERE wall_id = ?').all(req.params.id);
+    for (const d of former) await assignDeviceTx(t, d.id, { playlist_id: null });
+    await t.prepare('UPDATE devices SET wall_id = NULL WHERE wall_id = ?').run(req.params.id);
     await t.prepare('DELETE FROM video_walls WHERE id = ?').run(req.params.id);
   });
   await tx();

@@ -83,10 +83,10 @@ async function newDevice({ playlist = ID.P0, layout = ID.L0, status = 'online' }
     id, ID.ws, id, status, playlist, layout);
   return id;
 }
-async function newSchedule(deviceId, { playlist = null, layout = null, from = '15:00', to = '16:00', enabled = 1, priority = 0 } = {}) {
+async function newSchedule(deviceId, { playlist = null, layout = null, content = null, from = '15:00', to = '16:00', enabled = 1, priority = 0 } = {}) {
   const id = `${P}-s${++n}`;
-  await run(`INSERT INTO schedules (id, user_id, workspace_id, device_id, playlist_id, layout_id, start_time, end_time, enabled, priority)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, ID.user, ID.ws, deviceId, playlist, layout,
+  await run(`INSERT INTO schedules (id, user_id, workspace_id, device_id, playlist_id, layout_id, content_id, start_time, end_time, enabled, priority)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, ID.user, ID.ws, deviceId, playlist, layout, content,
   `2030-01-01T${from}:00`, `2030-01-01T${to}:00`, enabled, priority);
   return id;
 }
@@ -108,7 +108,7 @@ let base;
 let tok;
 
 test.before(async () => {
-  app = await startInProcessApp({ only: ['/api/playlists', '/api/layouts'] });
+  app = await startInProcessApp({ only: ['/api/playlists', '/api/layouts', '/api/walls'] });
   base = app.base;
   await run("INSERT INTO users (id, email, role, password_hash, auth_provider) VALUES (?, ?, 'user', NULL, 'local')", ID.user, `${P}@example.test`);
   await run("INSERT INTO organizations (id, name, owner_user_id, plan_id, subscription_status) VALUES (?, ?, ?, 'enterprise', 'active')", ID.org, `${P} Org`, ID.user);
@@ -124,6 +124,8 @@ test.after(async () => {
     if (app) {
       await run('DELETE FROM schedules WHERE workspace_id = ?', ID.ws);
       await run('DELETE FROM layouts WHERE workspace_id = ?', ID.ws);
+      await run('DELETE FROM video_walls WHERE workspace_id = ?', ID.ws);
+      await run('DELETE FROM content WHERE workspace_id = ?', ID.ws);
       await cleanupUsers(db, [ID.user]);
     }
   } finally {
@@ -285,4 +287,56 @@ test('the scheduled playlist deleted mid-schedule: back to the original', async 
   await tick(d, ist('15:31'));
   assert.deepEqual(await display(d), { playlist_id: ID.P0, layout_id: ID.L0 });
   assert.equal(await savedRow(d), undefined);
+});
+
+test('deleting a video wall during a schedule: the display returns to no playlist afterwards, not the wall\'s', async () => {
+  const wall = `${P}-wall`, pWall = `${P}-pwall`;
+  await run('INSERT INTO playlists (id, user_id, workspace_id, name) VALUES (?, ?, ?, ?)', pWall, ID.user, ID.ws, 'wall');
+  await run('INSERT INTO video_walls (id, user_id, workspace_id, name, playlist_id) VALUES (?, ?, ?, ?, ?)', wall, ID.user, ID.ws, 'Wall', pWall);
+  const d = await newDevice({ playlist: pWall });
+  await run('UPDATE devices SET wall_id = ? WHERE id = ?', wall, d);
+  await run('INSERT INTO video_wall_devices (wall_id, device_id, grid_col, grid_row) VALUES (?, ?, 0, 0)', wall, d);
+  await newSchedule(d, { playlist: ID.P1 });
+  await tick(d, ist('15:30'));
+  assert.equal((await savedRow(d)).original_playlist_id, pWall);
+
+  const res = await fetch(`${base}/api/walls/${wall}`, { method: 'DELETE', headers: { Authorization: `Bearer ${tok}` } });
+  assert.equal(res.status, 200);
+  const after = await get('SELECT playlist_id, wall_id FROM devices WHERE id = ?', d);
+  assert.equal(after.wall_id, null, 'wall_id still cleared');
+  assert.equal(after.playlist_id, ID.P1, 'the schedule keeps playing');
+  assert.equal((await savedRow(d)).original_playlist_id, null, 'returns to no playlist');
+
+  await tick(d, ist('16:05'));
+  assert.equal((await display(d)).playlist_id, null);
+
+  // Without a schedule the member is simply cleared, as before.
+  const wall2 = `${P}-wall2`;
+  await run('INSERT INTO video_walls (id, user_id, workspace_id, name, playlist_id) VALUES (?, ?, ?, ?, ?)', wall2, ID.user, ID.ws, 'Wall 2', pWall);
+  const d2 = await newDevice({ playlist: pWall });
+  await run('UPDATE devices SET wall_id = ? WHERE id = ?', wall2, d2);
+  await run('INSERT INTO video_wall_devices (wall_id, device_id, grid_col, grid_row) VALUES (?, ?, 0, 0)', wall2, d2);
+  const res2 = await fetch(`${base}/api/walls/${wall2}`, { method: 'DELETE', headers: { Authorization: `Bearer ${tok}` } });
+  assert.equal(res2.status, 200);
+  assert.deepEqual(await get('SELECT playlist_id, wall_id FROM devices WHERE id = ?', d2), { playlist_id: null, wall_id: null });
+});
+
+test('a schedule with no playlist and no layout never blocks a lower-priority schedule', async () => {
+  const content = `${P}-content`;
+  await run("INSERT INTO content (id, user_id, workspace_id, filename, filepath, mime_type, file_size) VALUES (?, ?, ?, 'sr.png', 'sr.png', 'image/png', 1)", content, ID.user, ID.ws);
+  const d = await newDevice();
+  await newSchedule(d, { content, priority: 10 });   // content-only, higher priority
+  await newSchedule(d, { playlist: ID.P1, priority: 0 });
+  await tick(d, ist('15:30'));
+  assert.equal((await display(d)).playlist_id, ID.P1, 'the lower-priority playlist schedule applies');
+
+  // And it doesn't cut an applied schedule short when it starts later.
+  const d2 = await newDevice();
+  await newSchedule(d2, { playlist: ID.P1, priority: 0 });
+  await newSchedule(d2, { content, priority: 10, from: '15:40', to: '15:50' });
+  await tick(d2, ist('15:30'));
+  await tick(d2, ist('15:45'));
+  assert.equal((await display(d2)).playlist_id, ID.P1);
+  await tick(d2, ist('16:05'));
+  assert.equal((await display(d2)).playlist_id, ID.P0);
 });
