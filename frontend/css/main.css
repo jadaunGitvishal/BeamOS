@@ -1534,3 +1534,37 @@ body {
   .member-meta { flex-basis: calc(100% - 44px); }
   .member-detail { min-width: 0; margin-left: auto; }
 }
+
+/* Sign-in page (views/login.js) */
+.login-page {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 16px;
+}
+.login-option {
+  width: 100%;
+  justify-content: center;
+  flex-wrap: wrap;
+  padding: 10px;
+  gap: 2px 8px;
+}
+.login-option:disabled { cursor: not-allowed; background: transparent; color: var(--text-secondary); }
+.login-option:disabled svg { filter: grayscale(1); opacity: 0.6; }
+.login-option-note {
+  font-size: 11px;
+  font-weight: 400;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.login-divider { display: flex; align-items: center; gap: 12px; margin: 16px 0; color: var(--text-secondary); font-size: 12px; }
+.login-divider hr { flex: 1; border: 0; border-top: 1px solid var(--border); }
+.login-hint { color: var(--text-secondary); font-size: 12px; margin-top: 6px; }
+.login-offer { font-size: 12px; margin-top: 6px; color: var(--text-primary); }
+.login-offer button { color: var(--text-primary); font-weight: 600; text-decoration: underline; padding: 4px 0; }
+.login-outside { color: var(--text-secondary); }
+/* Custom branding: readable text on a light page color, and on a light button color */
+.login-light-bg .login-outside { color: #334155; }
+.login-light-accent .btn-primary { color: #111827; }

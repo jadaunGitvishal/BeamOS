@@ -74,6 +74,9 @@ No code was changed for Ref 29.
 
 ### Sign-in and account security
 
+Tested before a mobile number + password stopped working. Now a password works only
+with the email, and a mobile number only with a one-time code ([sign-in.md](sign-in.md)).
+
 | Step | Result |
 |---|---|
 | Sign in by email | ✅ |

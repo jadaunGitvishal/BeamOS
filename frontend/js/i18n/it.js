@@ -56,7 +56,6 @@ export default {
   'auth.subtitle_signin': 'Accedi per gestire i tuoi schermi',
   'auth.trial_notice': 'I nuovi account ricevono una prova gratuita Pro di 14 giorni',
   'auth.divider_or': 'OPPURE',
-  'auth.signin_google': 'Accedi con Google',
   'auth.signin_microsoft': 'Accedi con Microsoft',
   'auth.back_to_signin': 'Torna all\'accesso',
   'auth.support_access': 'Accesso Supporto',
@@ -1177,4 +1176,15 @@ export default {
   'google.admin_badge_title': 'Account Google collegato',
   'google.admin_confirm': 'Scollegare l\'account Google di {email}?\n\nNon potrà più accedere con Google e tutte le sue sessioni verranno chiuse. Gli altri modi di accesso non cambiano.',
   'google.admin_done': 'Google scollegato per {email}. Le sue sessioni sono state chiuse.',
+
+  // Sign-in page (views/login.js) and the mobile number field
+  'login.google': 'Continua con Google',
+  'login.phone': 'Accedi con numero di telefono + OTP',
+  'login.unavailable': 'Non ancora disponibile',
+  'login.password_hint': 'Usa la tua password di BeamOS, non quella di Gmail.',
+  'login.number_typed': 'Questo è un numero di cellulare. La password funziona solo con la tua email.',
+  'login.use_email': 'Accedi invece con la tua email',
+  'phone.signin_hint': 'Potrai verificare questo numero più tardi nelle Impostazioni per accedere con un codice.',
+  'phone.settings_desc': 'Con il numero di cellulare si accede solo con un codice monouso, dopo averlo verificato qui una volta. La password funziona solo con la tua email.',
+  'phone.settings_desc_sso': 'Il tuo account accede tramite {provider}. Una volta verificato, questo numero permette anche di accedere con un codice monouso, dove disponibile.',
 };

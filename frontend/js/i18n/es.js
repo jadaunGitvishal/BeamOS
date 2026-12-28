@@ -56,7 +56,6 @@ export default {
   'auth.subtitle_signin': 'Inicia sesión para gestionar tus pantallas',
   'auth.trial_notice': 'Las cuentas nuevas reciben 14 días de prueba Pro gratis',
   'auth.divider_or': 'O',
-  'auth.signin_google': 'Iniciar sesión con Google',
   'auth.signin_microsoft': 'Iniciar sesión con Microsoft',
   'auth.back_to_signin': 'Volver a iniciar sesión',
   'auth.support_access': 'Acceso de soporte',
@@ -1214,4 +1213,15 @@ export default {
   'google.admin_badge_title': 'Cuenta de Google conectada',
   'google.admin_confirm': '¿Desconectar la cuenta de Google de {email}?\n\nYa no podrá iniciar sesión con Google y se cerrarán todas sus sesiones. Sus otras formas de iniciar sesión no cambian.',
   'google.admin_done': 'Google desconectado para {email}. Se han cerrado sus sesiones.',
+
+  // Sign-in page (views/login.js) and the mobile number field
+  'login.google': 'Continuar con Google',
+  'login.phone': 'Iniciar sesión con número de teléfono + OTP',
+  'login.unavailable': 'Aún no disponible',
+  'login.password_hint': 'Use su contraseña de BeamOS, no la de Gmail.',
+  'login.number_typed': 'Esto es un número de móvil. La contraseña solo funciona con su correo electrónico.',
+  'login.use_email': 'Inicie sesión con su correo electrónico',
+  'phone.signin_hint': 'Puede verificar este número más tarde en Ajustes para iniciar sesión con un código.',
+  'phone.settings_desc': 'Con su número de móvil solo se inicia sesión con un código de un solo uso, después de verificarlo aquí una vez. Su contraseña solo funciona con su correo electrónico.',
+  'phone.settings_desc_sso': 'Su cuenta inicia sesión con {provider}. Una vez verificado, este número también permite iniciar sesión con un código de un solo uso, donde esté disponible.',
 };

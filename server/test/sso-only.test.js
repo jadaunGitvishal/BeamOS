@@ -191,10 +191,10 @@ test('login: SSO-only org + wrong password / unknown user -> the existing generi
   await setSsoOnly(owner.orgId, true);
   const wrong = await login(member.email, 'not-the-password');
   assert.equal(wrong.status, 401);
-  assert.deepEqual(wrong.body, { error: 'Invalid email, mobile number or password' });
+  assert.deepEqual(wrong.body, { error: 'Invalid email or password' });
   const unknown = await login(`nobody-${randTag()}@ssoonly.local`);
   assert.equal(unknown.status, 401);
-  assert.deepEqual(unknown.body, { error: 'Invalid email, mobile number or password' });
+  assert.deepEqual(unknown.body, { error: 'Invalid email or password' });
 });
 
 test('login: SSO-only org + deactivated account -> the existing deactivated 403 (not SSO_REQUIRED)', async () => {

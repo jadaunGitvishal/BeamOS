@@ -3,11 +3,9 @@
 // Failed password sign-ins, counted per account, for POST /api/auth/login. Works on
 // top of the per-IP request limit in server.js (10 requests a minute per address).
 //
-// The account key: 'u:<user id>' when the typed email or mobile number belongs to a
-// user, so sign-ins by email and by mobile share one count; otherwise the normalised
-// identifier itself ('e:<lower-cased email>' / 'p:<E.164 number>' / 'x:<text>'), so
-// unknown identifiers are limited exactly like known ones and the response never
-// tells whether an account exists.
+// The account key: 'u:<user id>' when the typed email belongs to a user; otherwise the
+// typed text itself ('e:<lower-cased email>' / 'x:<text>'), so unknown emails are limited
+// exactly like known ones and the response never tells whether an account exists.
 //
 // Two limits, both over a sliding 15-minute window:
 //   - PAIR_LIMIT (5) failures for one account from one IP address: that address is
@@ -47,12 +45,11 @@ function prune(now) {
 }
 
 // The account key for a sign-in attempt. user: the matched users row, or null.
-// identifier: { kind: 'email' | 'phone' | 'invalid', value }.
+// identifier: { kind: 'email' | 'invalid', value }.
 function accountKey(user, identifier) {
   if (user && user.id) return `u:${user.id}`;
   const v = String((identifier && identifier.value) || '');
   if (identifier && identifier.kind === 'email') return `e:${v.toLowerCase()}`;
-  if (identifier && identifier.kind === 'phone') return `p:${v}`;
   return `x:${v.trim().toLowerCase().slice(0, 64)}`;
 }
 

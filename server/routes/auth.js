@@ -332,12 +332,10 @@ router.post("/register", asyncHandler(async (req, res) => {
   sendSignupEmails(user, req);
 }));
 
-// The sign-in identifier: `identifier` (email or mobile number), or `email` from
-// clients written before mobile sign-in. Contains "@" -> an email; otherwise a mobile
-// number, canonicalised like everywhere else (lib/field-phone.js), with the server's
-// default country code for a number typed without one. Returns null when missing.
-// { kind: 'email' | 'phone' | 'invalid', value, label } - label is what the audit log
-// records: the email, or the MASKED number (never the full number).
+// What was typed to sign in: `identifier`, or `email` from older clients. Returns null
+// when missing, { mobile: true, label } for a mobile number (which has no password
+// sign-in, so it is never looked up), else { kind: 'email' | 'invalid', value, label }.
+// label is what the audit log records: the email, or the MASKED number.
 function parseLoginIdentifier(body) {
   const raw = body.identifier !== undefined && body.identifier !== null && body.identifier !== ""
     ? body.identifier
@@ -345,22 +343,11 @@ function parseLoginIdentifier(body) {
   if (typeof raw !== "string" || !raw.trim()) return null;
   const s = raw.trim();
   if (s.includes("@")) return { kind: "email", value: s.toLowerCase(), label: s };
-  const phone = looksLikePhone(s) ? normalizePhone(s) : null;
-  if (phone) return { kind: "phone", value: phone, label: `${maskPhone(phone)} (mobile)` };
-  return { kind: "invalid", value: s, label: "invalid mobile number" };
-}
-
-// The users row a sign-in identifier names, whatever the account's provider (the
-// caller decides what a non-password account gets). Email and mobile both lead here,
-// and from here on the two take the same path.
-async function findUserByIdentifier(identifier) {
-  if (identifier.kind === "email") {
-    return db.prepare("SELECT * FROM users WHERE email = ?").get(identifier.value);
+  if (looksLikePhone(s)) {
+    const phone = normalizePhone(s);
+    return { mobile: true, label: phone ? `${maskPhone(phone)} (mobile)` : "invalid mobile number" };
   }
-  if (identifier.kind === "phone") {
-    return db.prepare("SELECT * FROM users WHERE phone = ?").get(identifier.value);
-  }
-  return null;
+  return { kind: "invalid", value: s, label: "not an email address" };
 }
 
 // Compared against when no usable password hash exists (unknown identifier, an account
@@ -377,24 +364,33 @@ function passwordMatches(password, hash) {
   return false;
 }
 
-const INVALID_CREDENTIALS = { error: "Invalid email, mobile number or password" };
+const INVALID_CREDENTIALS = { error: "Invalid email or password" };
+const USE_MOBILE_CODE = { code: "USE_MOBILE_CODE", error: "Sign in with a mobile code instead" };
+const USE_EMAIL = { code: "USE_EMAIL", error: "Sign in with your email instead" };
 const LOGIN_LOCKED = {
   code: "LOGIN_LOCKED",
   error: "Too many failed sign-in attempts. Try again in 15 minutes.",
 };
 
-// Login. Email or mobile number + password. See docs/api.md (POST /api/auth/login).
+// Login with email + password (docs/sign-in.md). A mobile number signs in only with a
+// one-time code (/otp/* below): the answer to one here is the same whether it exists or
+// not, and the password is not checked.
 router.post("/login", asyncHandler(async (req, res) => {
   const { password } = req.body;
   const identifier = parseLoginIdentifier(req.body || {});
-  if (!identifier || !password)
-    return res.status(400).json({ error: "Email or mobile number and password required" });
   const ip = getClientIp(req);
+  if (identifier && identifier.mobile) {
+    logFailedLogin(identifier.label, ip, "Password sign-in with a mobile number");
+    return res.status(400).json(otp.available() ? USE_MOBILE_CODE : USE_EMAIL);
+  }
+  if (!identifier || !password)
+    return res.status(400).json({ error: "Email and password required" });
 
   // A user only when the identifier names a LOCAL (password) account: one linked to
-  // Google or Microsoft gets exactly what an unknown identifier gets. The failure
-  // count is still the account's (shared by its email and its mobile number).
-  const found = await findUserByIdentifier(identifier);
+  // Google or Microsoft gets exactly what an unknown identifier gets.
+  const found = identifier.kind === "email"
+    ? await db.prepare("SELECT * FROM users WHERE email = ?").get(identifier.value)
+    : null;
   const user = found && found.auth_provider === "local" ? found : null;
   const limitKey = loginLimiter.accountKey(found, identifier);
 
@@ -436,21 +432,21 @@ router.post("/login", asyncHandler(async (req, res) => {
   if (user.totp_enabled) {
     return res.json({
       mfa_required: true,
-      mfa_token: generateMfaPendingToken(user, { viaMobile: identifier.kind === "phone" }),
+      mfa_token: generateMfaPendingToken(user),
     });
   }
-  await issueSession(req, res, user, {}, { viaMobile: identifier.kind === "phone" });
+  await issueSession(req, res, user);
 }));
 
 // #100: finish an interactive login - shared by /login (no TOTP) and /totp/verify
 // (after TOTP). Logs the successful login + issues the full session JWT. authMethod:
 // the first step of the sign-in, with or without TOTP.
-async function issueSession(req, res, user, extra = {}, { viaMobile = false, authMethod = "password" } = {}) {
+async function issueSession(req, res, user, extra = {}, { authMethod = "password" } = {}) {
   const how = {
     google: " (signed in with Google)",
     otp: " (signed in with mobile code)",
     field_otp: " (signed in with mobile code)",
-  }[authMethod] || (viaMobile ? " (signed in with mobile number)" : "");
+  }[authMethod] || "";
   logSuccessfulLogin(user.id, user.email + how, getClientIp(req));
   const workspaceId = await ensureDefaultOrgForUser(user, {
     allowCreate: config.autoCreateOrgOnSignup,
@@ -746,7 +742,6 @@ router.post("/totp/verify", asyncHandler(async (req, res) => {
     via_recovery: viaRecovery,
     recovery_codes_remaining: await recoveryCodesRemaining(user.id),
   }, {
-    viaMobile: decoded.via_mobile === true,
     authMethod: ["google", "otp"].includes(decoded.auth_method) ? decoded.auth_method : "password",
   });
 }));
@@ -1605,8 +1600,8 @@ router.put("/me", requireAuth, asyncHandler(async (req, res) => {
   let replacementToken = null; // set when the password changes (see below)
   // Mobile number: validated (and, for a password account, the current password
   // checked) before anything is written, so a refused change saves nothing else.
-  // Stored canonical (lib/field-phone.js), the form both the password and the mobile
-  // code sign-in look up. A new number has to be verified again. users.phone is UNIQUE -> 409 on collision.
+  // Stored canonical (lib/field-phone.js), the form the mobile code
+  // sign-in looks up. A new number has to be verified again. users.phone is UNIQUE -> 409 on collision.
   let phoneChange = null; // { next } when the number changes
   if (phone !== undefined) {
     const parsed = parsePhone(phone, req.body.phone_country_code);

@@ -181,7 +181,7 @@ test.after(async () => {
 test('changing your own password ends your other sessions; this one continues with a replacement token', async () => {
   const u = await seedUser('self');
   const current = await login(u.email);
-  const other = await login(u.phone); // a second sign-in (another browser), by mobile
+  const other = await login(u.email); // a second sign-in (another browser)
   const apiToken = await mintApiToken(current);
   const currentSock = await openSocket(current);
   const otherSock = await openSocket(other);
@@ -248,9 +248,9 @@ test('changing your own password ends your other sessions; this one continues wi
   assert.ok(!rows[0].details.includes(NEW));
 });
 
-test('the forced first-login change (mobile sign-in) returns a replacement token that passes the gate', async () => {
+test('the forced first-login change returns a replacement token that passes the gate', async () => {
   const u = await seedUser('forced', { mustChange: 1 });
-  const temp = await login(u.phone);
+  const temp = await login(u.email);
   const other = await login(u.email);
   assert.equal((await call('GET', '/api/devices', { token: temp })).status, 403, 'gated before the change');
   const r = await call('PUT', '/api/auth/me', { token: temp, body: { current_password: PASSWORD, password: 'pw-session-new-2' } });
@@ -267,7 +267,7 @@ test('the forced first-login change (mobile sign-in) returns a replacement token
 test('a refused change (wrong current password, short password) ends nothing and returns no token', async () => {
   const u = await seedUser('refused');
   const current = await login(u.email);
-  const other = await login(u.phone);
+  const other = await login(u.email);
   let r = await call('PUT', '/api/auth/me', { token: current, body: { current_password: 'not-the-password', password: 'pw-session-new-3' } });
   assert.equal(r.status, 403);
   r = await call('PUT', '/api/auth/me', { token: current, body: { current_password: PASSWORD, password: 'short' } });
@@ -282,47 +282,45 @@ test('a refused change (wrong current password, short password) ends nothing and
 
 // ---------------- admin reset ----------------
 
-for (const via of ['email', 'mobile']) {
-  test(`an admin's password reset ends every session of a user signed in by ${via}, and closes their sockets`, async () => {
-    const u = await seedUser(`reset-${via}`);
-    const ident = via === 'email' ? u.email : u.phone;
-    const s1 = await login(ident);
-    const s2 = await login(ident);
-    const apiToken = await mintApiToken(s1);
-    const sock = await openSocket(s1);
-    const oldLink = await screenshotLink(s1);
-    const adminSock = await openSocket(admin.token);
+test("an admin's password reset ends every session of a user, and closes their sockets", async () => {
+  const u = await seedUser('reset');
+  const ident = u.email;
+  const s1 = await login(ident);
+  const s2 = await login(ident);
+  const apiToken = await mintApiToken(s1);
+  const sock = await openSocket(s1);
+  const oldLink = await screenshotLink(s1);
+  const adminSock = await openSocket(admin.token);
 
-    const since = await maxAuditId(db);
-    const NEW = `pw-reset-${via}-1`;
-    const r = await call('PUT', `/api/auth/users/${u.id}/password`, { token: admin.token, body: { password: NEW } });
-    assert.equal(r.status, 200, r.text);
-    assert.deepEqual(r.body, { success: true });
+  const since = await maxAuditId(db);
+  const NEW = 'pw-reset-new-1';
+  const r = await call('PUT', `/api/auth/users/${u.id}/password`, { token: admin.token, body: { password: NEW } });
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.body, { success: true });
 
-    for (const t of [s1, s2]) assert.deepEqual((await me(t)).body, SESSION_ENDED);
-    assert.ok(await waitFor(() => sock.closed), 'socket closed');
-    assert.deepEqual(sock.ended, SESSION_ENDED);
-    assert.equal(await loadLink(oldLink), '401 SESSION_ENDED');
-    assert.equal((await call('GET', '/api/devices', { token: apiToken })).status, 200, 'API token unaffected');
+  for (const t of [s1, s2]) assert.deepEqual((await me(t)).body, SESSION_ENDED);
+  assert.ok(await waitFor(() => sock.closed), 'socket closed');
+  assert.deepEqual(sock.ended, SESSION_ENDED);
+  assert.equal(await loadLink(oldLink), '401 SESSION_ENDED');
+  assert.equal((await call('GET', '/api/devices', { token: apiToken })).status, 200, 'API token unaffected');
 
-    // The admin is unaffected.
-    assert.equal((await me(admin.token)).status, 200);
-    assert.equal(adminSock.closed, false);
+  // The admin is unaffected.
+  assert.equal((await me(admin.token)).status, 200);
+  assert.equal(adminSock.closed, false);
 
-    // Signing in again with the new password: a working session whose screenshots load.
-    assert.equal((await call('POST', '/api/auth/login', { body: { identifier: ident, password: PASSWORD } })).status, 401);
-    const fresh = await login(ident, NEW);
-    assert.equal((await me(fresh)).status, 200);
-    assert.equal(await loadLink(await screenshotLink(fresh)), 200);
-    assert.equal(await loadLink(await listLink(fresh)), 200);
+  // Signing in again with the new password: a working session whose screenshots load.
+  assert.equal((await call('POST', '/api/auth/login', { body: { identifier: ident, password: PASSWORD } })).status, 401);
+  const fresh = await login(ident, NEW);
+  assert.equal((await me(fresh)).status, 200);
+  assert.equal(await loadLink(await screenshotLink(fresh)), 200);
+  assert.equal(await loadLink(await listLink(fresh)), 200);
 
-    await waitForAuditRows(db, { sinceId: since, actions: ['password_reset_for_user'] });
-    const rows = await auditRows(since, 'password_reset_for_user');
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0].user_id, admin.id);
-    assert.equal(rows[0].details, `target: ${u.email}, sessions ended`);
-  });
-}
+  await waitForAuditRows(db, { sinceId: since, actions: ['password_reset_for_user'] });
+  const rows = await auditRows(since, 'password_reset_for_user');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].user_id, admin.id);
+  assert.equal(rows[0].details, `target: ${u.email}, sessions ended`);
+});
 
 test('a user who was never reset and never changed their password is unaffected', async () => {
   const u = await seedUser('untouched');

@@ -123,7 +123,7 @@ test('password login: refused with a clear 403 AFTER a correct password; a wrong
   assert.match((await ok.json()).error, /deactivated/);
   const bad = await post('/api/auth/login', { email: u.email, password: 'wrong-password-1' });
   assert.equal(bad.status, 401);
-  assert.equal((await bad.json()).error, 'Invalid email, mobile number or password');
+  assert.equal((await bad.json()).error, 'Invalid email or password');
 });
 
 test('API token (st_): acts AS its owner, so it dies with the owner\'s deactivation', async () => {
