@@ -216,7 +216,7 @@ async function verifyEntraIdToken(raw, overrides = {}) {
   const emails = [...new Set(
     [payload.email, payload.preferred_username]
       .filter((v) => typeof v === 'string' && v.includes('@'))
-      .map((v) => v.toLowerCase()),
+      .map((v) => v.trim().toLowerCase()),
   )];
   if (!emails.length) {
     throw new Error('token carries no email or preferred_username claim');

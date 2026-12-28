@@ -127,6 +127,17 @@ CREATE TABLE IF NOT EXISTS users (
     activation_nudge_sent_at BIGINT,
     created_at      BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     updated_at      BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+    -- Encrypted copies of the readable columns above, and lookup codes (lib/pii-fields.js).
+    -- Written together with them once the PII_* keys are set. Nothing reads them yet.
+    email_enc           VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    email_lookup        CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    name_enc            VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    phone_enc           VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    phone_lookup        CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    scim_user_name_enc  VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    avatar_url_enc      VARCHAR(2800) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    UNIQUE KEY uniq_users_email_lookup (email_lookup),
+    UNIQUE KEY uniq_users_phone_lookup (phone_lookup),
     FOREIGN KEY (plan_id) REFERENCES plans(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -264,6 +275,8 @@ CREATE TABLE IF NOT EXISTS workspaces (
     admin_lost_at         BIGINT NULL,
     created_at            BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     updated_at            BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+    billing_contact_email_enc VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NULL, -- lib/pii-fields.js
+    billing_notes_enc     MEDIUMTEXT CHARACTER SET ascii COLLATE ascii_bin NULL,
     UNIQUE(organization_id, slug),
     FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE,
     FOREIGN KEY (created_by) REFERENCES users(id),
@@ -352,6 +365,9 @@ CREATE TABLE IF NOT EXISTS workspace_invites (
     invited_by      VARCHAR(64) NOT NULL,
     expires_at      BIGINT NOT NULL,
     created_at      BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+    email_enc       VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NULL, -- lib/pii-fields.js
+    email_lookup    CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    INDEX idx_workspace_invites_email_lookup (email_lookup),
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
     FOREIGN KEY (invited_by) REFERENCES users(id),
     FOREIGN KEY (custom_role_id) REFERENCES custom_roles(id) ON DELETE SET NULL
@@ -759,6 +775,9 @@ CREATE TABLE IF NOT EXISTS team_invites (
     invited_by      VARCHAR(64) NOT NULL,
     expires_at      BIGINT NOT NULL,
     created_at      BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+    email_enc       VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NULL, -- lib/pii-fields.js
+    email_lookup    CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    INDEX idx_team_invites_email_lookup (email_lookup),
     FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE,
     FOREIGN KEY (invited_by) REFERENCES users(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -1417,6 +1436,7 @@ CREATE TABLE IF NOT EXISTS outage_escalations (
     outage_start     BIGINT NOT NULL,
     alerted_at       BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     recipient_email  VARCHAR(500) NOT NULL,
+    recipient_email_enc VARCHAR(2800) CHARACTER SET ascii COLLATE ascii_bin NULL, -- lib/pii-fields.js
     UNIQUE KEY uq_outage_escalations_device_start (device_id, outage_start)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 -- Serves the sweep's "already escalated?" prefilter.
@@ -1437,6 +1457,7 @@ CREATE TABLE IF NOT EXISTS ticket_escalations (
     workspace_id     VARCHAR(64) NOT NULL,
     alerted_at       BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     recipient_email  VARCHAR(500) NOT NULL,
+    recipient_email_enc VARCHAR(2800) CHARACTER SET ascii COLLATE ascii_bin NULL, -- lib/pii-fields.js
     UNIQUE KEY uq_ticket_escalations_ticket (ticket_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -1454,6 +1475,7 @@ CREATE TABLE IF NOT EXISTS warranty_alerts (
     warranty_expiry_date  VARCHAR(10) NOT NULL,
     alerted_at            BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     recipient_email       VARCHAR(500) NOT NULL,
+    recipient_email_enc VARCHAR(2800) CHARACTER SET ascii COLLATE ascii_bin NULL, -- lib/pii-fields.js
     UNIQUE KEY uq_warranty_alerts_device_expiry (device_id, warranty_expiry_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

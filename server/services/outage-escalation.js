@@ -36,6 +36,7 @@ const { resolveWorkspaceAdmins } = require('./report-digest');
 const { buildAlertHtml } = require('./alerts');
 const { autoCreateBreachTickets } = require('./sla-breach-ticket');
 const { isDuplicateKeyError, humanOutage } = require('../lib/outage-format');
+const piiFields = require('../lib/pii-fields');
 
 function deviceUrl(deviceId) {
   return `${config.publicBaseUrl}/dashboard#/device/${encodeURIComponent(deviceId)}`;
@@ -107,10 +108,6 @@ async function runOutageEscalations(dbh = defaultDb, opts = {}) {
       ).map((r) => `${r.device_id} ${r.outage_start}`),
     );
 
-    const claim = dbh.prepare(
-      'INSERT INTO outage_escalations (device_id, workspace_id, outage_start, recipient_email) VALUES (?, ?, ?, ?)',
-    );
-
     for (const o of breaches) {
       if (known.has(`${o.device_id} ${o.outage_start}`)) {
         skipped++;
@@ -132,7 +129,10 @@ async function runOutageEscalations(dbh = defaultDb, opts = {}) {
       // "this incident is now escalated" flag. A dup here means a concurrent
       // tick beat us — treat as already-alerted.
       try {
-        await claim.run(o.device_id, o.workspace_id, o.outage_start, recipients.join(', ').slice(0, 500));
+        const pii = piiFields.write('outage_escalations', { recipient_email: recipients.join(', ').slice(0, 500) });
+        await dbh.prepare(
+          `INSERT INTO outage_escalations (device_id, workspace_id, outage_start, ${pii.columns}) VALUES (?, ?, ?, ${pii.marks})`,
+        ).run(o.device_id, o.workspace_id, o.outage_start, ...pii.values);
       } catch (e) {
         if (isDuplicateKeyError(e)) {
           skipped++;

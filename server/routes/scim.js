@@ -54,6 +54,7 @@ const { setUserDeactivated } = require('../lib/user-deactivation');
 const { LastPlatformAdminError } = require('../lib/platform-admin-guard');
 const { logActivity, auditInTx, AuditUnavailableError, getClientIp } = require('../services/activity');
 const { isDuplicateKeyError } = require('../lib/outage-format');
+const piiFields = require('../lib/pii-fields');
 
 const router = express.Router();
 
@@ -596,9 +597,13 @@ router.post('/Users', asyncHandler(async (req, res) => {
     // identity and the audit row commit together (no row, no change: 503 SCIM error).
     await db.retryOnDeadlock(() => db.transaction(async (tx) => {
       await tx.prepare('INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, ?)').run(orgId, userId, SCIM_ORG_ROLE);
+      const pii = piiFields.write('users', {
+        scim_user_name: input.userName,
+        ...((input.displayName ?? null) !== null && { name: input.displayName }), // absent: keeps its name
+      });
       await tx.prepare(
-        `UPDATE users SET scim_user_name = ?, scim_external_id = ?, name = COALESCE(?, name), updated_at = UNIX_TIMESTAMP() WHERE id = ?`,
-      ).run(input.userName, input.externalId ?? null, input.displayName ?? null, userId);
+        `UPDATE users SET ${pii.set}, scim_external_id = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?`,
+      ).run(...pii.values, input.externalId ?? null, userId);
       await auditInTx(tx, scimAuditFields(req, 'scim:user_linked', email));
     })());
     if (input.active !== undefined && !(await isSharedAccount(db, orgId, existing))) {
@@ -607,6 +612,7 @@ router.post('/Users', asyncHandler(async (req, res) => {
   } else {
     userId = crypto.randomUUID();
     const displayName = input.displayName || input.userName.split('@')[0];
+    const pii = piiFields.write('users', { email, name: displayName, scim_user_name: input.userName });
     try {
       // Phase 1C: a new account in the org is a grant - the user, the membership and the
       // audit row commit together (no row, no account: 503 SCIM error).
@@ -615,9 +621,9 @@ router.post('/Users', asyncHandler(async (req, res) => {
         // same Entra tenant's "Sign in with Microsoft" (routes/auth.js matches it by
         // email). No password - there is no local credential to leak.
         await tx.prepare(
-          `INSERT INTO users (id, email, name, auth_provider, role, plan_id, scim_user_name, scim_external_id, deactivated_at)
-           VALUES (?, ?, ?, 'microsoft', 'user', 'enterprise', ?, ?, ?)`,
-        ).run(userId, email, displayName, input.userName, input.externalId ?? null,
+          `INSERT INTO users (id, ${pii.columns}, auth_provider, role, plan_id, scim_external_id, deactivated_at)
+           VALUES (?, ${pii.marks}, 'microsoft', 'user', 'enterprise', ?, ?)`,
+        ).run(userId, ...pii.values, input.externalId ?? null,
           input.active === false ? Math.floor(Date.now() / 1000) : null);
         await tx.prepare('INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, ?)').run(orgId, userId, SCIM_ORG_ROLE);
         await auditInTx(tx, scimAuditFields(req, 'scim:user_created', email));
@@ -641,6 +647,7 @@ router.post('/Users', asyncHandler(async (req, res) => {
 async function applyChanges(req, row, changes) {
   const shared = await isSharedAccount(db, req.scim.organizationId, row);
   const sets = [], params = [];
+  const setPii = (values) => { const w = piiFields.write('users', values); sets.push(w.set); params.push(...w.values); };
   if (changes.userName !== undefined) {
     const email = changes.userName.toLowerCase();
     if (email !== row.email) {
@@ -649,13 +656,13 @@ async function applyChanges(req, row, changes) {
       if (shared) throw new ScimError(400, 'userName (email) can only be changed for accounts that belong to this organization alone', 'mutability');
       const clash = await db.prepare('SELECT id FROM users WHERE email = ? AND id <> ?').get(email, row.id);
       if (clash) throw new ScimError(409, `A user with userName "${changes.userName}" already exists`, 'uniqueness');
-      sets.push('email = ?'); params.push(email);
+      setPii({ email });
     }
-    sets.push('scim_user_name = ?'); params.push(changes.userName);
+    setPii({ scim_user_name: changes.userName });
   }
   if (changes.displayName !== undefined && changes.displayName !== (row.name || '')) {
     if (!shared) {
-      sets.push('name = ?'); params.push(changes.displayName);
+      setPii({ name: changes.displayName });
     } else if (changes.active !== false) {
       // The name of an account that also belongs elsewhere is not this org's to
       // change either. A request that removes the account from this org

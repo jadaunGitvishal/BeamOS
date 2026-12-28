@@ -32,6 +32,11 @@
 // that already match, rather than erroring on duplicate keys (SQLite is treated as
 // the authoritative source on every column for every re-run).
 //
+// Emails are trimmed and lowercased, as everywhere else. With the PII_* keys set, the
+// encrypted copies are written with the values (lib/pii-fields.js). A user whose email or
+// number belongs to another user ID stops the import before anything is written: ON
+// DUPLICATE KEY UPDATE would overwrite that other account.
+//
 // FOREIGN_KEY_CHECKS is disabled for the whole copy (same discipline schema.sql
 // itself uses) so table order doesn't need to be a strict topological sort - it's
 // still copied roughly parent-first (matching schema.sql's declaration order) for
@@ -52,7 +57,10 @@ try {
   console.error(`ERROR: ${e.message}`);
   process.exit(1);
 }
-const { initDb } = require('../db/database');
+const { initDb, db } = require('../db/database');
+const { FIELDS, copyColumns, write, loggable } = require('../lib/pii-fields');
+const { piiCrypto } = require('../lib/pii-crypto');
+const { checkPiiKeys } = require('../lib/pii-key-check');
 
 function parseArgs(argv) {
   const args = { skip: new Set(), dryRun: false, yes: false, includeSchemaMigrations: false };
@@ -145,7 +153,48 @@ function toMysqlValue(v) {
 
 const BATCH_SIZE = 500;
 
-async function migrateTable(sqliteDb, conn, tableName, { dryRun }) {
+const normalEmail = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : v);
+
+// The personal data of one row, ready to write: { columns, values }.
+function personalData(table, row, columns, pii) {
+  const given = {};
+  for (const c of columns) given[c] = FIELDS[table][c].lookup === 'email' ? normalEmail(toMysqlValue(row[c])) : toMysqlValue(row[c]);
+  try {
+    return write(table, given, pii);
+  } catch (e) {
+    throw new Error(`${table} ${row.id}: ${e.code || 'cannot be encrypted'}`);
+  }
+}
+
+// IDs of source users whose email or number belongs to another ID, in the source or in MySQL.
+function clashingUserIds(source, target) {
+  const owner = new Map(), clashes = new Set();
+  for (const [rows, fromSource] of [[target, false], [source, true]]) {
+    for (const row of rows) {
+      for (const [column, value] of [['email', normalEmail(row.email)], ['phone', row.phone]]) {
+        if (!value) continue;
+        const key = `${column}:${value}`;
+        if (fromSource && owner.has(key) && owner.get(key) !== row.id) clashes.add(row.id).add(owner.get(key));
+        owner.set(key, row.id);
+      }
+    }
+  }
+  return [...clashes];
+}
+
+// Before anything is written: throws when a user can't be imported safely.
+async function checkUsers(sqliteDb, conn, pii) {
+  const cols = getSqliteColumns(sqliteDb, 'users');
+  if (!cols) return;
+  const personal = ['email', 'phone'].filter((c) => cols.includes(c));
+  const source = sqliteDb.prepare(`SELECT ${['id', ...personal].map((c) => `"${c}"`).join(', ')} FROM users`).all();
+  const [target] = await conn.query('SELECT id, email, phone FROM users');
+  const clashes = clashingUserIds(source, target);
+  if (clashes.length) throw new Error(`these user IDs share an email or mobile number with another user ID: ${clashes.join(', ')}. Nothing was imported`);
+  for (const row of source) personalData('users', row, personal, pii);
+}
+
+async function migrateTable(sqliteDb, conn, tableName, { dryRun, pii = piiCrypto() }) {
   const sqliteCols = getSqliteColumns(sqliteDb, tableName);
   if (!sqliteCols) {
     console.log(`  [skip] ${tableName}: not present in source SQLite database`);
@@ -161,7 +210,8 @@ async function migrateTable(sqliteDb, conn, tableName, { dryRun }) {
   const sqliteColSet = new Set(sqliteCols);
   const commonCols = mysqlCols.filter(c => mysqlColSet.has(c) && sqliteColSet.has(c));
   const droppedCols = sqliteCols.filter(c => !mysqlColSet.has(c));
-  const defaultedCols = mysqlCols.filter(c => !sqliteColSet.has(c));
+  const copies = new Set(FIELDS[tableName] ? copyColumns(tableName).map(c => c.column) : []); // not from the source
+  const defaultedCols = mysqlCols.filter(c => !sqliteColSet.has(c) && !copies.has(c));
 
   const rows = sqliteDb.prepare(`SELECT ${commonCols.map(c => `"${c}"`).join(', ')} FROM "${tableName}"`).all();
 
@@ -171,13 +221,19 @@ async function migrateTable(sqliteDb, conn, tableName, { dryRun }) {
 
   if (dryRun || rows.length === 0) return { table: tableName, sourceRows: rows.length, copied: 0 };
 
-  const colList = commonCols.map(c => `\`${c}\``).join(', ');
-  const updateClause = commonCols.map(c => `\`${c}\` = VALUES(\`${c}\`)`).join(', ');
+  const personal = commonCols.filter(c => FIELDS[tableName] && FIELDS[tableName][c]);
+  const plain = commonCols.filter(c => !personal.includes(c));
+  const written = personal.length ? [...plain, ...personalData(tableName, rows[0], personal, pii).columns.split(', ')] : plain;
+  const colList = written.map(c => `\`${c}\``).join(', ');
+  const updateClause = written.map(c => `\`${c}\` = VALUES(\`${c}\`)`).join(', ');
   const sql = `INSERT INTO \`${tableName}\` (${colList}) VALUES ? ON DUPLICATE KEY UPDATE ${updateClause}`;
 
   let copied = 0;
   for (let i = 0; i < rows.length; i += BATCH_SIZE) {
-    const batch = rows.slice(i, i + BATCH_SIZE).map(row => commonCols.map(c => toMysqlValue(row[c])));
+    const batch = rows.slice(i, i + BATCH_SIZE).map(row => [
+      ...plain.map(c => toMysqlValue(row[c])),
+      ...(personal.length ? personalData(tableName, row, personal, pii).values : []),
+    ]);
     await conn.query(sql, [batch]);
     copied += batch.length;
   }
@@ -259,6 +315,7 @@ async function main() {
   await initDb();
 
   if (!args.dryRun) {
+    await checkPiiKeys(db);
     await snapshotTarget('pre-sqlite-migration');
   }
 
@@ -275,6 +332,7 @@ async function main() {
   });
 
   try {
+    if (!args.skip.has('users')) await checkUsers(sqliteDb, conn, piiCrypto());
     if (!args.dryRun) await conn.query('SET FOREIGN_KEY_CHECKS = 0');
 
     const results = [];
@@ -305,6 +363,10 @@ async function main() {
   return 0;
 }
 
-main()
-  .then((code) => process.exit(code))
-  .catch((e) => { console.error('FATAL:', e); process.exit(1); });
+if (require.main === module) {
+  main()
+    .then((code) => process.exit(code))
+    .catch((e) => { console.error('FATAL:', loggable(e)); process.exit(1); });
+}
+
+module.exports = { migrateTable, checkUsers, clashingUserIds };
