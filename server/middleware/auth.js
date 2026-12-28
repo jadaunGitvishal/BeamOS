@@ -3,6 +3,7 @@ const jwt = require('jsonwebtoken');
 const config = require('../config');
 const { db } = require('../db/database');
 const { asyncHandler } = require('../lib/async-handler');
+const { pick, open: openPii } = require('../lib/pii-read');
 // Required lazily (lib/session-policy -> lib/sso-policy -> this file).
 const sessionPolicy = () => require('../lib/session-policy');
 const clientIp = (req) => require('../services/activity').getClientIp(req);
@@ -100,7 +101,7 @@ const requireAuth = asyncHandler(async function requireAuth(req, res, next) {
   // accepts it. If this check is removed, password-alone yields a working session and
   // TOTP is bypassed. (Covered by the mfa_pending bite-test.)
   if (decoded.mfa_pending) return res.status(401).json({ error: 'mfa_required' });
-  const { deactivated_at, sessions_valid_after, ...user } = await db.prepare('SELECT id, email, name, role, auth_provider, avatar_url, plan_id, email_alerts, must_change_password, deactivated_at, sessions_valid_after FROM users WHERE id = ?').get(decoded.id) || {};
+  const { deactivated_at, sessions_valid_after, ...user } = openPii(await db.prepare(`SELECT id, ${pick('users', '', ['email', 'name', 'avatar_url'])}, role, auth_provider, plan_id, email_alerts, must_change_password, deactivated_at, sessions_valid_after FROM users WHERE id = ?`).get(decoded.id)) || {};
   if (!user.id) return res.status(401).json({ error: 'User not found' });
   // Ref 5/8: deactivation is checked HERE, on every request, against the row just
   // read - not baked into the JWT - so a deactivated user's still-unexpired session
@@ -158,7 +159,7 @@ async function sessionUser(token, { ip = null } = {}) {
 async function sessionUserFromClaims(decoded, { ip = null } = {}) {
   if (decoded.recovery) return { user: recoveryUser(decoded), claims: decoded };
   if (decoded.mfa_pending || !decoded.id) return { user: null, error: 'mfa_required' };
-  const row = await db.prepare('SELECT id, email, role, must_change_password, deactivated_at, sessions_valid_after FROM users WHERE id = ?').get(decoded.id);
+  const row = openPii(await db.prepare(`SELECT id, ${pick('users', '', ['email'])}, role, must_change_password, deactivated_at, sessions_valid_after FROM users WHERE id = ?`).get(decoded.id));
   if (!row) return { user: null, error: 'User not found' };
   if (row.deactivated_at) return { user: null, error: 'account_deactivated' };
   // As in requireAuth (#7): until the forced password change is done, the session opens
@@ -190,7 +191,7 @@ const optionalAuth = asyncHandler(async function optionalAuth(req, res, next) {
     let user;
     if (decoded.recovery) user = recoveryUser(decoded);
     else {
-      const { deactivated_at, sessions_valid_after, ...row } = await db.prepare('SELECT id, email, name, role, auth_provider, avatar_url, plan_id, deactivated_at, sessions_valid_after FROM users WHERE id = ?').get(decoded.id) || {};
+      const { deactivated_at, sessions_valid_after, ...row } = openPii(await db.prepare(`SELECT id, ${pick('users', '', ['email', 'name', 'avatar_url'])}, role, auth_provider, plan_id, deactivated_at, sessions_valid_after FROM users WHERE id = ?`).get(decoded.id)) || {};
       // Ref 5/8: a deactivated user's token is treated as no token at all.
       if (!row.id || deactivated_at) return next();
       const refusal = await sessionPolicy().sessionRefusal(db, { ...row, sessions_valid_after }, decoded, { ip: clientIp(req) });

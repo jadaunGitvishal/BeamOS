@@ -8,7 +8,7 @@ const {
   TICKET_STATUSES,
   TICKET_PRIORITIES,
   TICKET_CATEGORIES,
-  TICKET_SELECT,
+  ticketSelect,
   ticketRow,
 } = require('../lib/ticket-query');
 const { ticketSlaTargets, summariseTicketSla } = require('../lib/ticket-sla');
@@ -24,7 +24,7 @@ const { ticketSlaTargets, summariseTicketSla } = require('../lib/ticket-sla');
 // not a :id URL param - the same shape routes/sim-inventory.js already uses
 // for its own token-reachable GETs, and the natural fit for a token that is
 // bound to exactly one workspace (middleware/apiToken.js). Row shaping
-// (TICKET_SELECT/ticketRow) is imported from lib/ticket-query.js, the SAME
+// (ticketSelect/ticketRow) is imported from lib/ticket-query.js, the SAME
 // module routes/workspaces.js's own ticket GET routes use - one query, one
 // shape, both surfaces, no drift.
 
@@ -64,7 +64,7 @@ router.get(
     }
 
     const rows = await db
-      .prepare(`${TICKET_SELECT} WHERE ${filters.join(' AND ')} ORDER BY t.created_at DESC, t.id DESC`)
+      .prepare(`${ticketSelect()} WHERE ${filters.join(' AND ')} ORDER BY t.created_at DESC, t.id DESC`)
       .all(...params);
     const nowSec = Math.floor(Date.now() / 1000);
     res.json(rows.map((r) => ticketRow(r, nowSec)));
@@ -100,7 +100,7 @@ router.get(
   asyncHandler(async (req, res) => {
     if (!req.workspaceId) return res.status(403).json({ error: 'No workspace context' });
     const row = await db
-      .prepare(`${TICKET_SELECT} WHERE t.id = ? AND t.workspace_id = ?`)
+      .prepare(`${ticketSelect()} WHERE t.id = ? AND t.workspace_id = ?`)
       .get(req.params.ticketId, req.workspaceId);
     if (!row) return res.status(404).json({ error: 'Ticket not found' });
     res.json(ticketRow(row));

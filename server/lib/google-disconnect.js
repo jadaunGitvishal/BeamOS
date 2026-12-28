@@ -8,6 +8,7 @@
 // way, as it can be switched off for the whole server.
 
 const { auditInTx } = require('../services/activity');
+const { pick, open } = require('./pii-read');
 
 const googleIsOnlyWayIn = (u) => u.auth_provider === 'google' || (u.auth_provider === 'local' && !u.password_hash);
 
@@ -20,9 +21,9 @@ const GOOGLE_ONLY_SIGN_IN = {
 // Returns null (no such user), { refused: true } or { user: { id, email }, changed }.
 async function disconnectGoogle(db, userId, { audit, endSessions = false }) {
   return db.retryOnDeadlock(() => db.transaction(async (tx) => {
-    const u = await tx
-      .prepare('SELECT id, email, auth_provider, password_hash, google_id FROM users WHERE id = ? FOR UPDATE')
-      .get(userId);
+    const u = open(await tx
+      .prepare(`SELECT id, ${pick('users', '', ['email'])}, auth_provider, password_hash, google_id FROM users WHERE id = ? FOR UPDATE`)
+      .get(userId));
     if (!u) return null;
     const user = { id: u.id, email: u.email };
     if (!u.google_id) return { user, changed: false };

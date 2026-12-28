@@ -18,15 +18,16 @@
 
 const crypto = require('crypto');
 const { generateToken, hashToken, displayPrefix } = require('../middleware/apiToken');
+const { pick, open } = require('./pii-read');
 
 const BILLING_SCOPE = 'billing:read';
 
 // The platform OWNER = highest-privilege user. #14 collapsed superadmin → platform_admin,
 // so PLATFORM_ROLES is the top tier; there is no finer "owner" tier. Oldest such user wins.
 async function resolveOwner(db) {
-  return db.prepare(
-    "SELECT id, email FROM users WHERE role IN ('platform_admin','superadmin') ORDER BY created_at ASC, id ASC LIMIT 1"
-  ).get();
+  return open(await db.prepare(
+    `SELECT id, ${pick('users', '', ['email'])} FROM users WHERE role IN ('platform_admin','superadmin') ORDER BY created_at ASC, id ASC LIMIT 1`
+  ).get());
 }
 
 // A workspace to satisfy the NOT NULL FK — the owner's first workspace (as tenancy resolves

@@ -5,6 +5,7 @@ const https = require("https");
 const { v4: uuidv4 } = require("uuid");
 const googleOAuth = require("../lib/google-oauth");
 const piiFields = require("../lib/pii-fields");
+const { pick, where, open, openRow, needReadable, isUnavailable, nameFor } = require("../lib/pii-read");
 const otp = require("../lib/otp");
 const { disconnectGoogle, GOOGLE_ONLY_SIGN_IN } = require("../lib/google-disconnect");
 const { db } = require("../db/database");
@@ -119,7 +120,7 @@ async function ensureDefaultOrgForUser(user, { allowCreate = true, tx = null, ip
   const orgId = uuidv4();
   const wsId = uuidv4();
   const orgName =
-    user.name && user.name.trim()
+    user.name && user.name.trim() && !isUnavailable(user.name)
       ? `${user.name}'s organization`
       : `${user.email}'s organization`;
   // db.transaction()'s callback gets a transaction-scoped handle (tx) - statements
@@ -190,7 +191,7 @@ async function createAccountTx({ insertUser, allowOrg, auditFields }) {
     const role = isFirst ? "platform_admin" : "user";
     const id = uuidv4();
     await insertUser(tx, id, role);
-    const user = await tx.prepare("SELECT * FROM users WHERE id = ?").get(id);
+    const user = openRow("users", await tx.prepare("SELECT * FROM users WHERE id = ?").get(id));
     const workspaceId = await ensureDefaultOrgForUser(user, { allowCreate: allowOrg(isFirst), tx });
     const org = workspaceId
       ? await tx.prepare("SELECT id, name FROM organizations WHERE owner_user_id = ? LIMIT 1").get(id)
@@ -261,9 +262,10 @@ router.post("/register", asyncHandler(async (req, res) => {
   const parsedPhone = parseRequiredPhone(req.body.phone, req.body.phone_country_code);
   if (parsedPhone.error) return res.status(400).json({ error: parsedPhone.error });
 
+  const by = where("users.email", email.toLowerCase());
   const existing = await db
-    .prepare("SELECT id FROM users WHERE email = ?")
-    .get(email.toLowerCase());
+    .prepare(`SELECT id FROM users WHERE ${by.sql}`)
+    .get(by.param);
   if (existing)
     return res.status(409).json({ error: "Email already registered" });
 
@@ -324,11 +326,11 @@ router.post("/register", asyncHandler(async (req, res) => {
   }
   if (created.refused) return res.status(403).json(REGISTRATION_DISABLED);
   const { workspaceId } = created;
-  const user = await db
+  const user = open(await db
     .prepare(
-      "SELECT id, email, name, role, auth_provider, avatar_url, plan_id, stripe_customer_id, stripe_subscription_id, subscription_status, subscription_ends FROM users WHERE id = ?",
+      `SELECT id, ${pick("users", "", ["email", "name", "avatar_url"])}, role, auth_provider, plan_id, stripe_customer_id, stripe_subscription_id, subscription_status, subscription_ends FROM users WHERE id = ?`,
     )
-    .get(created.user.id);
+    .get(created.user.id));
   const token = generateToken(user, workspaceId, { authMethod: "password" });
 
   res.status(201).json({ token, user, current_workspace_id: workspaceId });
@@ -377,6 +379,13 @@ const LOGIN_LOCKED = {
   error: "Too many failed sign-in attempts. Try again in 15 minutes.",
 };
 
+// The whole users row with this email, or undefined.
+async function userByEmail(email) {
+  const by = where("users.email", email);
+  return openRow("users", await db.prepare(`SELECT * FROM users WHERE ${by.sql}`).get(by.param));
+}
+const userById = async (id) => openRow("users", await db.prepare("SELECT * FROM users WHERE id = ?").get(id));
+
 // Login with email + password (docs/sign-in.md). A mobile number signs in only with a
 // one-time code (/otp/* below): the answer to one here is the same whether it exists or
 // not, and the password is not checked.
@@ -393,9 +402,7 @@ router.post("/login", asyncHandler(async (req, res) => {
 
   // A user only when the identifier names a LOCAL (password) account: one linked to
   // Google or Microsoft gets exactly what an unknown identifier gets.
-  const found = identifier.kind === "email"
-    ? await db.prepare("SELECT * FROM users WHERE email = ?").get(identifier.value)
-    : null;
+  const found = identifier.kind === "email" ? await userByEmail(identifier.value) : null;
   const user = found && found.auth_provider === "local" ? found : null;
   const limitKey = loginLimiter.accountKey(found, identifier);
 
@@ -447,6 +454,7 @@ router.post("/login", asyncHandler(async (req, res) => {
 // (after TOTP). Logs the successful login + issues the full session JWT. authMethod:
 // the first step of the sign-in, with or without TOTP.
 async function issueSession(req, res, user, extra = {}, { authMethod = "password" } = {}) {
+  needReadable(user, "email");
   const how = {
     google: " (signed in with Google)",
     otp: " (signed in with mobile code)",
@@ -549,11 +557,11 @@ router.get("/totp/status", requireAuth, asyncHandler(async (req, res) => {
 
 // Step 1: mint a pending secret + return the otpauth:// URI (frontend renders the QR).
 router.post("/totp/setup", requireAuth, asyncHandler(async (req, res) => {
-  const u = await db
+  const u = needReadable(open(await db
     .prepare(
-      "SELECT auth_provider, totp_enabled, email FROM users WHERE id = ?",
+      `SELECT auth_provider, totp_enabled, ${pick("users", "", ["email"])} FROM users WHERE id = ?`,
     )
-    .get(req.user.id);
+    .get(req.user.id)), "email");
   if (u.auth_provider !== "local")
     return res.status(400).json({
       error:
@@ -712,7 +720,7 @@ router.post("/totp/verify", asyncHandler(async (req, res) => {
     return res.status(401).json({ error: "invalid mfa token" });
   if (totpLockout.isLocked(decoded.id)) return res.status(429).json(TOTP_LOCKED);
 
-  const user = await db.prepare("SELECT * FROM users WHERE id = ?").get(decoded.id);
+  const user = needReadable(await userById(decoded.id), "email");
   if (!user || !user.totp_enabled)
     return res.status(401).json({ error: "invalid mfa token" });
   // Ref 5/8: deactivated between the password step and this one.
@@ -783,9 +791,10 @@ async function sendLoginCode(req, res) {
   if (!otp.available()) return otpOff(res);
   const parsed = parseRequiredPhone(req.body?.phone, req.body?.phone_country_code);
   if (parsed.error) return res.status(400).json({ error: parsed.error });
-  const user = await db
-    .prepare("SELECT id, phone, phone_verified_at, phone_verified_by FROM users WHERE phone = ?")
-    .get(parsed.phone);
+  const by = where("users.phone", parsed.phone);
+  const user = open(await db
+    .prepare(`SELECT id, ${pick("users", "", ["phone"])}, phone_verified_at, phone_verified_by FROM users WHERE ${by.sql}`)
+    .get(by.param));
   const r = await otp.request(db, {
     purpose: "login",
     phone: parsed.phone,
@@ -805,7 +814,8 @@ async function verifyLoginCode(req, res, { fieldApp = false } = {}) {
   if (!request_id || !code) return res.status(400).json({ error: "request_id and code are required" });
   const ip = getClientIp(req);
   const r = await otp.check(db, { purpose: "login", requestId: request_id, code });
-  const user = r.userId ? await db.prepare("SELECT * FROM users WHERE id = ?").get(r.userId) : null;
+  const user = r.userId ? await userById(r.userId) : null;
+  if (r.ok) needReadable(user, "phone", "email");
   // The number may have been changed since the code was sent.
   if (!r.ok || !user || !otp.isVerified(user) || otp.phoneHash(user.phone) !== r.phoneHash) {
     await logFailedLogin(user ? maskPhone(user.phone) : "(mobile code)", ip, "Wrong or expired mobile code");
@@ -837,9 +847,9 @@ router.post("/otp/verify", asyncHandler((req, res) => verifyLoginCode(req, res))
 // Settings: the signed-in user proves that the number on their account is theirs.
 router.post("/phone/send-code", requireAuth, asyncHandler(async (req, res) => {
   if (!otp.available()) return otpOff(res);
-  const user = await db
-    .prepare("SELECT id, phone, phone_verified_at, phone_verified_by, auth_provider, password_hash FROM users WHERE id = ?")
-    .get(req.user.id);
+  const user = needReadable(open(await db
+    .prepare(`SELECT id, ${pick("users", "", ["phone"])}, phone_verified_at, phone_verified_by, auth_provider, password_hash FROM users WHERE id = ?`)
+    .get(req.user.id)), "phone");
   if (!user) return res.status(404).json({ error: "User not found" });
   if (!user.phone) return res.status(400).json({ code: "PHONE_MISSING", error: "Save your mobile number first." });
   if (otp.isVerified(user)) return res.json({ phone_verified: true });
@@ -871,7 +881,7 @@ router.post("/phone/verify", requireAuth, asyncHandler(async (req, res) => {
   try {
     // Phase 1C: a new way to sign in - it and its audit row commit together.
     const done = await db.retryOnDeadlock(() => db.transaction(async (tx) => {
-      const cur = await tx.prepare("SELECT phone FROM users WHERE id = ? FOR UPDATE").get(req.user.id);
+      const cur = needReadable(open(await tx.prepare(`SELECT ${pick("users", "", ["phone"])} FROM users WHERE id = ? FOR UPDATE`).get(req.user.id)), "phone");
       if (!cur || !cur.phone || otp.phoneHash(cur.phone) !== r.phoneHash) return false; // changed meanwhile
       await tx.prepare(
         "UPDATE users SET phone_verified_at = UNIX_TIMESTAMP(), phone_verified_by = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?",
@@ -933,9 +943,10 @@ async function googleSignIn(req, res, identity) {
     return res.status(403).json(GOOGLE_EMAIL_UNVERIFIED);
   }
   const { sub: googleId, email, name, picture } = identity;
-  let user = await db.prepare("SELECT * FROM users WHERE google_id = ?").get(googleId);
+  let user = openRow("users", await db.prepare("SELECT * FROM users WHERE google_id = ?").get(googleId));
   const connected = !!user;
-  if (!user) user = await db.prepare("SELECT * FROM users WHERE email = ?").get(email);
+  if (!user) user = await userByEmail(email);
+  needReadable(user, "email");
 
   // Same email, but another Google account is connected: this one doesn't open it.
   if (user && !connected && user.google_id) {
@@ -1085,9 +1096,9 @@ const hasPassword = (user) => user.auth_provider === "local" && !!user.password_
 // without one (Microsoft, SCIM) must have signed in within the last 15 minutes. Answers
 // the request itself and returns null when refused, else the user's row.
 async function confirmSignInChange(req, res) {
-  const user = await db
-    .prepare("SELECT id, email, role, auth_provider, password_hash, google_id FROM users WHERE id = ?")
-    .get(req.user.id);
+  const user = open(await db
+    .prepare(`SELECT id, ${pick("users", "", ["email"])}, role, auth_provider, password_hash, google_id FROM users WHERE id = ?`)
+    .get(req.user.id));
   if (!user) {
     res.status(404).json({ error: "User not found" });
     return null;
@@ -1141,7 +1152,7 @@ router.post("/google/connect/finish", googleOnly, requireAuth, googleRoute(async
       await auditInTx(tx, {
         userId: req.user.id,
         action: "account_linked_google",
-        details: `${req.user.email}, Google account: ${identity.email}`,
+        details: `${nameFor(req.user.email, req.user.id)}, Google account: ${identity.email}`,
         target: req.user.id,
         ipAddress: getClientIp(req),
       });
@@ -1163,7 +1174,7 @@ router.post("/google/disconnect", requireAuth, googleRoute(async (req, res) => {
     audit: () => ({
       userId: user.id,
       action: "account_unlinked_google",
-      details: user.email,
+      details: nameFor(user.email, user.id),
       target: user.id,
       ipAddress: getClientIp(req),
     }),
@@ -1226,7 +1237,8 @@ router.post("/microsoft", async (req, res) => {
       // correspond to the `email` / `preferred_username` claims respectively).
       email = identity.emails[0];
       for (const candidate of identity.emails) {
-        if (await db.prepare("SELECT id FROM users WHERE email = ?").get(candidate)) {
+        const by = where("users.email", candidate);
+        if (await db.prepare(`SELECT id FROM users WHERE ${by.sql}`).get(by.param)) {
           email = candidate;
           break;
         }
@@ -1247,7 +1259,7 @@ router.post("/microsoft", async (req, res) => {
     }
 
     // Find or create user
-    let user = await db.prepare("SELECT * FROM users WHERE email = ?").get(email);
+    let user = needReadable(await userByEmail(email), "email");
     const isNewUser = !user;
     // Ref 5/8: a verified IdP identity still can't sign in to a deactivated account -
     // checked before the provider-link UPDATE below so a refused login mutates nothing.
@@ -1329,7 +1341,7 @@ router.post("/microsoft", async (req, res) => {
         // account to Microsoft instead. Every other case keeps the 409.
         if (tenantRestricted && await isSsoOnlyUser(db, user)) {
           await linkMicrosoft(user);
-          user = await db.prepare("SELECT * FROM users WHERE id = ?").get(user.id);
+          user = await userById(user.id);
         } else {
           return res.status(409).json({
             error:
@@ -1338,7 +1350,7 @@ router.post("/microsoft", async (req, res) => {
         }
       } else {
         await linkMicrosoft(user);
-        user = await db.prepare("SELECT * FROM users WHERE id = ?").get(user.id);
+        user = await userById(user.id);
       }
     }
 
@@ -1376,6 +1388,7 @@ router.post("/microsoft", async (req, res) => {
   } catch (err) {
     // Phase 1C: an account / link whose audit row couldn't be written was not created.
     if (err instanceof AuditUnavailableError) return auditUnavailable(res, err);
+    if (err.expose) return res.status(err.status).json({ error: err.message, code: err.code });
     const dup = isDuplicateKeyError(err) && duplicateUserError(err);
     if (dup) return res.status(409).json(dup);
     console.error("Microsoft auth error:", piiFields.loggable(err));
@@ -1538,7 +1551,7 @@ router.get("/me", requireAuth, resolveTenancy, asyncHandler(async (req, res) => 
   // The caller's own mobile number and whether Google is connected (requireAuth's row
   // doesn't carry them), and which
   // field-tech app screens apply to them (lib/field-technician.js fieldAppMode).
-  const own = await db.prepare("SELECT phone, phone_verified_at, phone_verified_by, google_id FROM users WHERE id = ?").get(req.user.id);
+  const own = open(await db.prepare(`SELECT ${pick("users", "", ["phone"])}, phone_verified_at, phone_verified_by, google_id FROM users WHERE id = ?`).get(req.user.id));
 
   res.json({
     ...req.user,
@@ -1616,9 +1629,9 @@ router.put("/me", requireAuth, asyncHandler(async (req, res) => {
     const parsed = parsePhone(phone, req.body.phone_country_code);
     if (parsed.error) return res.status(400).json({ error: parsed.error });
     const next = parsed.phone; // null: remove
-    const cur = await db
-      .prepare("SELECT phone, auth_provider, password_hash FROM users WHERE id = ?")
-      .get(req.user.id);
+    const cur = open(await db
+      .prepare(`SELECT ${pick("users", "", ["phone"])}, auth_provider, password_hash FROM users WHERE id = ?`)
+      .get(req.user.id));
     if (!cur) return res.status(404).json({ error: "User not found" });
     if ((cur.phone || null) !== next) {
       if (cur.auth_provider === "local") {
@@ -1657,7 +1670,7 @@ router.put("/me", requireAuth, asyncHandler(async (req, res) => {
     let before;
     try {
       before = await db.transaction(async (tx) => {
-        const cur = await tx.prepare("SELECT phone FROM users WHERE id = ? FOR UPDATE").get(req.user.id);
+        const cur = open(await tx.prepare(`SELECT ${pick("users", "", ["phone"])} FROM users WHERE id = ? FOR UPDATE`).get(req.user.id));
         await tx.prepare(
           `UPDATE users SET ${pii.set}, phone_verified_at = NULL, phone_verified_by = NULL, updated_at = UNIX_TIMESTAMP() WHERE id = ?`,
         ).run(...pii.values, req.user.id);
@@ -1744,11 +1757,11 @@ router.put("/me", requireAuth, asyncHandler(async (req, res) => {
       renew: replacementToken ? { sid: req.sessionId, claims: verifyToken(replacementToken) } : null,
     });
   }
-  const user = await db
+  const user = open(await db
     .prepare(
-      "SELECT id, email, name, role, auth_provider, avatar_url, plan_id, email_alerts, must_change_password, phone FROM users WHERE id = ?",
+      `SELECT id, ${pick("users", "", ["email", "name", "avatar_url", "phone"])}, role, auth_provider, plan_id, email_alerts, must_change_password FROM users WHERE id = ?`,
     )
-    .get(req.user.id);
+    .get(req.user.id));
   res.json(replacementToken ? { ...user, token: replacementToken } : user);
 }));
 
@@ -1760,11 +1773,11 @@ router.get("/users", requireAuth, requireAdmin, auditRead, asyncHandler(async (r
     // the admin Users page Workspace column). MAX() over a single grouped row
     // yields that row's values; the CASE blanks them when count != 1 so we never
     // surface a single workspace name for a multi-membership user.
-    const users = await db
+    const users = open(await db
       .prepare(
         `
-      SELECT u.id, u.email, u.name, u.role, u.auth_provider, u.avatar_url, u.plan_id, u.created_at, u.last_login,
-             u.phone, u.phone_verified_at, u.phone_verified_by, u.totp_enabled, (u.google_id IS NOT NULL) AS google_connected,
+      SELECT u.id, ${pick("users", "u", ["email", "name", "avatar_url", "phone"])}, u.role, u.auth_provider, u.plan_id, u.created_at, u.last_login,
+             u.phone_verified_at, u.phone_verified_by, u.totp_enabled, (u.google_id IS NOT NULL) AS google_connected,
              COUNT(wm.workspace_id) AS workspace_count,
              CASE WHEN COUNT(wm.workspace_id) = 1 THEN MAX(w.id)   END AS workspace_id,
              CASE WHEN COUNT(wm.workspace_id) = 1 THEN MAX(w.name) END AS workspace_name,
@@ -1777,7 +1790,7 @@ router.get("/users", requireAuth, requireAdmin, auditRead, asyncHandler(async (r
       ORDER BY u.created_at ASC
     `,
       )
-      .all();
+      .all());
     // Mobile numbers only for platform admins (who can manage every member);
     // PLATFORM_ROLES has no platform_operator, but keep the rule explicit here.
     // Same for whether two-factor is on or Google is connected: they drive the platform
@@ -1792,17 +1805,17 @@ router.get("/users", requireAuth, requireAdmin, auditRead, asyncHandler(async (r
     res.json(users);
   } else {
     // Admin sees themselves + users in their teams
-    const users = await db
+    const users = open(await db
       .prepare(
         `
-      SELECT DISTINCT u.id, u.email, u.name, u.role, u.auth_provider, u.avatar_url, u.plan_id, u.created_at
+      SELECT DISTINCT u.id, ${pick("users", "u", ["email", "name", "avatar_url"])}, u.role, u.auth_provider, u.plan_id, u.created_at
       FROM users u
       LEFT JOIN team_members tm ON u.id = tm.user_id
       WHERE u.id = ? OR tm.team_id IN (SELECT team_id FROM team_members WHERE user_id = ?)
       ORDER BY u.created_at ASC
     `,
       )
-      .all(req.user.id, req.user.id);
+      .all(req.user.id, req.user.id));
     res.json(users);
   }
 }));
@@ -1811,9 +1824,9 @@ router.get("/users", requireAuth, requireAdmin, auditRead, asyncHandler(async (r
 router.delete("/users/:id", requireAuth, requireSuperAdmin, asyncHandler(async (req, res) => {
   if (req.params.id === req.user.id)
     return res.status(400).json({ error: "Cannot delete yourself" });
-  const target = await db
-    .prepare("SELECT id, email FROM users WHERE id = ?")
-    .get(req.params.id);
+  const target = open(await db
+    .prepare(`SELECT id, ${pick("users", "", ["email"])} FROM users WHERE id = ?`)
+    .get(req.params.id));
   if (!target) return res.status(404).json({ error: "User not found" });
   // #18: a bare DELETE FROM users fails the FK constraints (23 uncascaded refs).
   // deleteUserCascade resolves every reference in one transaction: hard-deletes
@@ -1833,7 +1846,7 @@ router.delete("/users/:id", requireAuth, requireSuperAdmin, asyncHandler(async (
   await auditOrWarn({
     userId: req.user.id,
     action: "delete_user",
-    details: `target: ${target.email}`,
+    details: `target: ${nameFor(target.email, target.id)}`,
     target: target.id,
     ipAddress: getClientIp(req),
   });
@@ -1873,14 +1886,14 @@ router.put("/users/:id/role", requireAuth, requireSuperAdmin, asyncHandler(async
   const roleAudit = (cur) => ({
     userId: req.user.id,
     action: "platform_role_changed",
-    details: `target: ${cur.email}, role: ${cur.role} -> ${role}`,
+    details: `target: ${nameFor(cur.email, req.params.id)}, role: ${cur.role} -> ${role}`,
     ipAddress: getClientIp(req),
   });
   let outcome;
   try {
     outcome = await db.retryOnDeadlock(() => db.transaction(async (tx) => {
       await lockPlatformAdmins(tx); // MUST be this transaction's first statement
-      const cur = await tx.prepare("SELECT email, role, deactivated_at FROM users WHERE id = ? FOR UPDATE").get(req.params.id);
+      const cur = open(await tx.prepare(`SELECT ${pick("users", "", ["email"])}, role, deactivated_at FROM users WHERE id = ? FOR UPDATE`).get(req.params.id));
       if (cur && !isPlatformRole(role)) await assertNotLastActivePlatformAdmin(tx, cur);
       await tx.prepare("UPDATE users SET role = ? WHERE id = ?").run(role, req.params.id);
       const grant = !!cur && cur.role !== role && !isPlatformDemotion(cur.role, role);
@@ -1916,9 +1929,9 @@ router.put("/users/:id/password", requireAuth, requireAdmin, asyncHandler(async 
       .status(400)
       .json({ error: "Use Settings > Change Password for your own account" });
   }
-  const target = await db
-    .prepare("SELECT id, email, role, auth_provider FROM users WHERE id = ?")
-    .get(req.params.id);
+  const target = open(await db
+    .prepare(`SELECT id, ${pick("users", "", ["email"])}, role, auth_provider FROM users WHERE id = ?`)
+    .get(req.params.id));
   if (!target) return res.status(404).json({ error: "User not found" });
   if (target.auth_provider !== "local") {
     return res.status(400).json({
@@ -1966,7 +1979,7 @@ router.put("/users/:id/password", requireAuth, requireAdmin, asyncHandler(async 
       await auditInTx(tx, {
         userId: req.user.id,
         action: "password_reset_for_user",
-        details: `target: ${target.email}, sessions ended`,
+        details: `target: ${nameFor(target.email, target.id)}, sessions ended`,
         ipAddress: getClientIp(req),
       });
     })());
@@ -2011,9 +2024,9 @@ router.get("/config", asyncHandler(async (req, res) => {
 // case-insensitively, so a logged-in account can only accept invites
 // addressed to its own email.
 router.post("/accept-invite/:inviteId", requireAuth, asyncHandler(async (req, res) => {
-  const invite = await db
+  const invite = openRow("workspace_invites", await db
     .prepare("SELECT * FROM workspace_invites WHERE id = ?")
-    .get(req.params.inviteId);
+    .get(req.params.inviteId));
   if (!invite) return res.status(404).json({ error: "Invite not found" });
 
   const now = Math.floor(Date.now() / 1000);
@@ -2022,6 +2035,8 @@ router.post("/accept-invite/:inviteId", requireAuth, asyncHandler(async (req, re
     return res.status(410).json({ error: "Invite has expired" });
   }
 
+  needReadable(invite, "email");
+  needReadable(req.user, "email");
   if (
     String(invite.email).toLowerCase() !== String(req.user.email).toLowerCase()
   ) {

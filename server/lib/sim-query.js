@@ -9,14 +9,17 @@
 // separate, unrelated RFP row from the earlier Android offline-resilience
 // Ref 28 work; the two share a number in the PMI tracking sheet.)
 
-const SIM_SELECT = `
-  SELECT s.*, d.name AS assigned_device_name, u.email AS created_by_email
+const { pick, open } = require('./pii-read');
+
+const simSelect = () => `
+  SELECT s.*, d.name AS assigned_device_name, ${pick('users', 'u', [['email', 'created_by_email']])}
   FROM sim_inventory s
   LEFT JOIN devices d ON d.id = s.assigned_device_id
   LEFT JOIN users u ON u.id = s.created_by
 `;
 
-function simRow(s) {
+function simRow(row) {
+  const s = open(row);
   return {
     id: s.id,
     workspace_id: s.workspace_id,
@@ -35,4 +38,4 @@ function simRow(s) {
   };
 }
 
-module.exports = { SIM_SELECT, simRow };
+module.exports = { simSelect, simRow };

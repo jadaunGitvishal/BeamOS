@@ -9,21 +9,22 @@
 
 const { db: defaultDb } = require('../db/database');
 const defaultEmail = require('./email');
+const { pick, open, recipients } = require('../lib/pii-read');
 
 const FLUSH_MS = 15 * 60 * 1000; // the digest window
 
-// Workspace owner/admins (via the org) + the playlist owner. UNION dedupes by email.
+// Workspace owner/admins (via the org) + the playlist owner, each address once.
 async function resolveRecipients(db, workspaceId, playlistId) {
-  return db.prepare(`
-    SELECT u.email FROM organization_members om
+  return recipients(open(await db.prepare(`
+    SELECT ${pick('users', 'u', ['email'])} FROM organization_members om
     JOIN workspaces w ON w.organization_id = om.organization_id
     JOIN users u ON u.id = om.user_id
-    WHERE w.id = ? AND om.role IN ('org_owner', 'org_admin') AND u.email IS NOT NULL
+    WHERE w.id = ? AND om.role IN ('org_owner', 'org_admin')
     UNION
-    SELECT u.email FROM playlists p
+    SELECT ${pick('users', 'u', ['email'])} FROM playlists p
     JOIN users u ON u.id = p.user_id
-    WHERE p.id = ? AND u.email IS NOT NULL
-  `).all(workspaceId, playlistId);
+    WHERE p.id = ?
+  `).all(workspaceId, playlistId)));
 }
 
 async function composeDigest(db, g) {
@@ -63,10 +64,10 @@ async function flushAgencyDigests(db = defaultDb, email = defaultEmail) {
 
   for (const g of groups) {
     try {
-      const recipients = await resolveRecipients(db, g.workspace_id, g.playlist_id);
-      if (recipients.length) {
+      const to = await resolveRecipients(db, g.workspace_id, g.playlist_id);
+      if (to.length) {
         const { subject, text } = await composeDigest(db, g);
-        for (const r of recipients) {
+        for (const r of to) {
           await email.sendEmail({ to: r.email, subject, text }); // throw -> caught below -> NOT stamped -> retried
         }
       }

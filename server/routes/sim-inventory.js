@@ -5,9 +5,9 @@ const { db } = require("../db/database");
 const { asyncHandler } = require("../lib/async-handler");
 const { requireWorkspaceAdminOr } = require("../lib/permissions");
 const { logActivity, getClientIp } = require("../services/activity");
-// SIM_SELECT / simRow live in lib/sim-query.js so Ref 28's data-platform export
+// simSelect / simRow live in lib/sim-query.js so Ref 28's data-platform export
 // reuses this exact read shape (same split as lib/ticket-query.js).
-const { SIM_SELECT, simRow } = require("../lib/sim-query");
+const { simSelect, simRow } = require("../lib/sim-query");
 
 // Ref 65 — SIM inventory: a stock ledger for physical SIM cards, entirely
 // manual (no carrier API integration; status is admin/ops-set). Mounted at
@@ -61,7 +61,7 @@ router.get(
   asyncHandler(async (req, res) => {
     if (!req.workspaceId) return res.json([]);
 
-    let sql = `${SIM_SELECT} WHERE s.workspace_id = ?`;
+    let sql = `${simSelect()} WHERE s.workspace_id = ?`;
     const params = [req.workspaceId];
 
     if (req.query.status !== undefined) {
@@ -88,7 +88,7 @@ router.get(
   "/:id",
   asyncHandler(async (req, res) => {
     if (!req.workspaceId) return res.status(403).json({ error: "No workspace context" });
-    const row = await db.prepare(`${SIM_SELECT} WHERE s.id = ? AND s.workspace_id = ?`).get(req.params.id, req.workspaceId);
+    const row = await db.prepare(`${simSelect()} WHERE s.id = ? AND s.workspace_id = ?`).get(req.params.id, req.workspaceId);
     if (!row) return res.status(404).json({ error: "SIM not found" });
     res.json(simRow(row));
   }),
@@ -163,7 +163,7 @@ router.post(
       req.workspaceId,
     );
 
-    const row = await db.prepare(`${SIM_SELECT} WHERE s.id = ?`).get(id);
+    const row = await db.prepare(`${simSelect()} WHERE s.id = ?`).get(id);
     res.status(201).json(simRow(row));
   }),
 );
@@ -250,7 +250,7 @@ router.patch(
       );
     }
 
-    const updated = await db.prepare(`${SIM_SELECT} WHERE s.id = ?`).get(req.params.id);
+    const updated = await db.prepare(`${simSelect()} WHERE s.id = ?`).get(req.params.id);
     res.json(simRow(updated));
   }),
 );

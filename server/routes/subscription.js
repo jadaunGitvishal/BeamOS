@@ -61,7 +61,7 @@ router.post('/assign', requireAuth, requireSuperAdmin, asyncHandler(async (req, 
   const plan = await db.prepare('SELECT * FROM plans WHERE id = ?').get(plan_id);
   if (!plan) return res.status(404).json({ error: 'Plan not found' });
 
-  const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(user_id);
+  const user = await db.prepare('SELECT id FROM users WHERE id = ?').get(user_id);
   if (!user) return res.status(404).json({ error: 'User not found' });
 
   await db.prepare("UPDATE users SET plan_id = ?, subscription_status = 'active', updated_at = UNIX_TIMESTAMP() WHERE id = ?")

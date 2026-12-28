@@ -55,6 +55,8 @@ const { LastPlatformAdminError } = require('../lib/platform-admin-guard');
 const { logActivity, auditInTx, AuditUnavailableError, getClientIp } = require('../services/activity');
 const { isDuplicateKeyError } = require('../lib/outage-format');
 const piiFields = require('../lib/pii-fields');
+const { pick, where: whereIs, open, isUnavailable, nameFor } = require('../lib/pii-read');
+const { piiCrypto } = require('../lib/pii-crypto');
 
 const router = express.Router();
 
@@ -128,15 +130,15 @@ function toScimUser(row, base) {
   };
 }
 
-const USER_COLS = 'u.id, u.email, u.name, u.role, u.created_at, u.updated_at, u.deactivated_at, u.scim_external_id, u.scim_user_name';
+const userCols = () => `u.id, ${pick('users', 'u', ['email', 'name', 'scim_user_name'])}, u.role, u.created_at, u.updated_at, u.deactivated_at, u.scim_external_id`;
 
 // A user is visible to this token only via membership in the token's organization.
 async function findMember(orgId, userId) {
-  return db.prepare(
-    `SELECT ${USER_COLS} FROM users u
+  return open(await db.prepare(
+    `SELECT ${userCols()} FROM users u
      JOIN organization_members om ON om.user_id = u.id AND om.organization_id = ?
      WHERE u.id = ?`,
-  ).get(orgId, userId);
+  ).get(orgId, userId));
 }
 
 // Lockout guard: SCIM may deprovision ANYONE in its org, platform admins included,
@@ -236,13 +238,13 @@ async function removeFromOrg(req, row) {
       'DELETE FROM workspace_members WHERE user_id = ? AND workspace_id IN (SELECT id FROM workspaces WHERE organization_id = ?)',
     ).run(row.id, orgId);
     await tx.prepare('DELETE FROM organization_members WHERE organization_id = ? AND user_id = ?').run(orgId, row.id);
-    await auditInTx(tx, scimAuditFields(req, 'scim:membership_removed', row.email));
+    await auditInTx(tx, scimAuditFields(req, 'scim:membership_removed', nameFor(row.email, row.id)));
   })());
 }
 
 // The account as SCIM sees it, read without the membership join (after removeFromOrg).
 async function loadUser(userId) {
-  return db.prepare(`SELECT ${USER_COLS} FROM users u WHERE u.id = ?`).get(userId);
+  return open(await db.prepare(`SELECT ${userCols()} FROM users u WHERE u.id = ?`).get(userId));
 }
 
 // ---------------------------------------------------------------------------
@@ -393,9 +395,14 @@ function parseFilterValue(raw) {
   throw bad(`Malformed filter value ${v}`, 'invalidFilter');
 }
 
-// Returns { where: [sql], params: [] } to AND onto the org-scoped user query.
+// The encrypted names can't be compared in SQL. The same answer as MySQL's comparison
+// (utf8mb4_0900_ai_ci): upper/lower case and accents don't matter.
+const { compare: compareNames } = new Intl.Collator('en', { sensitivity: 'base' });
+
+// Returns { where: [sql], params: [] } to AND onto the org-scoped user query. With PII keys,
+// also { names }: displayName values to compare after decrypting.
 function compileFilter(filter) {
-  const where = [], params = [];
+  const where = [], params = [], names = [];
   for (const clause of splitAnd(filter)) {
     const m = /^([A-Za-z][\w.:-]*(?:\[[^\]]*\])?(?:\.[A-Za-z]\w*)?)\s+(\w+)\s+(.+)$/.exec(clause);
     if (!m) throw bad(`Unsupported filter "${clause}"`, 'invalidFilter');
@@ -405,21 +412,23 @@ function compileFilter(filter) {
     if (['username', 'emails', 'emails.value', 'emails[typeeq"work"].value'].includes(attr)) {
       // userName is caseExact:false (RFC 7643 §4.1.1) and stored lowercased.
       if (typeof value !== 'string') throw bad('userName filter value must be a string', 'invalidFilter');
-      where.push('u.email = ?'); params.push(value.trim().toLowerCase());
+      const by = whereIs('users.email', value.trim().toLowerCase(), 'u');
+      where.push(by.sql); params.push(by.param);
     } else if (attr === 'externalid') {
       if (typeof value !== 'string') throw bad('externalId filter value must be a string', 'invalidFilter');
       where.push('u.scim_external_id = ?'); params.push(value);
     } else if (attr === 'id') {
       where.push('u.id = ?'); params.push(String(value));
     } else if (attr === 'displayname') {
-      where.push('u.name = ?'); params.push(String(value));
+      if (piiCrypto().configured) names.push(String(value));
+      else { where.push('u.name = ?'); params.push(String(value)); }
     } else if (attr === 'active') {
       where.push(parseActive(value) ? 'u.deactivated_at IS NULL' : 'u.deactivated_at IS NOT NULL');
     } else {
       throw bad(`Filtering on "${m[1]}" is not supported (supported: userName, externalId, id, displayName, active, emails)`, 'invalidFilter');
     }
   }
-  return { where, params };
+  return { where, params, ...(names.length && { names }) };
 }
 
 // ---------------------------------------------------------------------------
@@ -528,13 +537,20 @@ router.get('/Users', asyncHandler(async (req, res) => {
   if (!Number.isFinite(count)) count = MAX_RESULTS;
   count = Math.min(Math.max(count, 0), MAX_RESULTS); // negative -> 0; capped at maxResults
 
-  const { where, params } = req.query.filter ? compileFilter(String(req.query.filter)) : { where: [], params: [] };
+  const { where, params, names } = req.query.filter ? compileFilter(String(req.query.filter)) : { where: [], params: [] };
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const from = `FROM users u JOIN organization_members om ON om.user_id = u.id AND om.organization_id = ? ${whereSql}`;
-  const total = Number((await db.prepare(`SELECT COUNT(*) AS n ${from}`).get(orgId, ...params)).n);
-  const rows = count === 0 ? [] : await db.prepare(
-    `SELECT ${USER_COLS} ${from} ORDER BY om.joined_at ASC, u.id ASC LIMIT ? OFFSET ?`,
-  ).all(orgId, ...params, count, startIndex - 1);
+  const select = `SELECT ${userCols()} ${from} ORDER BY om.joined_at ASC, u.id ASC`;
+  let total, rows;
+  if (names) {
+    const all = open(await db.prepare(select).all(orgId, ...params))
+      .filter((r) => !isUnavailable(r.name) && names.every((n) => compareNames(r.name, n) === 0));
+    total = all.length;
+    rows = all.slice(startIndex - 1, startIndex - 1 + count);
+  } else {
+    total = Number((await db.prepare(`SELECT COUNT(*) AS n ${from}`).get(orgId, ...params)).n);
+    rows = count === 0 ? [] : open(await db.prepare(`${select} LIMIT ? OFFSET ?`).all(orgId, ...params, count, startIndex - 1));
+  }
   const base = baseUrl(req);
   send(res, 200, {
     schemas: [LIST_SCHEMA],
@@ -573,11 +589,12 @@ router.post('/Users', asyncHandler(async (req, res) => {
   const input = readUserBody(req.body);
   const email = input.userName.toLowerCase();
 
-  const existing = await db.prepare(
-    `SELECT ${USER_COLS}, om.id AS membership_id FROM users u
+  const by = whereIs('users.email', email, 'u');
+  const existing = open(await db.prepare(
+    `SELECT ${userCols()}, om.id AS membership_id FROM users u
      LEFT JOIN organization_members om ON om.user_id = u.id AND om.organization_id = ?
-     WHERE u.email = ?`,
-  ).get(orgId, email);
+     WHERE ${by.sql}`,
+  ).get(orgId, by.param));
 
   let userId;
   if (existing && existing.membership_id) {
@@ -654,7 +671,8 @@ async function applyChanges(req, row, changes) {
       // The login email of an account that also belongs elsewhere is not this org's
       // to change. Refused before anything is written.
       if (shared) throw new ScimError(400, 'userName (email) can only be changed for accounts that belong to this organization alone', 'mutability');
-      const clash = await db.prepare('SELECT id FROM users WHERE email = ? AND id <> ?').get(email, row.id);
+      const by = whereIs('users.email', email);
+      const clash = await db.prepare(`SELECT id FROM users WHERE ${by.sql} AND id <> ?`).get(by.param, row.id);
       if (clash) throw new ScimError(409, `A user with userName "${changes.userName}" already exists`, 'uniqueness');
       setPii({ email });
     }
@@ -713,7 +731,7 @@ router.patch('/Users/:id', asyncHandler(async (req, res) => {
   if (!row) return scimError(res, 404, `User ${req.params.id} not found`);
   const changes = readPatchBody(req.body);
   const { removed } = await applyChanges(req, row, changes);
-  auditScim(req, 'scim:user_updated', row.email);
+  auditScim(req, 'scim:user_updated', nameFor(row.email, row.id));
   send(res, 200, await changedResource(req, row, removed));
 }));
 
@@ -732,7 +750,7 @@ router.put('/Users/:id', asyncHandler(async (req, res) => {
     displayName: input.displayName,
     active: input.active,
   });
-  auditScim(req, 'scim:user_replaced', row.email);
+  auditScim(req, 'scim:user_replaced', nameFor(row.email, row.id));
   send(res, 200, await changedResource(req, row, removed));
 }));
 
@@ -760,7 +778,7 @@ router.delete('/Users/:id', asyncHandler(async (req, res) => {
   await assertNotLastPlatformAdmin(row);
   if (!(await isSharedAccount(db, orgId, row))) await deactivateViaScim(req, row.id, true);
   await removeFromOrg(req, row);
-  auditScim(req, 'scim:user_deleted', row.email);
+  auditScim(req, 'scim:user_deleted', nameFor(row.email, row.id));
   res.status(204).end();
 }));
 
@@ -777,6 +795,7 @@ router.use((err, req, res, _next) => {
   // Phase 1C: a grant whose audit row couldn't be written was rolled back - a retryable
   // 503 in the SCIM error shape (Entra's provisioning service retries 5xx).
   if (err instanceof AuditUnavailableError) return scimError(res, 503, err.message);
+  if (err && err.expose && err.code === 'PII_UNAVAILABLE_TEXT') return scimError(res, 400, err.message, 'invalidValue');
   if (err && err.type === 'entity.parse.failed') return scimError(res, 400, 'Request body is not valid JSON', 'invalidSyntax');
   if (err && err.type === 'entity.too.large') return scimError(res, 413, 'Request body too large');
   console.error(`[scim] ${req.method} ${req.originalUrl}:`, err);

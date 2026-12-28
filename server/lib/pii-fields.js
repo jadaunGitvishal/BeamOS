@@ -7,7 +7,7 @@
 //   <column>_lookup  the lookup code (emails and phone numbers that are searched for)
 //
 // Every statement that writes one of these columns goes through write(), so the value and
-// its copies are always written together. Nothing reads the copies yet.
+// its copies are always written together. Reading them: lib/pii-read.js.
 //
 // The columns are created by db/schema.sql (new databases) and lib/schema-check.js
 // (existing ones). Sizes: 36 characters of prefix (v1, a key ID of up to 32), then base64 of
@@ -15,24 +15,29 @@
 
 const { piiCrypto } = require('./pii-crypto');
 
+// Shown in place of a value that can't be read (lib/pii-read.js). Never saved.
+const UNAVAILABLE = '[unavailable]';
+
 const EMAIL = 'VARCHAR(1500)';   // 255 characters -> 1434
+// required: the column is NOT NULL, so a row without a copy is damaged.
+// silent: shown as no value when it can't be read (a picture's address isn't shown as text).
 const FIELDS = {
   users: {
-    email: { enc: EMAIL, lookup: 'email', unique: true },
-    name: { enc: EMAIL },
+    email: { enc: EMAIL, lookup: 'email', unique: true, required: true },
+    name: { enc: EMAIL, required: true },
     phone: { enc: 'VARCHAR(255)', lookup: 'phone', unique: true },   // 32 -> 244
     scim_user_name: { enc: EMAIL },
-    avatar_url: { enc: 'VARCHAR(2800)' },   // 500 -> 2740
+    avatar_url: { enc: 'VARCHAR(2800)', silent: true },   // 500 -> 2740
   },
-  workspace_invites: { email: { enc: EMAIL, lookup: 'email' } },
-  team_invites: { email: { enc: EMAIL, lookup: 'email' } },
+  workspace_invites: { email: { enc: EMAIL, lookup: 'email', required: true } },
+  team_invites: { email: { enc: EMAIL, lookup: 'email', required: true } },
   workspaces: {
     billing_contact_email: { enc: EMAIL },
     billing_notes: { enc: 'MEDIUMTEXT' },   // TEXT, 65,535 bytes -> 87,454
   },
-  outage_escalations: { recipient_email: { enc: 'VARCHAR(2800)' } },
-  ticket_escalations: { recipient_email: { enc: 'VARCHAR(2800)' } },
-  warranty_alerts: { recipient_email: { enc: 'VARCHAR(2800)' } },
+  outage_escalations: { recipient_email: { enc: 'VARCHAR(2800)', required: true } },
+  ticket_escalations: { recipient_email: { enc: 'VARCHAR(2800)', required: true } },
+  warranty_alerts: { recipient_email: { enc: 'VARCHAR(2800)', required: true } },
 };
 
 const encOf = (column) => `${column}_enc`;
@@ -64,12 +69,23 @@ function asText(value) {
   return typeof value === 'string' ? value.toWellFormed() : value;
 }
 
+class UnavailableTextError extends Error {
+  constructor() {
+    super(`"${UNAVAILABLE}" is shown for a value that can't be read. Enter the real value to save it.`);
+    this.name = 'UnavailableTextError';
+    this.code = 'PII_UNAVAILABLE_TEXT';
+    this.status = 400;
+    this.expose = true;
+  }
+}
+
 // The columns and values for one INSERT or UPDATE, copies included:
 //   const w = write('users', { email, name });
 //   `INSERT INTO users (id, ${w.columns}) VALUES (?, ${w.marks})`   run(id, ...w.values)
 //   `UPDATE users SET ${w.set} WHERE id = ?`                        run(...w.values, id)
 // Clearing a value (null) clears its copies. Without PII keys only the given columns are
-// written, as they are. With keys, a value that can't be encrypted throws: nothing is saved.
+// written, as they are. With keys, a value that can't be encrypted throws, and so does the
+// "unavailable" text (a form that sent back what it was shown): nothing is saved.
 function write(table, values, pii = piiCrypto()) {
   const out = [];
   for (const [column, given] of Object.entries(values)) {
@@ -77,6 +93,7 @@ function write(table, values, pii = piiCrypto()) {
     if (!field) throw new Error(`${contextOf(table, column)} is not in lib/pii-fields.js`);
     if (!pii.configured) { out.push([column, given]); continue; }
     const value = asText(given);
+    if (typeof value === 'string' && value.trim() === UNAVAILABLE) throw new UnavailableTextError();
     out.push([column, value], [encOf(column), pii.encrypt(value, contextOf(table, column))]);
     if (field.lookup) out.push([lookupOf(column), pii.lookup(value, field.lookup)]);
   }
@@ -105,4 +122,4 @@ function loggable(err) {
   return `database error ${err.code || err.errno || 'unknown'}${at ? `\n${at}` : ''}`;
 }
 
-module.exports = { FIELDS, encOf, lookupOf, contextOf, copyColumns, copyIndexes, write, withoutCopies, loggable };
+module.exports = { UNAVAILABLE, FIELDS, encOf, lookupOf, contextOf, copyColumns, copyIndexes, write, withoutCopies, loggable };

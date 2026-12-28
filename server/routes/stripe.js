@@ -6,6 +6,7 @@ const { resolveTenancy } = require('../lib/tenancy');
 const { canAdminOrg } = require('../lib/permissions');
 const config = require('../config');
 const { asyncHandler } = require('../lib/async-handler');
+const { isUnavailable } = require('../lib/pii-read');
 
 const appUrl = process.env.APP_URL || '';
 
@@ -55,8 +56,8 @@ router.post('/checkout', requireAuth, resolveTenancy, requireBillingOwner, async
     let customerId = req.user.stripe_customer_id;
     if (!customerId) {
       const customer = await stripe.customers.create({
-        email: req.user.email,
-        metadata: { user_id: req.user.id, name: req.user.name || '' },
+        email: isUnavailable(req.user.email) ? undefined : req.user.email,
+        metadata: { user_id: req.user.id, name: isUnavailable(req.user.name) ? '' : req.user.name || '' },
       });
       customerId = customer.id;
       await db.prepare('UPDATE users SET stripe_customer_id = ? WHERE id = ?').run(customerId, req.user.id);

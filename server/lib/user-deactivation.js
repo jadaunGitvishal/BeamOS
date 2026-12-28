@@ -21,6 +21,7 @@
 
 const { logActivity, auditInTx } = require('../services/activity');
 const { lockPlatformAdmins, assertNotLastActivePlatformAdmin } = require('./platform-admin-guard');
+const { pick, open, nameFor } = require('./pii-read');
 
 // Close every live /dashboard socket authenticated as this user. `io` is the
 // socket.io server (req.app.get('io')); optional so library callers without one
@@ -46,7 +47,7 @@ function disconnectUserSockets(io, userId) {
 // LastPlatformAdminError if the user is the last active platform admin
 // (lib/platform-admin-guard.js) - nothing is changed then.
 async function setUserDeactivated(db, userId, deactivated, { io = null, via = 'admin', actorId = null, ip = null, protectLastPlatformAdmin = false } = {}) {
-  const before = await db.prepare('SELECT id, email, deactivated_at FROM users WHERE id = ?').get(userId);
+  const before = open(await db.prepare(`SELECT id, ${pick('users', '', ['email'])}, deactivated_at FROM users WHERE id = ?`).get(userId));
   if (!before) return { changed: false, deactivated_at: null, notFound: true };
 
   if (deactivated) {
@@ -77,7 +78,7 @@ async function setUserDeactivated(db, userId, deactivated, { io = null, via = 'a
         'UPDATE users SET deactivated_at = NULL, updated_at = UNIX_TIMESTAMP() WHERE id = ? AND deactivated_at IS NOT NULL',
       ).run(userId);
       if (!r.changes) return;
-      await auditInTx(tx, { userId: actorId, action: 'user:reactivated', details: `${before.email} (via ${via})`, ipAddress: ip });
+      await auditInTx(tx, { userId: actorId, action: 'user:reactivated', details: `${nameFor(before.email, before.id)} (via ${via})`, ipAddress: ip });
     })();
     await (db.retryOnDeadlock ? db.retryOnDeadlock(run) : run());
   }
@@ -91,7 +92,7 @@ async function setUserDeactivated(db, userId, deactivated, { io = null, via = 'a
     await logActivity(
       actorId,
       deactivated ? 'user:deactivated' : 'user:reactivated',
-      `${before.email} (via ${via})`,
+      `${nameFor(before.email, before.id)} (via ${via})`,
       null,
       ip,
       null,

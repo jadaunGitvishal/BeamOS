@@ -16,15 +16,19 @@
 
 const { auditInTx } = require('../services/activity');
 const totpLockout = require('./totp-lockout');
+const { pick, where: whereIs, open, nameFor } = require('./pii-read');
 
 // where: { id } or { email }. actor: { userId (null for the script), via, ip }.
 // Returns null when no such user, else { user: { id, email }, changed }.
 // changed=false: two-factor was already off; nothing written, sessions kept.
 async function resetTwoFactor(db, where, { userId = null, via, ip = null } = {}) {
   const outcome = await db.retryOnDeadlock(() => db.transaction(async (tx) => {
-    const user = where.id
-      ? await tx.prepare('SELECT id, email, totp_enabled, totp_secret_enc FROM users WHERE id = ? FOR UPDATE').get(where.id)
-      : await tx.prepare('SELECT id, email, totp_enabled, totp_secret_enc FROM users WHERE email = ? FOR UPDATE').get(String(where.email || '').trim().toLowerCase());
+    const by = where.id
+      ? { sql: 'id = ?', param: where.id }
+      : whereIs('users.email', String(where.email || '').trim().toLowerCase());
+    const user = open(await tx.prepare(
+      `SELECT id, ${pick('users', '', ['email'])}, totp_enabled, totp_secret_enc FROM users WHERE ${by.sql} FOR UPDATE`,
+    ).get(by.param));
     if (!user) return null;
     const codes = await tx.prepare('SELECT COUNT(*) AS n FROM totp_recovery_codes WHERE user_id = ?').get(user.id);
     if (!user.totp_enabled && !user.totp_secret_enc && !Number(codes.n)) {
@@ -37,7 +41,7 @@ async function resetTwoFactor(db, where, { userId = null, via, ip = null } = {})
     await auditInTx(tx, {
       userId,
       action: 'admin_totp_reset',
-      details: `target: ${user.email}, was_enabled: ${!!user.totp_enabled}, sessions ended, via: ${via}`,
+      details: `target: ${nameFor(user.email, user.id)}, was_enabled: ${!!user.totp_enabled}, sessions ended, via: ${via}`,
       ipAddress: ip,
     });
     return { user: { id: user.id, email: user.email }, changed: true };

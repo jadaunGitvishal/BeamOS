@@ -10,6 +10,7 @@ const { isPlatformRole } = require("../middleware/auth");
 const { logActivity, auditOrWarn, auditInTx, getClientIp, auditRead } = require("../services/activity");
 const { isOrgDemotion } = require("../lib/grant-direction"); // Phase 1C
 const { asyncHandler } = require("../lib/async-handler");
+const { pick, where, open, nameFor, emailForAudit } = require("../lib/pii-read");
 const { toCsvRow } = require("../lib/csv");
 const { renderXlsx, renderPdf } = require("../lib/report-export");
 const { parseLifetimeDays } = require("../lib/token-lifetime"); // Ref 34
@@ -89,11 +90,11 @@ router.get(
   asyncHandler(async (req, res) => {
     const org = await loadOrg(req, res, false);
     if (!org) return;
-    const members = await db
+    const members = open(await db
       .prepare(
         `
-    SELECT u.id AS user_id, u.email, u.name, u.role AS platform_role, om.role, om.joined_at,
-           inv.email AS invited_by_email
+    SELECT u.id AS user_id, ${pick("users", "u", ["email", "name"])}, u.role AS platform_role, om.role, om.joined_at,
+           ${pick("users", "inv", [["email", "invited_by_email"]])}
     FROM organization_members om
     JOIN users u ON u.id = om.user_id
     LEFT JOIN users inv ON inv.id = om.invited_by
@@ -101,7 +102,7 @@ router.get(
     ORDER BY om.joined_at ASC
   `,
       )
-      .all(org.id);
+      .all(org.id));
     res.json(members);
   }),
 );
@@ -114,11 +115,11 @@ router.get(
   asyncHandler(async (req, res) => {
     const org = await loadOrg(req, res, false);
     if (!org) return;
-    const members = await db
+    const members = open(await db
       .prepare(
         `
-    SELECT u.id AS user_id, u.email, u.name, u.role AS platform_role, om.role, om.joined_at,
-           inv.email AS invited_by_email
+    SELECT u.id AS user_id, ${pick("users", "u", ["email", "name"])}, u.role AS platform_role, om.role, om.joined_at,
+           ${pick("users", "inv", [["email", "invited_by_email"]])}
     FROM organization_members om
     JOIN users u ON u.id = om.user_id
     LEFT JOIN users inv ON inv.id = om.invited_by
@@ -126,7 +127,7 @@ router.get(
     ORDER BY om.joined_at ASC
   `,
       )
-      .all(org.id);
+      .all(org.id));
 
     const format = ["csv", "xlsx", "pdf", "json"].includes(req.query.format)
       ? req.query.format
@@ -198,9 +199,10 @@ router.post(
       return res.status(403).json({ error: "Only a platform admin can grant the organization owner role" });
     }
 
+    const by = where("users.email", email);
     const target = await db
-      .prepare("SELECT id, email FROM users WHERE email = ?")
-      .get(email);
+      .prepare(`SELECT id FROM users WHERE ${by.sql}`)
+      .get(by.param);
     if (!target) {
       return res.status(404).json({ error: "User not found" });
     }
@@ -222,7 +224,7 @@ router.post(
         await auditInTx(tx, {
           userId: req.user.id,
           action: "org_member_added",
-          details: `org: ${org.name} (${org.id}), target: ${target.email}, role: ${role}`,
+          details: `org: ${org.name} (${org.id}), target: ${email}, role: ${role}`,
           ipAddress: getClientIp(req),
           organizationId: org.id,
         });
@@ -234,7 +236,7 @@ router.post(
     }
     if (exists) return res.status(409).json(ALREADY_MEMBER);
 
-    res.status(201).json({ user_id: target.id, email: target.email, role });
+    res.status(201).json({ user_id: target.id, email, role });
   }),
 );
 
@@ -257,8 +259,8 @@ router.put(
     // Phase 1C: the direction is decided here, from the locked "before" role. A change that
     // is not strictly lower is a grant - its audit row is this transaction's last statement
     // (no row, no change: 503). A demotion keeps the awaited row after commit.
-    const target = await db.prepare("SELECT email FROM users WHERE id = ?").get(req.params.userId);
-    const details = (before) => `org: ${org.name} (${org.id}), target: ${target?.email}, role: ${before} -> ${newRole}`;
+    const target = await emailForAudit(db, req.params.userId);
+    const details = (before) => `org: ${org.name} (${org.id}), target: ${target}, role: ${before} -> ${newRole}`;
     const outcome = await db.retryOnDeadlock(() => db.transaction(async (tx) => {
       const rows = await tx
         .prepare("SELECT user_id, role FROM organization_members WHERE organization_id = ? FOR UPDATE")
@@ -357,11 +359,11 @@ router.delete(
     })();
     if (outcome) return res.status(outcome.status).json(outcome.body);
 
-    const target = await db.prepare("SELECT email FROM users WHERE id = ?").get(req.params.userId);
+    const target = await emailForAudit(db, req.params.userId);
     logActivity(
       req.user.id,
       "org_member_removed",
-      `org: ${org.name} (${org.id}), target: ${target?.email}`,
+      `org: ${org.name} (${org.id}), target: ${target}`,
       null,
       getClientIp(req),
       null,
@@ -855,12 +857,12 @@ router.post(
 const MAX_REGION_SCOPES = 500;
 
 async function loadRegionalMember(req, res, org) {
-  const member = await db
+  const member = open(await db
     .prepare(
-      `SELECT om.role, u.email FROM organization_members om JOIN users u ON u.id = om.user_id
+      `SELECT om.role, ${pick("users", "u", ["email"])} FROM organization_members om JOIN users u ON u.id = om.user_id
        WHERE om.organization_id = ? AND om.user_id = ?`,
     )
-    .get(org.id, req.params.userId);
+    .get(org.id, req.params.userId));
   if (!member) {
     res.status(404).json({ error: "Member not found" });
     return null;
@@ -928,7 +930,7 @@ router.put(
     // statement (no row, no change: 503). Pure narrowing (or no change) keeps the awaited
     // row after commit.
     const list = (ids) => `[${[...ids].sort().join(", ")}]`;
-    const details = (before) => `org: ${org.name} (${org.id}), target: ${member.email}, regions: ${before} -> ${list(regionIds)}`;
+    const details = (before) => `org: ${org.name} (${org.id}), target: ${nameFor(member.email, req.params.userId)}, regions: ${before} -> ${list(regionIds)}`;
     const outcome = await db.retryOnDeadlock(() => db.transaction(async (tx) => {
       const cur = await tx
         .prepare("SELECT role FROM organization_members WHERE organization_id = ? AND user_id = ? FOR UPDATE")

@@ -20,6 +20,7 @@ const { getMaintenanceStats } = require("../db/database");
 const heartbeat = require("../services/heartbeat");
 const appSettings = require("../lib/app-settings");
 const { asyncHandler } = require("../lib/async-handler");
+const { pick, open } = require("../lib/pii-read");
 const { applyWhiteLabel } = require("../lib/white-label");
 const { importedUseZoneFit } = require("../lib/fit-mode");
 const { AuditUnavailableError } = require("../services/activity");
@@ -122,11 +123,11 @@ router.get("/export", requireAuth, resolveTenancy, requirePermission("data.expor
   // fallback the old manual lookup here used to do) - no need to re-derive it.
   const workspaceId = req.workspaceId;
 
-  const user = await db
+  const user = open(await db
     .prepare(
-      "SELECT id, email, name, role, auth_provider, plan_id, created_at FROM users WHERE id = ?",
+      `SELECT id, ${pick("users", "", ["email", "name"])}, role, auth_provider, plan_id, created_at FROM users WHERE id = ?`,
     )
-    .get(userId);
+    .get(userId));
   if (!user) return res.status(404).json({ error: "User not found" });
 
   const devices = await db

@@ -54,6 +54,7 @@
 // Never reads field_visits.sim_network_info (no SIM data in this report).
 
 const { NOT_A_SCREEN_STATUS, isBlockedScreen, round1 } = require('./runtime-summary');
+const { pick, open } = require('./pii-read');
 
 const DAY = 86400;
 
@@ -356,10 +357,11 @@ async function loadFieldOpsInputs(db, { workspaceId, startEpoch, endEpoch, confi
   if (!workspace) return empty;
   const scope = [workspace.id, workspace.organization_id];
 
-  const visits = await db
+  // The technician's name, or their email when they have none. null: no such user any more.
+  const visits = open(await db
     .prepare(
       `SELECT fv.id, fv.device_id, d.name AS device_name, fv.technician_user_id,
-              CASE WHEN u.id IS NULL THEN NULL ELSE COALESCE(NULLIF(u.name, ''), u.email) END AS technician_name,
+              ${pick('users', 'u', [['name', 'technician_name'], ['email', 'technician_email']])},
               fv.visit_type, fv.device_status, fv.remarks, fv.status, fv.created_at, fv.completed_at
          FROM field_visits fv
          JOIN workspaces w ON w.id = fv.workspace_id
@@ -369,7 +371,8 @@ async function loadFieldOpsInputs(db, { workspaceId, startEpoch, endEpoch, confi
           AND ((fv.status = 'completed' AND fv.completed_at >= ? AND fv.completed_at < ?)
                OR (fv.status <> 'completed' AND fv.created_at < ?))`,
     )
-    .all(...scope, startEpoch, endEpoch, endEpoch);
+    .all(...scope, startEpoch, endEpoch, endEpoch))
+    .map(({ technician_email, ...v }) => ({ ...v, technician_name: v.technician_name || (technician_email ?? null) }));
 
   const tickets = await db
     .prepare(

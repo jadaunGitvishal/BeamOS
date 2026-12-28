@@ -8,6 +8,7 @@
 // and this module is deliberately read-only.
 
 const { ticketResponseStatus, ticketSlaDueAt, ticketSlaTargetHours } = require('./ticket-sla');
+const { pick, open } = require('./pii-read');
 
 // Plain VARCHAR in the schema, not an ENUM - the route validates against this
 // known set (see schema.sql's tickets note). Adding a value is a one-line
@@ -19,8 +20,8 @@ const TICKET_PRIORITIES = ['low', 'medium', 'high'];
 // found it first) | 'emergency' (a manual override, independent of source).
 const TICKET_CATEGORIES = ['reactive', 'proactive', 'emergency'];
 
-const TICKET_SELECT = `
-  SELECT t.*, u.email AS created_by_email, d.name AS device_name,
+const ticketSelect = () => `
+  SELECT t.*, ${pick('users', 'u', [['email', 'created_by_email']])}, d.name AS device_name,
          oh.likely_cause AS likely_cause
   FROM tickets t
   LEFT JOIN users u ON u.id = t.created_by
@@ -29,7 +30,8 @@ const TICKET_SELECT = `
     ON oh.device_id = t.device_id AND oh.started_at = t.source_outage_start
 `;
 
-function ticketRow(t, nowSec = Math.floor(Date.now() / 1000)) {
+function ticketRow(row, nowSec = Math.floor(Date.now() / 1000)) {
+  const t = open(row);
   return {
     id: t.id,
     workspace_id: t.workspace_id,
@@ -60,6 +62,6 @@ module.exports = {
   TICKET_STATUSES,
   TICKET_PRIORITIES,
   TICKET_CATEGORIES,
-  TICKET_SELECT,
+  ticketSelect,
   ticketRow,
 };

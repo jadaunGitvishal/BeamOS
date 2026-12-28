@@ -188,8 +188,19 @@ async function checkUsers(sqliteDb, conn, pii) {
   if (!cols) return;
   const personal = ['email', 'phone'].filter((c) => cols.includes(c));
   const source = sqliteDb.prepare(`SELECT ${['id', ...personal].map((c) => `"${c}"`).join(', ')} FROM users`).all();
-  const [target] = await conn.query('SELECT id, email, phone FROM users');
-  const clashes = clashingUserIds(source, target);
+  // With PII keys, by lookup code: the readable values in MySQL are not used.
+  const code = (value, type) => {
+    try { return pii.lookup(value, type); } catch (e) {
+      if (e.code !== 'PII_BAD_INPUT') throw e;
+      return null; // refused below, by personalData()
+    }
+  };
+  const [target] = await conn.query(pii.configured
+    ? 'SELECT id, email_lookup AS email, phone_lookup AS phone FROM users'
+    : 'SELECT id, email, phone FROM users');
+  const clashes = clashingUserIds(pii.configured
+    ? source.map((r) => ({ id: r.id, email: code(r.email, 'email'), phone: code(r.phone, 'phone') }))
+    : source, target);
   if (clashes.length) throw new Error(`these user IDs share an email or mobile number with another user ID: ${clashes.join(', ')}. Nothing was imported`);
   for (const row of source) personalData('users', row, personal, pii);
 }
