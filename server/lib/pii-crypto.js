@@ -48,9 +48,9 @@ function parseKey(raw) {
 
 // Reads the three settings. Throws when one is missing or not usable.
 //   otherKeys: [{ name, key }] keys the server uses for something else.
-//   production: refuse the test-only keys.
-function parseSettings({ encryptionKeys, activeKeyId, lookupKey }, otherKeys = [], { production = false } = {}) {
-  const settings = { PII_ENCRYPTION_KEYS: encryptionKeys, PII_ACTIVE_KEY_ID: activeKeyId, PII_LOOKUP_KEY: lookupKey };
+//   production: refuse the test-only keys. lookupName: the setting lookupKey comes from.
+function parseSettings({ encryptionKeys, activeKeyId, lookupKey }, otherKeys = [], { production = false, lookupName = 'PII_LOOKUP_KEY' } = {}) {
+  const settings = { PII_ENCRYPTION_KEYS: encryptionKeys, PII_ACTIVE_KEY_ID: activeKeyId, [lookupName]: lookupKey };
   const text = Object.fromEntries(Object.entries(settings).map(([name, v]) => [name, String(v || '').trim()]));
   const missing = Object.keys(text).filter((name) => !text[name]);
   if (missing.length === 3) {
@@ -80,9 +80,9 @@ function parseSettings({ encryptionKeys, activeKeyId, lookupKey }, otherKeys = [
     claim(name, key);
     keys.set(id, key);
   });
-  const lookup = parseKey(text.PII_LOOKUP_KEY);
-  if (!lookup) badSettings('PII_LOOKUP_KEY must be 32 bytes, as 64 hex characters or base64');
-  claim('PII_LOOKUP_KEY', lookup);
+  const lookup = parseKey(text[lookupName]);
+  if (!lookup) badSettings(`${lookupName} must be 32 bytes, as 64 hex characters or base64`);
+  claim(lookupName, lookup);
   if (!keys.has(text.PII_ACTIVE_KEY_ID)) badSettings('PII_ACTIVE_KEY_ID is not one of the key IDs in PII_ENCRYPTION_KEYS');
   return { keys, activeKeyId: text.PII_ACTIVE_KEY_ID, lookupKey: lookup };
 }
@@ -94,6 +94,12 @@ const NORMALIZERS = {
   email: (v) => v.trim().toLowerCase() || null,
   phone: (v) => (looksLikePhone(v) ? normalizePhone(v) : null),
 };
+
+// The key ID in an encrypted value, or null when it isn't one.
+function keyIdOf(stored) {
+  const [version, keyId, data] = String(stored).split(':');
+  return version === VERSION && data !== undefined && KEY_ID.test(keyId) ? keyId : null;
+}
 
 // parsed: what parseSettings returned.
 function createPiiCrypto(parsed) {
@@ -167,24 +173,33 @@ function createPiiCrypto(parsed) {
   };
 }
 
+function fromConfig(lookupName, lookupKey, moreKeys = []) {
+  const config = require('../config');
+  const { resolveKey } = require('./secretbox')._internal;
+  const secretbox = resolveKey(config.dataEncryptionKey, config.jwtSecret);
+  const otherKeys = [{ name: secretbox.source === 'DATA_ENCRYPTION_KEY' ? 'DATA_ENCRYPTION_KEY' : 'the key made from JWT_SECRET', key: secretbox.key }, ...moreKeys];
+  const jwt = parseKey(config.jwtSecret);
+  if (jwt) otherKeys.push({ name: 'JWT_SECRET', key: jwt });
+  return createPiiCrypto(parseSettings({
+    encryptionKeys: config.piiEncryptionKeys,
+    activeKeyId: config.piiActiveKeyId,
+    lookupKey,
+  }, otherKeys, { production: process.env.NODE_ENV === 'production', lookupName }));
+}
+
 // The server's own instance, from the environment. Made on first use; lib/pii-key-check.js
 // makes it at startup, so missing or bad settings stop the start.
 let instance = null;
 function piiCrypto() {
-  if (!instance) {
-    const config = require('../config');
-    const { resolveKey } = require('./secretbox')._internal;
-    const secretbox = resolveKey(config.dataEncryptionKey, config.jwtSecret);
-    const otherKeys = [{ name: secretbox.source === 'DATA_ENCRYPTION_KEY' ? 'DATA_ENCRYPTION_KEY' : 'the key made from JWT_SECRET', key: secretbox.key }];
-    const jwt = parseKey(config.jwtSecret);
-    if (jwt) otherKeys.push({ name: 'JWT_SECRET', key: jwt });
-    instance = createPiiCrypto(parseSettings({
-      encryptionKeys: config.piiEncryptionKeys,
-      activeKeyId: config.piiActiveKeyId,
-      lookupKey: config.piiLookupKey,
-    }, otherKeys, { production: process.env.NODE_ENV === 'production' }));
-  }
+  if (!instance) instance = fromConfig('PII_LOOKUP_KEY', require('../config').piiLookupKey);
   return instance;
+}
+
+// The same keys with PII_NEW_LOOKUP_KEY, for scripts/change-pii-lookup-key.js only.
+function withNewLookupKey() {
+  const { piiLookupKey, piiNewLookupKey } = require('../config');
+  if (!piiNewLookupKey.trim()) badSettings('PII_NEW_LOOKUP_KEY is not set. Put the new lookup key there: "node scripts/generate-pii-keys.js --lookup" makes one');
+  return fromConfig('PII_NEW_LOOKUP_KEY', piiNewLookupKey, [{ name: 'PII_LOOKUP_KEY', key: parseKey(piiLookupKey) }]);
 }
 
 module.exports = {
@@ -192,6 +207,8 @@ module.exports = {
   decrypt: (stored, context) => piiCrypto().decrypt(stored, context),
   lookup: (value, type) => piiCrypto().lookup(value, type),
   piiCrypto,
+  withNewLookupKey,
+  keyIdOf,
   createPiiCrypto,
   parseSettings,
   PiiCryptoError,

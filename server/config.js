@@ -218,6 +218,8 @@ module.exports = {
   piiEncryptionKeys: process.env.PII_ENCRYPTION_KEYS || "",
   piiActiveKeyId: process.env.PII_ACTIVE_KEY_ID || "",
   piiLookupKey: process.env.PII_LOOKUP_KEY || "",
+  // Only for scripts/change-pii-lookup-key.js. The server ignores it.
+  piiNewLookupKey: process.env.PII_NEW_LOOKUP_KEY || "",
   // Sign in with Google (lib/google-oauth.js). All three are needed: the OAuth client's
   // ID and secret, and this server's callback address as registered with Google
   // (https://<your address>/api/auth/google/callback). Otherwise the button is hidden.

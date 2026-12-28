@@ -196,4 +196,4 @@ async function verifyCopies(db, pii, { batchSize = 500, tables = Object.keys(FIE
   return result;
 }
 
-module.exports = { readableColumns, encryptExisting, verifyCopies };
+module.exports = { batches, readableColumns, encryptExisting, verifyCopies };
