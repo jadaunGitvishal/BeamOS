@@ -200,7 +200,7 @@ test('user_registered: email, role, org_created (with the org when one was made)
 });
 
 // ---- 3 + 4. SSO account creation / linking ----
-test('user_created_sso + account_linked_google (Google)', async () => {
+test('user_created_sso (Google); an existing account is not linked by its email', async () => {
   let since = await maxAuditId(app.db);
   const email = `${P}-g-new@x.local`;
   googlePayload = { email, name: 'G New', picture: '', sub: `g-${randTag()}` };
@@ -211,15 +211,16 @@ test('user_created_sso + account_linked_google (Google)', async () => {
   assert.equal(row.details, `email: ${email}, provider: google, role: user`);
   await assertNoSecrets(since, ['stubbed']);
 
-  // An existing password-less account on another provider is linked to Google.
+  // An existing password-less account on another provider: refused, not linked. (The
+  // account_linked_google row is written by connecting in Settings: google-signin.test.js.)
   const other = await mkUser({ password: null, provider: 'microsoft' });
   since = await maxAuditId(app.db);
   googlePayload = { email: other.email, name: 'G Link', picture: '', sub: `g-${randTag()}` };
   const r2 = await call('POST', '/api/auth/google', null, { credential: 'stubbed' });
-  assert.equal(r2.status, 200, r2.text);
-  const link = await oneRow(since, 'account_linked_google');
-  assert.equal(link.user_id, other.id);
-  assert.equal(link.details, other.email);
+  assert.equal(r2.status, 409, r2.text);
+  const linked = await app.db.prepare("SELECT COUNT(*) AS n FROM activity_log WHERE id > ? AND action = 'account_linked_google'").get(since);
+  assert.equal(Number(linked.n), 0);
+  assert.equal((await app.db.prepare('SELECT google_id FROM users WHERE id = ?').get(other.id)).google_id, null);
 });
 
 test('user_created_sso + account_linked_microsoft (Microsoft, no-password link)', async () => {

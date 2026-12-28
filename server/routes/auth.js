@@ -3,7 +3,7 @@ const router = express.Router();
 const bcrypt = require("bcryptjs");
 const https = require("https");
 const { v4: uuidv4 } = require("uuid");
-const { OAuth2Client } = require("google-auth-library");
+const googleOAuth = require("../lib/google-oauth");
 const { db } = require("../db/database");
 const {
   generateToken,
@@ -444,7 +444,8 @@ router.post("/login", asyncHandler(async (req, res) => {
 // (after TOTP). Logs the successful login + issues the full session JWT. authMethod:
 // the first step of the sign-in, with or without TOTP.
 async function issueSession(req, res, user, extra = {}, { viaMobile = false, authMethod = "password" } = {}) {
-  logSuccessfulLogin(user.id, viaMobile ? `${user.email} (signed in with mobile number)` : user.email, getClientIp(req));
+  const how = authMethod === "google" ? " (signed in with Google)" : viaMobile ? " (signed in with mobile number)" : "";
+  logSuccessfulLogin(user.id, user.email + how, getClientIp(req));
   const workspaceId = await ensureDefaultOrgForUser(user, {
     allowCreate: config.autoCreateOrgOnSignup,
     ip: getClientIp(req),
@@ -459,10 +460,10 @@ async function issueSession(req, res, user, extra = {}, { viaMobile = false, aut
 }
 
 // #100: callers have a SELECT * row. Strip password_hash AND the TOTP internals (the
-// encrypted secret + the replay counter) so no secret/internal rides in the response
+// encrypted secret + the replay counter), and the Google account ID, so no secret/internal rides in the response
 // body - "secrets never in responses", same as the API token work.
 function withoutSecrets(user) {
-  const { password_hash, totp_secret_enc, totp_last_step, ...safeUser } = user;
+  const { password_hash, totp_secret_enc, totp_last_step, google_id, ...safeUser } = user;
   return safeUser;
 }
 
@@ -755,171 +756,278 @@ const GOOGLE_ACCOUNT_MISMATCH = {
   error: "This Google account is not the one linked to your BeamOS account. Contact your administrator.",
 };
 
-// Google sign-in. The body carries a Google ID token issued to this server's
-// GOOGLE_CLIENT_ID. An account linked to Google is found by its Google account ID
-// (provider_id = the token's `sub`); the email decides only when no account has it.
-router.post("/google", async (req, res) => {
-  if (!config.googleClientId) return res.status(404).json({ error: "Not found" });
-  const { credential } = req.body || {};
-  if (!credential)
-    return res.status(400).json({ error: "Google credential required" });
+const GOOGLE_NOT_CONNECTED = {
+  code: "GOOGLE_NOT_CONNECTED",
+  error: "An account with this email already exists. Sign in the way you usually do, then connect Google in Settings.",
+};
+const GOOGLE_IN_USE = {
+  code: "GOOGLE_IN_USE",
+  error: "This Google account is already connected to another BeamOS account.",
+};
+const GOOGLE_ALREADY_CONNECTED = {
+  code: "GOOGLE_ALREADY_CONNECTED",
+  error: "A Google account is already connected. Disconnect it first.",
+};
+const GOOGLE_RESULT_ERRORS = {
+  expired: { code: "GOOGLE_EXPIRED", error: "The Google sign-in took too long or was started in another window. Please try again." },
+  cancelled: { code: "GOOGLE_CANCELLED", error: "Google sign-in was cancelled." },
+  failed: { code: "GOOGLE_FAILED", error: "Google sign-in failed. Please try again." },
+};
 
-  try {
-    let payload;
+// Sign-in with a verified Google identity ({ sub, email, email_verified, name, picture }).
+// Shared by the redirect flow (/google/finish) and POST /google. An account is found only
+// by the Google account ID connected to it (users.google_id). An existing account is never
+// linked by its email: its owner connects Google in Settings.
+async function googleSignIn(req, res, identity) {
+  const ip = getClientIp(req);
+  if (identity.email_verified !== true) {
+    await logFailedLogin("(google sign-in)", ip, "Google email address not verified");
+    return res.status(403).json(GOOGLE_EMAIL_UNVERIFIED);
+  }
+  const { sub: googleId, email, name, picture } = identity;
+  let user = await db.prepare("SELECT * FROM users WHERE google_id = ?").get(googleId);
+  const connected = !!user;
+  if (!user) user = await db.prepare("SELECT * FROM users WHERE email = ?").get(email);
+
+  // Same email, but another Google account is connected: this one doesn't open it.
+  if (user && !connected && user.google_id) {
+    await logFailedLogin(user.email, ip, "Different Google account");
+    return res.status(403).json(GOOGLE_ACCOUNT_MISMATCH);
+  }
+  if (user && user.deactivated_at) {
+    logFailedLogin(user.email, ip, "Account deactivated");
+    return res.status(403).json({ error: ACCOUNT_DEACTIVATED_MESSAGE });
+  }
+  // Ref 5: a member of an SSO-only org can't use Google.
+  if (user && await isSsoOnlyUser(db, user)) {
+    await logFailedLogin(user.email, ip, "SSO required");
+    return res.status(403).json(SSO_REQUIRED);
+  }
+  if (user && !connected) {
+    await logFailedLogin(user.email, ip, "Google not connected");
+    return res.status(409).json(GOOGLE_NOT_CONNECTED);
+  }
+
+  let isNewUser = false;
+  if (!user) {
+    if (!await canRegister()) return res.status(403).json(REGISTRATION_DISABLED);
+    // Phase 1C: user + personal org (when auto-created) + audit row in one transaction;
+    // the first account on an install becomes platform_admin (see createAccountTx).
+    let created;
     try {
-      payload = await verifyGoogleToken(credential);
-    } catch (err) {
-      // No verified email exists yet (same as a rejected Microsoft id_token).
-      await logFailedLogin("(google sign-in)", getClientIp(req), "ID token rejected");
-      // Never err.message as it is: the library puts the whole token in it.
-      const certs = /^Failed to retrieve verification certificates/.test(err.message);
-      console.warn(`Google sign-in: ID token rejected${certs ? " (Google's signing certificates could not be fetched)" : ""}`);
-      return res.status(401).json({ error: "Google authentication failed" });
-    }
-    if (payload.email_verified !== true) {
-      await logFailedLogin("(google sign-in)", getClientIp(req), "Google email address not verified");
-      return res.status(403).json(GOOGLE_EMAIL_UNVERIFIED);
-    }
-
-    const { name, picture, sub: googleId } = payload;
-    const email = payload.email.toLowerCase();
-
-    // Find or create user: the account linked to this Google account ID, whatever its
-    // email is now; otherwise the account with this email. (Should more than one account
-    // hold the ID, the one with this email comes first.)
-    let user = await db
-      .prepare("SELECT * FROM users WHERE auth_provider = 'google' AND provider_id = ? ORDER BY (email = ?) DESC, created_at LIMIT 1")
-      .get(googleId, email);
-    if (!user) {
-      user = await db.prepare("SELECT * FROM users WHERE email = ?").get(email);
-      // Same email, but linked to another Google account: the address now belongs to
-      // someone else at Google, so it doesn't open this account.
-      if (user && user.auth_provider === "google") {
-        await logFailedLogin(user.email, getClientIp(req), "Different Google account");
-        return res.status(403).json(GOOGLE_ACCOUNT_MISMATCH);
-      }
-    }
-    const isNewUser = !user;
-    // Ref 5/8: a verified IdP identity still can't sign in to a deactivated account -
-    // checked before the provider-link UPDATE below so a refused login mutates nothing.
-    if (user && user.deactivated_at) {
-      logFailedLogin(user.email, getClientIp(req), "Account deactivated");
-      return res.status(403).json({ error: ACCOUNT_DEACTIVATED_MESSAGE });
-    }
-    // Ref 5: an existing member of an SSO-only org can't use Google either -
-    // refused before the provider-link UPDATE / session below.
-    if (user && await isSsoOnlyUser(db, user)) {
-      await logFailedLogin(user.email, getClientIp(req), "SSO required");
-      return res.status(403).json(SSO_REQUIRED);
-    }
-
-    if (!user) {
-      if (!await canRegister()) {
-        return res.status(403).json({
-          error: "Public registration is disabled. Contact your administrator.",
-        });
-      }
-      // const plan = isFirst && config.selfHosted ? "enterprise" : "pro";
-      const plan = "enterprise";
-      // const trialStarted = isFirst && config.selfHosted ? null : Math.floor(Date.now() / 1000);
-      const trialStarted = null; // BeamOS: no trial countdown, enterprise is permanent
-
-      // Phase 1C: user + personal org (when auto-created) + audit row in one transaction;
-      // the first account on an install becomes platform_admin (see createAccountTx).
-      const created = await createAccountTx({
+      created = await createAccountTx({
         insertUser: (tx, id, role) => tx.prepare(
-          `
-          INSERT INTO users (id, email, name, auth_provider, provider_id, avatar_url, role, plan_id, trial_started, trial_plan)
-          VALUES (?, ?, ?, 'google', ?, ?, ?, ?, ?, ?)
-        `,
-        ).run(
-          id,
-          email,
-          name || "",
-          googleId,
-          picture || "",
-          role,
-          plan,
-          trialStarted,
-          trialStarted ? "pro" : null,
-        ),
+          `INSERT INTO users (id, email, name, auth_provider, provider_id, google_id, avatar_url, role, plan_id, trial_started, trial_plan)
+           VALUES (?, ?, ?, 'google', ?, ?, ?, ?, 'enterprise', NULL, NULL)`,
+        ).run(id, email, name || "", googleId, googleId, picture || "", role),
         allowOrg: () => config.autoCreateOrgOnSignup,
         auditFields: ({ user: u, role }) => ({
           userId: u.id,
           action: "user_created_sso",
           details: `email: ${u.email}, provider: google, role: ${role}`,
-          ipAddress: getClientIp(req),
+          ipAddress: ip,
         }),
       });
-      if (created.refused) return res.status(403).json(REGISTRATION_DISABLED);
-      user = created.user;
-    } else if (user.auth_provider !== "google") {
-      // Existing account with different provider — do NOT silently overwrite auth_provider.
-      // If they have a local password (or two-factor, which is set up with one), require
-      // them to log in locally: the link is not changed before those checks.
-      if (user.password_hash || user.totp_enabled) {
-        return res.status(409).json({
-          error:
-            "An account with this email already exists. Please log in with your password.",
-        });
-      }
-      // No password (e.g. Microsoft → Google switch) — allow linking.
-      // Phase 1C: a new sign-in method is credential issuance - the link and its audit
-      // row commit together (no row, no link: 503).
-      const linked = user;
-      await db.retryOnDeadlock(() => db.transaction(async (tx) => {
-        await tx.prepare(
-          "UPDATE users SET auth_provider = ?, provider_id = ?, avatar_url = ? WHERE id = ?",
-        ).run("google", googleId, picture || linked.avatar_url, linked.id);
-        await auditInTx(tx, {
-          userId: linked.id,
-          action: "account_linked_google",
-          details: linked.email,
-          ipAddress: getClientIp(req),
-        });
-      })());
-      user = await db.prepare("SELECT * FROM users WHERE id = ?").get(user.id);
+    } catch (err) {
+      // The same email or Google account was added at the same moment.
+      if (isDuplicateKeyError(err)) return res.status(409).json(GOOGLE_NOT_CONNECTED);
+      throw err;
     }
+    if (created.refused) return res.status(403).json(REGISTRATION_DISABLED);
+    user = created.user;
+    isNewUser = true;
+  }
 
-    // Two-factor on: no session yet. The code step (POST /api/auth/totp/verify) is the
-    // one the password sign-in uses.
-    if (user.totp_enabled) {
-      return res.json({
-        mfa_required: true,
-        mfa_token: generateMfaPendingToken(user, { authMethod: "google" }),
-      });
-    }
-
-    const workspaceId = await ensureDefaultOrgForUser(user, {
-      allowCreate: config.autoCreateOrgOnSignup,
-      ip: getClientIp(req),
+  // Two-factor on: no session yet. The code step (POST /api/auth/totp/verify) is the
+  // one the password sign-in uses.
+  if (user.totp_enabled) {
+    return res.json({
+      mfa_required: true,
+      mfa_token: generateMfaPendingToken(user, { authMethod: "google" }),
     });
-    const token = generateToken(user, workspaceId, { authMethod: "google" });
-    res.json({ token, user: withoutSecrets(user), current_workspace_id: workspaceId });
+  }
+  await issueSession(req, res, user, {}, { authMethod: "google" });
+  // Welcome + admin-notify only when this Google login created a new account.
+  if (isNewUser) sendSignupEmails(user, req);
+}
 
-    // Welcome + admin-notify only when this Google login created a new account.
-    if (isNewUser) sendSignupEmails(user, req);
+// asyncHandler, plus: no audit row, no change (503).
+const googleRoute = (fn) => asyncHandler(async (req, res) => {
+  try {
+    await fn(req, res);
   } catch (err) {
-    // Phase 1C: an account / link whose audit row couldn't be written was not created.
     if (err instanceof AuditUnavailableError) return auditUnavailable(res, err);
-    console.error("Google auth error:", err);
-    res.status(401).json({ error: "Google authentication failed" });
+    throw err;
   }
 });
+const googleOnly = (req, res, next) =>
+  googleOAuth.isConfigured() ? next() : res.status(404).json({ error: "Not found" });
 
-// The claims of a Google ID token: signed by Google, not expired, issued to this
-// server's client ID. Throws for anything else.
-async function verifyGoogleToken(credential) {
-  if (!config.googleClientId) throw new Error("GOOGLE_CLIENT_ID is not set");
-  if (typeof credential !== "string") throw new Error("ID token must be a string");
-  const ticket = await new OAuth2Client(config.googleClientId).verifyIdToken({
-    idToken: credential,
-    audience: config.googleClientId,
-  });
-  const payload = ticket.getPayload();
-  if (!payload || !payload.sub || !payload.email) throw new Error("ID token has no sub or email");
-  return payload;
+// POST /google { credential }: sign-in with a Google ID token issued to this server's
+// GOOGLE_CLIENT_ID, for clients that already hold one. The web app uses the flow below.
+router.post("/google", googleRoute(async (req, res) => {
+  if (!config.googleClientId) return res.status(404).json({ error: "Not found" });
+  const { credential } = req.body || {};
+  if (!credential)
+    return res.status(400).json({ error: "Google credential required" });
+  let identity;
+  try {
+    identity = await googleOAuth.verifyIdToken(credential);
+  } catch (err) {
+    // No verified email exists yet (same as a rejected Microsoft id_token).
+    await logFailedLogin("(google sign-in)", getClientIp(req), "ID token rejected");
+    console.warn(`[google] ${googleOAuth.rejectReason(err)}`);
+    return res.status(401).json({ error: "Google authentication failed" });
+  }
+  await googleSignIn(req, res, identity);
+}));
+
+// The web app's flow (lib/google-oauth.js): start -> Google -> callback -> the page's
+// finish request. Neither address the browser sees holds a session token.
+router.post("/google/start", googleOnly, (req, res) => {
+  res.json({ url: googleOAuth.begin(res, "login") });
+});
+
+router.get("/google/callback", googleOnly, asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const result = await googleOAuth.complete(req, res);
+  if (result) {
+    if (result.error === "failed") {
+      console.warn(`[google] sign-in failed: ${result.reason}`);
+      await logFailedLogin("(google sign-in)", getClientIp(req), result.reason);
+    }
+    const { nonce, ...identity } = result.identity || {};
+    googleOAuth.giveResult(res, {
+      purpose: result.purpose,
+      userId: result.userId,
+      ...(result.error ? { error: result.error } : { identity }),
+    });
+  }
+  // Without a result (not a flow of this browser, or too late) /finish says "expired".
+  res.redirect(303, result && result.purpose === "connect" ? "/app?google=connect#/settings" : "/app?google=login#/login");
+}));
+
+// What the callback left for this browser, for `purpose`; answers the request itself
+// (and returns null) when there is nothing usable.
+function takeGoogleResult(req, res, purpose) {
+  const result = googleOAuth.takeResult(req, res);
+  const error = !result || result.purpose !== purpose ? "expired" : result.error;
+  if (!error) return result;
+  res.status(400).json(GOOGLE_RESULT_ERRORS[error] || GOOGLE_RESULT_ERRORS.failed);
+  return null;
 }
+
+router.post("/google/finish", googleOnly, googleRoute(async (req, res) => {
+  const result = takeGoogleResult(req, res, "login");
+  if (result) await googleSignIn(req, res, result.identity);
+}));
+
+// ---- Google in Settings: connect and disconnect ----
+
+const RECENT_SIGN_IN_MS = 15 * 60 * 1000;
+
+// Changing how an account signs in is confirmed with its current password. An account
+// without one (Microsoft, SCIM) must have signed in within the last 15 minutes. Answers
+// the request itself and returns null when refused, else the user's row.
+async function confirmSignInChange(req, res) {
+  const user = await db
+    .prepare("SELECT id, email, role, auth_provider, password_hash, google_id FROM users WHERE id = ?")
+    .get(req.user.id);
+  if (!user) {
+    res.status(404).json({ error: "User not found" });
+    return null;
+  }
+  if (user.auth_provider !== "local" || !user.password_hash) {
+    if (Date.now() - Number(req.sessionIssuedAt || 0) <= RECENT_SIGN_IN_MS) return user;
+    res.status(403).json({
+      code: "RECENT_SIGN_IN_REQUIRED",
+      error: "For your security, sign out and sign in again, then try this within 15 minutes.",
+    });
+    return null;
+  }
+  const ip = getClientIp(req);
+  const key = loginLimiter.accountKey(user);
+  if (loginLimiter.isLocked(key, ip)) {
+    res.status(429).json(LOGIN_LOCKED);
+    return null;
+  }
+  const { current_password } = req.body || {};
+  if (!current_password || !passwordMatches(current_password, user.password_hash)) {
+    if (current_password) loginLimiter.recordFailure(key, ip);
+    // 403, not 401: the web app treats any 401 as an ended session and signs out.
+    res.status(403).json({ error: "Current password is incorrect", code: "CURRENT_PASSWORD_INCORRECT" });
+    return null;
+  }
+  return user;
+}
+
+router.post("/google/connect", googleOnly, requireAuth, googleRoute(async (req, res) => {
+  const user = await confirmSignInChange(req, res);
+  if (!user) return;
+  if (await isSsoOnlyUser(db, user)) return res.status(403).json(SSO_REQUIRED);
+  if (user.google_id) return res.status(409).json(GOOGLE_ALREADY_CONNECTED);
+  res.json({ url: googleOAuth.begin(res, "connect", user.id) });
+}));
+
+router.post("/google/connect/finish", googleOnly, requireAuth, googleRoute(async (req, res) => {
+  const result = takeGoogleResult(req, res, "connect");
+  if (!result) return;
+  // Started by another BeamOS user in this browser.
+  if (result.userId !== req.user.id) return res.status(400).json(GOOGLE_RESULT_ERRORS.expired);
+  const { identity } = result;
+  if (identity.email_verified !== true) return res.status(403).json(GOOGLE_EMAIL_UNVERIFIED);
+  if (await isSsoOnlyUser(db, req.user)) return res.status(403).json(SSO_REQUIRED);
+  let changed;
+  try {
+    // Phase 1C: a new sign-in method is credential issuance - it and its audit row commit
+    // together (no row, no link: 503).
+    changed = await db.retryOnDeadlock(() => db.transaction(async (tx) => {
+      const r = await tx.prepare(
+        "UPDATE users SET google_id = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ? AND google_id IS NULL",
+      ).run(identity.sub, req.user.id);
+      if (Number(r.changes) !== 1) return false;
+      await auditInTx(tx, {
+        userId: req.user.id,
+        action: "account_linked_google",
+        details: `${req.user.email}, Google account: ${identity.email}`,
+        target: req.user.id,
+        ipAddress: getClientIp(req),
+      });
+      return true;
+    })());
+  } catch (err) {
+    if (isDuplicateKeyError(err)) return res.status(409).json(GOOGLE_IN_USE);
+    throw err;
+  }
+  if (!changed) return res.status(409).json(GOOGLE_ALREADY_CONNECTED);
+  res.json({ google_connected: true });
+}));
+
+// Not behind googleOnly: a connected account can be removed after Google is switched off.
+router.post("/google/disconnect", requireAuth, googleRoute(async (req, res) => {
+  const user = await confirmSignInChange(req, res);
+  if (!user) return;
+  if (!user.google_id) return res.json({ google_connected: false });
+  if (user.auth_provider === "google") {
+    return res.status(400).json({
+      code: "GOOGLE_ONLY_SIGN_IN",
+      error: "Google is the only way to sign in to this account, so it can't be disconnected.",
+    });
+  }
+  await db.retryOnDeadlock(() => db.transaction(async (tx) => {
+    await tx.prepare(
+      "UPDATE users SET google_id = NULL, updated_at = UNIX_TIMESTAMP() WHERE id = ?",
+    ).run(user.id);
+    await auditInTx(tx, {
+      userId: user.id,
+      action: "account_unlinked_google",
+      details: user.email,
+      target: user.id,
+      ipAddress: getClientIp(req),
+    });
+  })());
+  res.json({ google_connected: false });
+}));
 
 // ==================== Microsoft OAuth ====================
 
@@ -1118,8 +1226,7 @@ router.post("/microsoft", async (req, res) => {
         ? Math.floor(Date.now() / 1000) + Math.round(config.ssoSessionHours * 3600)
         : null,
     });
-    const { password_hash, ...safeUser } = user;
-    res.json({ token, user: safeUser, current_workspace_id: workspaceId });
+    res.json({ token, user: withoutSecrets(user), current_workspace_id: workspaceId });
 
     // Welcome + admin-notify only when this Microsoft login created a new account.
     if (isNewUser) sendSignupEmails(user, req);
@@ -1283,13 +1390,15 @@ router.get("/me", requireAuth, resolveTenancy, asyncHandler(async (req, res) => 
           )
           .all(req.user.id);
 
-  // The caller's own mobile number (requireAuth's row doesn't carry it), and which
+  // The caller's own mobile number and whether Google is connected (requireAuth's row
+  // doesn't carry them), and which
   // field-tech app screens apply to them (lib/field-technician.js fieldAppMode).
-  const own = await db.prepare("SELECT phone FROM users WHERE id = ?").get(req.user.id);
+  const own = await db.prepare("SELECT phone, google_id FROM users WHERE id = ?").get(req.user.id);
 
   res.json({
     ...req.user,
     phone: own ? own.phone || null : null,
+    google_connected: !!(own && own.google_id), // Settings: Google sign-in
     field_app_mode: await fieldAppMode(db, req.user),
     hide_billing: config.hideBilling, // #116: client hides the Subscription nav + guards #/billing
     current_workspace_id: req.workspaceId,
@@ -1721,8 +1830,7 @@ router.get("/config", asyncHandler(async (req, res) => {
     .prepare("SELECT COUNT(*) as count FROM users")
     .get()).count;
   res.json({
-    googleEnabled: !!config.googleClientId,
-    googleClientId: config.googleClientId,
+    googleEnabled: googleOAuth.isConfigured(),
     microsoftEnabled: !!config.microsoftClientId,
     microsoftClientId: config.microsoftClientId,
     // Ref 5: when the login is tenant-restricted, point the frontend's MSAL

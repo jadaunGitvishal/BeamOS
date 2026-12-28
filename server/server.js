@@ -523,6 +523,8 @@ app.use("/api/auth/totp/recovery-codes/regenerate", rateLimit(60000, 10));
 // cap the blast radius to 20 resets/min/IP. Express matches the longest
 // path prefix first, so this fires before /api/auth catches the request.
 app.use("/api/auth/users", rateLimit(60000, 20));
+// Google sign-in: each step has its own per-address count (the key is the full path).
+app.use("/api/auth/google", rateLimit(60000, 30));
 app.use("/api/auth", require("./routes/auth"));
 
 // Ref 43 (Field Visit Inspections): PLACEHOLDER field-technician OTP login.
@@ -989,6 +991,11 @@ async function boot() {
   }
   const { db, initDb } = require("./db/database");
   await initDb();
+
+  const googleOAuth = require("./lib/google-oauth");
+  if (googleOAuth.partlyConfigured()) {
+    console.warn(`[google] Google sign-in is off: ${googleOAuth.setupProblem()}`);
+  }
 
   // SSO-only organizations accept only Microsoft sign-ins verified against SSO_TENANT_ID
   // (lib/session-policy.js). Without it their members can't sign in: say so loudly. Not a

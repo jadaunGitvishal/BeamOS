@@ -1942,4 +1942,13 @@ export default {
     "This invite is for a different email address. Sign out and sign in with the right account.",
   "accept.error.generic":
     "Failed to accept invite. Try again or contact your admin.",
+  "google.title": "Google sign-in",
+  "google.desc": "Connect a Google account, including Gmail, to sign in with it as well.",
+  "google.status_on": "Connected",
+  "google.status_off": "Not connected",
+  "google.connect": "Connect Google",
+  "google.disconnect": "Disconnect Google",
+  "google.password_needed": "Enter your current password first",
+  "google.toast_connected": "Google is connected",
+  "google.toast_disconnected": "Google is disconnected",
 };

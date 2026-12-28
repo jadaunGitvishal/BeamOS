@@ -213,8 +213,12 @@ module.exports = {
   // (64 hex chars or base64 of 32 bytes), e.g. fetched from a KMS/HSM into the env
   // at container start. Unset = the existing jwtSecret-derived key (no change).
   dataEncryptionKey: process.env.DATA_ENCRYPTION_KEY || null,
-  // Google OAuth - set these in env or here
+  // Sign in with Google (lib/google-oauth.js). All three are needed: the OAuth client's
+  // ID and secret, and this server's callback address as registered with Google
+  // (https://<your address>/api/auth/google/callback). Otherwise the button is hidden.
   googleClientId: process.env.GOOGLE_CLIENT_ID || "",
+  googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || "",
+  googleRedirectUri: process.env.GOOGLE_REDIRECT_URI || "",
   // Microsoft OAuth - set these in env or here
   microsoftClientId: process.env.MICROSOFT_CLIENT_ID || "",
   microsoftTenantId: process.env.MICROSOFT_TENANT_ID || "common",

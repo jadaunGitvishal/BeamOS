@@ -134,6 +134,9 @@ const REQUIRED_COLUMNS = [
   // Two-factor reset ends the user's sessions: requireAuth SELECTs this on every
   // request. Nullable, no default - NULL = no session ended, today's behaviour.
   ['users', 'sessions_valid_after', "ALTER TABLE users ADD COLUMN sessions_valid_after BIGINT NULL"],
+  // The connected Google account, separate from auth_provider / provider_id. Filled for
+  // accounts created through Google by backfillGoogleIds() below.
+  ['users', 'google_id', "ALTER TABLE users ADD COLUMN google_id VARCHAR(255) NULL, ADD UNIQUE KEY uniq_users_google_id (google_id)"],
   // Ref 8: SCIM round-trip identifiers. routes/scim.js SELECTs/writes both on
   // every SCIM call. Nullable - NULL for any account SCIM never touched.
   ['users', 'scim_external_id', "ALTER TABLE users ADD COLUMN scim_external_id VARCHAR(255) NULL"],
@@ -276,6 +279,28 @@ async function dropUserForeignKeys(db, table = 'activity_log') {
     dropped.push(name);
   }
   return dropped;
+}
+
+// Accounts created through Google before users.google_id existed hold their Google
+// account ID in provider_id. Copies it once per account; a no-op afterwards. Should two
+// accounts hold the same ID, the older one gets it and the other is logged: its owner
+// can't sign in with Google until an administrator sorts it out.
+async function backfillGoogleIds(db) {
+  const rows = await db
+    .prepare("SELECT id, provider_id FROM users WHERE auth_provider = 'google' AND google_id IS NULL AND provider_id IS NOT NULL AND provider_id <> '' ORDER BY created_at, id")
+    .all();
+  let filled = 0;
+  for (const u of rows) {
+    try {
+      await db.prepare('UPDATE users SET google_id = ? WHERE id = ? AND google_id IS NULL').run(u.provider_id, u.id);
+      filled++;
+    } catch (err) {
+      if (err.code !== 'ER_DUP_ENTRY') throw err;
+      console.warn(`[schema-check] users: ${u.id} has the same Google account as another user; left without one`);
+    }
+  }
+  if (filled) console.warn(`[schema-check] users: google_id filled for ${filled} Google account(s)`);
+  return filled;
 }
 
 // Refs 49/67: bring a pre-tree `regions` table to the tree shape schema.sql now
@@ -447,8 +472,17 @@ async function verifyAndRepairSchema(db, opts = {}) {
     }
   }
 
+  // After the columns above exist.
+  if (!missing.some((m) => /google_id/.test(m)) && tableSet.has('users')) {
+    try {
+      await backfillGoogleIds(db);
+    } catch (e) {
+      if (isLockWaitTimeout(e)) throw e;
+      console.error(`[schema-check] users.google_id backfill FAILED: ${e.message}`);
+    }
+  }
   if (missing.length) onMissing(missing);
   return missing;
 }
 
-module.exports = { verifyAndRepairSchema, dropUserForeignKeys, repairRegionTree, REQUIRED_TABLES, REQUIRED_COLUMNS, REPAIRABLE_TABLES };
+module.exports = { verifyAndRepairSchema, dropUserForeignKeys, repairRegionTree, backfillGoogleIds, REQUIRED_TABLES, REQUIRED_COLUMNS, REPAIRABLE_TABLES };

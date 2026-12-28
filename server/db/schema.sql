@@ -73,6 +73,10 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash   TEXT,
     auth_provider   VARCHAR(50) NOT NULL DEFAULT 'local',
     provider_id     VARCHAR(255),
+    -- The Google account that may sign in to this user (Google's permanent account ID),
+    -- whatever auth_provider is: a password or Microsoft account can have Google
+    -- connected as well. NULL = none. One Google account opens one user.
+    google_id       VARCHAR(255) UNIQUE,
     avatar_url      VARCHAR(500),
     -- Ref 43 (Field Visit Inspections): E.164 phone number for the placeholder
     -- field-technician OTP login. ALWAYS stored canonicalized ("+<cc><national>",

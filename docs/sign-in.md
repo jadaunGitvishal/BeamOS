@@ -48,38 +48,96 @@ changed from `Invalid email or password`.
 
 ## Google sign-in
 
-`POST /api/auth/google`
+Any verified Google account works, Gmail included; there is no list of allowed
+domains. The button on the sign-in page and the section in Settings appear only
+when all three settings are present:
 
-```json
-{ "credential": "<Google ID token>" }
-```
+| Variable | Value |
+| --- | --- |
+| `GOOGLE_CLIENT_ID` | the ID of an OAuth client of type *Web application* |
+| `GOOGLE_CLIENT_SECRET` | that client's secret |
+| `GOOGLE_REDIRECT_URI` | `https://<your address>/api/auth/google/callback`, exactly as entered under *Authorized redirect URIs* in the Google Cloud console. `http://` only for `localhost` |
 
-- The route exists only when `GOOGLE_CLIENT_ID` is set; without it the answer
-  is `404`.
-- `credential` is an ID token that Google issued to this server's
-  `GOOGLE_CLIENT_ID`. The server checks its signature, issuer, audience and
-  expiry itself. Google access tokens are not accepted.
-- The Google account's email address must be verified.
-- An account linked to Google is found by its Google account ID, so it keeps
-  working after the person's Google email address changes. The BeamOS email
-  stays as it was.
-- A deactivated account and an organization that requires Microsoft sign-in are
-  refused as for a password sign-in.
-- With two-factor on, the answer is `200 { mfa_required, mfa_token }` and the
-  sign-in is finished with `POST /api/auth/totp/verify`.
+If only some are set, or the address can't be used, the server says so in its log
+at startup and Google sign-in stays off. People must open BeamOS at the address
+used in `GOOGLE_REDIRECT_URI`: a sign-in started at another address can't finish.
+
+### Who can sign in
+
+- **An account with Google connected.** It is found by its Google account ID
+  (`users.google_id`), so it keeps working after the person's Google email
+  address changes. The BeamOS email stays as it was.
+- **An existing account without Google connected** is refused
+  (`409 GOOGLE_NOT_CONNECTED`), also when the email is the same: it is never
+  linked by its email. The person signs in the usual way and connects Google in
+  Settings.
+- **Someone new** gets an account only while public registration is on
+  (`DISABLE_REGISTRATION`), as before.
+
+After that, the checks are those of a password sign-in: deactivated account,
+an organization that requires Microsoft sign-in (`403 SSO_REQUIRED`), the
+two-factor code when it is on, and the forced password change. The session has
+the same workspace, role and permissions. It is recorded in the audit log as
+`<email> (signed in with Google)`; refused attempts as `auth:login_failed`.
+
+### Connecting Google in Settings
+
+*Settings → Account → Google sign-in*. An account can then use its password and
+Google.
+
+- A password account confirms its current password first (wrong passwords count
+  towards the [failed sign-in limit](#failed-sign-in-limit)).
+- An account without a password (Microsoft, SCIM) must have signed in within the
+  last 15 minutes (`403 RECENT_SIGN_IN_REQUIRED`).
+- The Google account's email may differ from the BeamOS email. One Google
+  account can be connected to one BeamOS account (`409 GOOGLE_IN_USE`).
+- Disconnecting needs the same confirmation. An account created with Google
+  can't disconnect it. Sessions already open stay open.
+- Both are recorded: `account_linked_google`, `account_unlinked_google`.
+- Members of an organization that requires Microsoft sign-in can't connect it.
+
+### How it works
+
+The server runs OpenID Connect's authorization code flow with `state`, `nonce`
+and PKCE ([`server/lib/google-oauth.js`](../server/lib/google-oauth.js)). The
+page loads no script from Google.
+
+| Request | What it does |
+| --- | --- |
+| `POST /api/auth/google/start` | `{ url }`: the Google address to go to |
+| `GET /api/auth/google/callback` | Google sends the browser here; the server checks the answer and sends the browser on to the web app |
+| `POST /api/auth/google/finish` | the web app collects the sign-in: `{ token, user, current_workspace_id }` or `{ mfa_required, mfa_token }` |
+| `POST /api/auth/google/connect` | signed in; `{ current_password }` → `{ url }` |
+| `POST /api/auth/google/connect/finish` | signed in; `{ google_connected: true }` |
+| `POST /api/auth/google/disconnect` | signed in; `{ current_password }` → `{ google_connected: false }` |
+
+Between the steps the browser holds an encrypted cookie that scripts can't read
+(10 minutes for the visit to Google, 2 minutes for the result, used once). A
+session token is never part of an address. `GET /api/auth/me` has a new field,
+`google_connected`, and `googleEnabled` in `GET /api/auth/config` is true only
+when Google sign-in is fully set up (`googleClientId` is no longer returned).
+
+### `POST /api/auth/google`
+
+`{ "credential": "<Google ID token>" }`, for clients that already hold a Google
+ID token issued to this server's `GOOGLE_CLIENT_ID`. It needs only that setting,
+and follows the same account rules. Google access tokens are not accepted.
 
 | Response | Meaning |
 | --- | --- |
-| `200 { token, user, current_workspace_id }` | signed in |
-| `200 { mfa_required, mfa_token }` | two-factor code needed |
+| `200` | as for `/finish` |
+| `400 GOOGLE_EXPIRED`, `GOOGLE_CANCELLED`, `GOOGLE_FAILED` | the flow did not complete (`/finish`, `/connect/finish`) |
 | `401 { "error": "Google authentication failed" }` | not a valid ID token for this server |
 | `403 GOOGLE_EMAIL_UNVERIFIED` | the Google account's email address is not verified |
-| `403 GOOGLE_ACCOUNT_MISMATCH` | the BeamOS account with this email is linked to another Google account |
+| `403 GOOGLE_ACCOUNT_MISMATCH` | the BeamOS account with this email has another Google account connected |
+| `403` | deactivated, `SSO_REQUIRED`, or registration is off |
 | `404` | Google sign-in is not set up |
-| `409` | an account with this email already exists and signs in with its password |
+| `409 GOOGLE_NOT_CONNECTED` | an account with this email exists; connect Google in Settings |
 
-Refused tokens are recorded in the audit log as `auth:login_failed`, without the
-token.
+### Accounts from earlier versions
+
+At startup the server adds `users.google_id` and fills it for accounts created
+through Google. Nothing else changes for them.
 
 ## Failed sign-in limit
 
