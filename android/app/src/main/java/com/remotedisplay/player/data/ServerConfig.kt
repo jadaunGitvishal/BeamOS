@@ -71,12 +71,21 @@ class ServerConfig(context: Context) {
     }
 
     // Playlist cache for offline cold-start
-    var cachedPlaylist: String
+    val cachedPlaylist: String
         get() = prefs.getString("cached_playlist", "") ?: ""
-        set(value) = prefs.edit().putString("cached_playlist", value).apply()
+
+    // Ref 39: the payload still on screen while cachedPlaylist's files download ("" if none).
+    val previousPlaylist: String
+        get() = prefs.getString("previous_playlist", "") ?: ""
+
+    fun savePlaylists(latest: String, previous: String) {
+        prefs.edit().putString("cached_playlist", latest).apply {
+            if (previous.isEmpty()) remove("previous_playlist") else putString("previous_playlist", previous)
+        }.apply()
+    }
 
     fun clearPlaylistCache() {
-        prefs.edit().remove("cached_playlist").apply()
+        prefs.edit().remove("cached_playlist").remove("previous_playlist").apply()
     }
 
     // #139 OTA attempt state. Persisted (not in-memory) on purpose: the OTA loop is driven

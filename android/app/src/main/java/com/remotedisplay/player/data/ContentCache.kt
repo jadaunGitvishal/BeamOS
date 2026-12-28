@@ -39,6 +39,12 @@ class ContentCache(
     private val minFreeBytes: Long = CacheEviction.DEFAULT_MIN_FREE_BYTES,
 ) {
 
+    /**
+     * Ref 39: content ids that are never evicted, whoever asks for space: everything the
+     * playlist on screen and the one being downloaded need. Set by MainActivity.
+     */
+    @Volatile var protectedIds: Set<String> = emptySet()
+
     private val cacheDir = File(context.filesDir, "content_cache").also { it.mkdirs() }
 
     // One lock per content id, so the proactive prefetch loop and the reactive "play now"
@@ -94,6 +100,22 @@ class ContentCache(
      * goes to "Downloading" or blank when there is something to show.
      */
     fun getStoredCopy(contentId: String): File? = getCachedFile(contentId)
+
+    /** Whether any copy of [contentId] is stored. Unlike the lookups above it doesn't count as a use. */
+    fun hasStoredCopy(contentId: String): Boolean =
+        contentId.isNotEmpty() && cacheDir.listFiles { _, name -> name.startsWith(contentId) }?.any { it.length() > 0 } == true
+
+    /** Whether the server no longer has this content; null if it couldn't be asked. Blocking. */
+    fun isDeletedOnServer(serverUrl: String, contentId: String): Boolean? = try {
+        client.newCall(Request.Builder().url("$serverUrl/api/content/$contentId/file").build()).execute().use { r ->
+            when {
+                // A 404 is also sent for a file missing on the server's disk: that isn't a deletion.
+                r.code == 404 -> r.body?.string().orEmpty().contains("Content not found")
+                r.code == 429 || r.code >= 500 -> null
+                else -> false
+            }
+        }
+    } catch (e: Exception) { null }
 
     /** Called (on the download thread) when a file has been fully stored: content id, filepath. */
     @Volatile var onStored: ((String, String?) -> Unit)? = null
@@ -228,8 +250,8 @@ class ContentCache(
      * threshold, or nothing evictable is left. A no-op when there's headroom, so it's
      * cheap to call after every download and on every playlist sync.
      *
-     * @param keepIds content ids that must not be evicted (the item currently downloading,
-     *   plus every item the current playlist still needs).
+     * @param keepIds content ids that must not be evicted (the item currently downloading),
+     *   in addition to [protectedIds].
      * @return number of cache entries purged.
      */
     @Synchronized
@@ -247,7 +269,7 @@ class ContentCache(
             entries,
             currentFreeBytes = free,
             minFreeBytes = minFreeBytes,
-            keepIds = keepIds,
+            keepIds = keepIds + protectedIds,
         )
         if (victims.isEmpty()) {
             Log.w("ContentCache", "Low storage (${mb(free)}MB free < ${mb(minFreeBytes)}MB) but no evictable cache entries")

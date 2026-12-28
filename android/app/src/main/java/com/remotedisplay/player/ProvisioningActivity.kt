@@ -172,7 +172,7 @@ class ProvisioningActivity : AppCompatActivity() {
         progressBar.visibility = View.VISIBLE
         statusText.text = "Connecting to server..."
 
-        wsService?.connect(url)
+        wsService?.connect(url, registerAgain = true)
         startConnectTimeout()
     }
 
@@ -252,7 +252,7 @@ class ProvisioningActivity : AppCompatActivity() {
                     statusText.text = "Activated - connecting..."
                     // Authenticated register (device_id + token) -> server emits
                     // device:paired -> onPaired -> MainActivity.
-                    wsService?.connect(url)
+                    wsService?.connect(url, registerAgain = true)
                     startConnectTimeout()
                 }
             }

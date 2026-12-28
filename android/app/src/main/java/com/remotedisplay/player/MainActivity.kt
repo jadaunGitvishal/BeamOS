@@ -23,12 +23,16 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.ui.PlayerView
 import com.remotedisplay.player.data.ContentCache
 import com.remotedisplay.player.data.PlayEventQueue
+import com.remotedisplay.player.data.RestoreGuard
 import com.remotedisplay.player.data.ServerConfig
 import com.remotedisplay.player.player.IntroScreen
 import com.remotedisplay.player.player.MediaPlayerManager
 import com.remotedisplay.player.player.PlaylistController
+import com.remotedisplay.player.player.PayloadState
 import com.remotedisplay.player.player.PlaylistItem
+import com.remotedisplay.player.player.PlaylistSwitcher
 import com.remotedisplay.player.player.PipOverlay
+import com.remotedisplay.player.player.ScheduleEval
 import com.remotedisplay.player.player.WallController
 import com.remotedisplay.player.player.ZoneManager
 import com.remotedisplay.player.remote.ScreenshotCapture
@@ -41,6 +45,12 @@ import org.json.JSONObject
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        // While the previous playlist is kept: how often schedules are looked at again (a
+        // finished download is acted on at once).
+        private const val HOLD_CHECK_MS = 30_000L
+    }
 
     private lateinit var config: ServerConfig
     private lateinit var contentCache: ContentCache
@@ -69,6 +79,20 @@ class MainActivity : AppCompatActivity() {
     // messages via hideStatus() every ~45-60s; without this flag it also wiped a legitimate
     // long-running download status, revealing the frozen last video frame behind it.
     private var showingDownloadStatus = false
+    // Counts full-screen item changes, so a download that ends after its item was left
+    // (or full screen was stopped) doesn't touch the screen.
+    private var playGen = 0
+    // Ref 39: the payload on screen, and the newer one it waits for (see PlaylistSwitcher).
+    private lateinit var switcher: PlaylistSwitcher
+    private var restoreGuard: RestoreGuard? = null
+    private var deletionsCheckedFor: String? = null
+    private val holdCheck = object : Runnable {
+        override fun run() {
+            if (!switcher.isHolding) return
+            switchIfReady()
+            if (switcher.isHolding) handler.postDelayed(this, HOLD_CHECK_MS)
+        }
+    }
     // Ref 38 (PR D): full screen is playing an older stored copy of this content id while
     // its new file downloads; onFileStored() restarts the item once the new file is in.
     private var staleContentId: String? = null
@@ -160,6 +184,7 @@ class MainActivity : AppCompatActivity() {
         val minFreeMb = prefs.getInt("content_cache_min_free_mb", 0)
         contentCache = if (minFreeMb > 0) ContentCache(this, minFreeMb.toLong() * 1024 * 1024) else ContentCache(this)
         contentCache.onStored = { id, path -> handler.post { onFileStored(id, path) } }
+        switcher = PlaylistSwitcher(state = { payloadState(it) }, save = { latest, previous -> config.savePlaylists(latest, previous) })
         screenshotCapture = ScreenshotCapture()
         touchInjector = TouchInjector()
         // Constructed here (not just in WebSocketService) so a play event that happens before
@@ -244,9 +269,9 @@ class MainActivity : AppCompatActivity() {
         playlistController = PlaylistController(
             onItemChanged = { item -> item?.let { playItem(it) } },
             // #74/#75: clear the last frame when going idle (else a now-filtered item lingers on screen)
-            onPlaylistEmpty = { introScreen.cancel(); if (::mediaPlayer.isInitialized) mediaPlayer.stop(); showStatus(getString(R.string.waiting_for_content)) },
+            onPlaylistEmpty = { showIdleStatus(getString(R.string.waiting_for_content)) },
             onRequestRefresh = { wsService?.requestPlaylistRefresh() },
-            onNothingScheduled = { introScreen.cancel(); if (::mediaPlayer.isInitialized) mediaPlayer.stop(); showStatus(getString(R.string.nothing_scheduled)) },
+            onNothingScheduled = { showIdleStatus(getString(R.string.nothing_scheduled)) },
             // Offline-resilient proof-of-play: always persist locally first (works even before
             // wsService is bound), then opportunistically try to drain the queue. The service's
             // own reconnect/periodic flush (WebSocketService.flushPendingPlayEvents) is what
@@ -263,8 +288,7 @@ class MainActivity : AppCompatActivity() {
             // else schedule-active to fall back to.
             onContentUnavailable = { item ->
                 Log.w("MainActivity", "Content unavailable after repeated playback errors: ${item.filename}")
-                if (::mediaPlayer.isInitialized) mediaPlayer.stop()
-                showStatus(getString(R.string.content_unavailable))
+                showIdleStatus(getString(R.string.content_unavailable))
             },
             // Phase 2 Stage B: forward device-side events to the server audit trail.
             // wsService is null until bound and sendDeviceEvent no-ops on a dead
@@ -273,11 +297,8 @@ class MainActivity : AppCompatActivity() {
             onCurrentFileChanged = { item -> handler.post { onCurrentFileChanged(item) } },
             // Ref 38: decoder checks only in auto; null keeps legacy exactly as before.
             unplayableReason = if (com.remotedisplay.player.player.render.RenderSettings.auto) { item -> unplayableReason(item) } else null,
-            onNothingPlayable = {
-                introScreen.cancel()
-                if (::mediaPlayer.isInitialized) mediaPlayer.stop()
-                showStatus(getString(R.string.nothing_playable))
-            }
+            onNothingPlayable = { showIdleStatus(getString(R.string.nothing_playable)) },
+            isStored = { item -> isStored(item) }
         )
 
         // Setup media player
@@ -310,29 +331,9 @@ class MainActivity : AppCompatActivity() {
             applyTransform = { cfg -> applyWallTransform(cfg) }
         )
 
-        // Restore cached playlist for offline cold-start (play immediately from disk cache).
-        // Catch Throwable (not just Exception) so an OOM or corrupt entry can't kill the app
-        // before the WebSocket connects — that's the crash-loop scenario. If the cache is
-        // unusable for any reason, drop it and continue; the server will resend on connect.
-        val cachedJson = config.cachedPlaylist
-        if (cachedJson.isNotEmpty()) {
-            try {
-                val cached = JSONObject(cachedJson)
-                val assignments = cached.getJSONArray("assignments")
-                if (assignments.length() > 0) {
-                    Log.i("MainActivity", "Restoring cached playlist: ${assignments.length()} items")
-                    // #74/#75: restore the cached effective timezone too (offline schedules)
-                    playlistController.setTimezone(if (cached.isNull("timezone")) null else cached.optString("timezone", "").ifEmpty { null })
-                    playlistController.updatePlaylist(assignments)
-                    playlistController.startIfNeeded()
-                }
-            } catch (e: Throwable) {
-                Log.w("MainActivity", "Failed to restore cached playlist, clearing cache: ${e.message}")
-                try { config.clearPlaylistCache() } catch (_: Throwable) {}
-            }
-        }
+        restorePlaylist()
 
-        if (!playlistController.isPlaying) {
+        if (!playlistController.isPlaying && zoneManager?.hasZones() != true && !PlaylistSwitcher.isSuspended(switcher.showing)) {
             showStatus("Connecting to server...")
         }
 
@@ -511,207 +512,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupServiceCallbacks() {
-        wsService?.onPlaylistUpdate = onPlaylistUpdate@{ data ->
-            try {
-            // Organization name for the video intro screen - present regardless of
-            // suspended state. Persisted so an offline restart still has it.
-            val orgName = if (data.isNull("organization_name")) null else data.optString("organization_name", "").ifEmpty { null }
-            if (orgName != null && orgName != config.organizationName) config.organizationName = orgName
-            if (::introScreen.isInitialized) introScreen.organizationName = orgName ?: config.organizationName.ifEmpty { null }
+        wsService?.onPlaylistUpdate = { data -> onPayload(data) }
 
-            // Orientation is applied in the non-wall branch below; wall mode owns the
-            // root-view transform itself and must not be rotated.
-            // Check if device is suspended (trial expired / over limit)
-            if (data.optBoolean("suspended", false)) {
-                val message = data.optString("message", "Account Suspended")
-                val detail = data.optString("detail", "Please upgrade your plan.")
-                handler.post {
-                    introScreen.cancel()
-                    showStatus("$message\n$detail")
-                    if (::mediaPlayer.isInitialized) mediaPlayer.stop()
-                }
-            } else {
-
-            val assignments = data.getJSONArray("assignments")
-
-            // #74/#75: device-effective IANA timezone for per-item schedule evaluation
-            val effectiveTz = if (data.isNull("timezone")) null else data.optString("timezone", "").ifEmpty { null }
-            playlistController.setTimezone(effectiveTz)
-            zoneManager?.setTimezone(effectiveTz)
-
-            // Cache playlist JSON for offline cold-start
-            config.cachedPlaylist = data.toString()
-
-            // Ref 38: the dashboard's render_mode for this screen (servers before Ref 38 don't
-            // send it: nothing changes). A change restarts the player screen once to apply it.
-            if (data.has("render_mode") && !data.isNull("render_mode") && applyRenderModeFromServer(data.optString("render_mode", ""))) return@onPlaylistUpdate
-
-            // Video-wall mode takes precedence over orientation + multi-zone: the wall is
-            // fullscreen, and WallController owns the root-view slice transform and the
-            // leader/follower role. (We're on the main thread here — onPlaylistUpdate is
-            // posted to the main looper by WebSocketService.)
-            val wallObj = if (data.isNull("wall_config")) null else data.optJSONObject("wall_config")
-            if (wallObj != null) {
-                com.remotedisplay.player.util.DebugLog.i("Player", "Layout: VIDEO-WALL (${assignments.length()} assignments)")
-                if (zoneManager?.hasZones() == true) zoneManager?.cleanup()
-                wallController.apply(parseWallConfig(wallObj))
-                playlistController.updatePlaylist(assignments)
-            } else {
-            wallController.exit()
-            applyOrientation(data.optString("orientation", "landscape"))
-
-            // Check for multi-zone layout
-            val layoutObj = if (data.isNull("layout")) null else data.optJSONObject("layout")
-            val layoutZones = layoutObj?.optJSONArray("zones")
-
-            if (layoutZones != null && layoutZones.length() > 1) {
-                // Multi-zone mode - use ZoneManager
-                val layoutId = layoutObj?.optString("id", "") ?: ""
-                val currentLayoutId = zoneManager?.currentLayoutId
-
-                // Signature of what the zones show: content, zone, widget, order, duration,
-                // mute, schedules and file/URL (ZoneSig), so any of those changes reaches the
-                // zones. ZoneManager then restarts only the zones whose items changed.
-                val assignmentSig = com.remotedisplay.player.player.ZoneSig.all(assignments)
-                val changed = assignmentSig != zoneManager?.lastAssignmentSig
-
-                com.remotedisplay.player.util.DebugLog.i("Player", "Layout: MULTI-ZONE (${layoutZones.length()} zones, layout=$layoutId), ${assignments.length()} assignments")
-                if (zoneManager?.hasZones() != true || layoutId != currentLayoutId) {
-                    Log.i("MainActivity", "Multi-zone layout with ${layoutZones.length()} zones (layout=$layoutId, was=$currentLayoutId)")
-                    handler.post {
-                        hideStatus()
-                        // A video still in its intro would otherwise start behind the zones
-                        // when the intro ends, and its end would advance the stopped playlist.
-                        introScreen.cancel()
-                        if (::mediaPlayer.isInitialized) mediaPlayer.stop()
-                        playlistController.stop()
-                        playerView.visibility = View.GONE
-                        surfacePlayerView?.visibility = View.GONE
-                        imageView.visibility = View.GONE
-                        zoneManager?.setupZones(layoutZones, layoutId)
-                        zoneManager?.renderAssignments(assignments, config.serverUrl, contentCache)
-                        zoneManager?.lastAssignmentSig = assignmentSig
-                    }
-                } else if (changed) {
-                    Log.i("MainActivity", "Multi-zone assignments changed, re-rendering")
-                    handler.post {
-                        zoneManager?.renderAssignments(assignments, config.serverUrl, contentCache)
-                        zoneManager?.lastAssignmentSig = assignmentSig
-                    }
-                } else {
-                    Log.i("MainActivity", "Multi-zone unchanged, skipping")
-                }
-            } else {
-                // Single-zone mode - use PlaylistController (existing behavior)
-                com.remotedisplay.player.util.DebugLog.i("Player", "Layout: SINGLE/FULLSCREEN (${layoutZones?.length() ?: 0} zones), ${assignments.length()} assignments")
-                if (zoneManager?.hasZones() == true) handler.post { zoneManager?.cleanup() }
-                playlistController.updatePlaylist(assignments)
-            }
-            } // end else (not a video wall)
-
-            if (com.remotedisplay.player.player.render.RenderSettings.auto) {
-                lastAssignments = assignments
-                matchDisplayMode(assignments)
-            }
-
-            // Download any missing local content (skip remote URLs).
-            // Runs for wall + single-zone; multi-zone drives its own rendering via ZoneManager
-            // (the startIfNeeded below is guarded so it won't run behind zones).
-            thread {
-                for (i in 0 until assignments.length()) {
-                    val item = assignments.getJSONObject(i)
-                    // Widget assignments have no downloadable content file - skip
-                    // (also avoids getString throwing on a null content_id).
-                    val widgetId = if (item.isNull("widget_id")) "" else item.optString("widget_id", "")
-                    if (widgetId.isNotEmpty()) continue
-                    val contentId = if (item.isNull("content_id")) "" else item.optString("content_id", "")
-                    if (contentId.isEmpty()) continue
-                    val filename = item.optString("filename", "content")
-                    // org.json's optString(name, null) COERCES a JSON null to the string
-                    // "null" (not a Kotlin null), so `!remoteUrl.isNullOrEmpty()` was true for
-                    // every local-content item and this loop skipped the download entirely -
-                    // proactive prefetch never fetched anything. Mirror PlaylistController's
-                    // parse: real null only when the key is JSON null or absent/empty.
-                    val remoteUrl = if (item.isNull("remote_url")) null else item.optString("remote_url", "").ifEmpty { null }
-
-                    // Skip remote URL content - it streams directly
-                    if (!remoteUrl.isNullOrEmpty()) {
-                        wsService?.sendContentAck(contentId, "ready")
-                        continue
-                    }
-
-                    // Ref 38 (PR D): pass the file the playlist names, so a replaced file
-                    // (same content id, new filepath) is fetched again.
-                    val filepath = if (item.isNull("filepath")) null else item.optString("filepath", "").ifEmpty { null }
-                    val fileSize = item.optLong("file_size", 0)
-                    if (!contentCache.isContentCached(contentId, filepath, fileSize)) {
-                        Log.i("MainActivity", "Downloading content: $filename")
-                        var downloaded = false
-                        for (attempt in 1..3) {
-                            val file = contentCache.downloadContent(config.serverUrl, contentId, filename, filepath, fileSize)
-                            if (file != null) {
-                                wsService?.sendContentAck(contentId, "ready")
-                                downloaded = true
-                                break
-                            }
-                            Log.w("MainActivity", "Download attempt $attempt failed for $filename")
-                            if (attempt < 3) Thread.sleep(2000L * attempt)
-                        }
-                        if (!downloaded) wsService?.sendContentAck(contentId, "failed")
-                    }
-                }
-
-                // Ref 39: runs on every playlist sync (~45-60s), so storage is reclaimed
-                // even when nothing new downloaded this pass (e.g. another app filled the disk).
-                // Protect every content id the current playlist still needs from eviction -
-                // same filtering as the download loop above (skip widgets, empty ids, and
-                // remote-url items, which aren't cached locally).
-                val playlistContentIds = buildSet {
-                    for (i in 0 until assignments.length()) {
-                        val a = assignments.getJSONObject(i)
-                        val wId = if (a.isNull("widget_id")) "" else a.optString("widget_id", "")
-                        if (wId.isNotEmpty()) continue
-                        val cId = if (a.isNull("content_id")) "" else a.optString("content_id", "")
-                        if (cId.isEmpty()) continue
-                        val rUrl = a.optString("remote_url", null)
-                        if (!rUrl.isNullOrEmpty()) continue
-                        add(cId)
-                    }
-                }
-                contentCache.enforceStorageLimit(keepIds = playlistContentIds)
-
-                // Start or resume playback after downloads complete — but ONLY in
-                // single-zone/fullscreen mode. In multi-zone, ZoneManager drives each
-                // zone; restarting the fullscreen controller here made it keep playing
-                // items behind the zones (wasted work + phantom audio for videos).
-                handler.post {
-                    if (zoneManager?.hasZones() != true) playlistController.startIfNeeded()
-                }
-            }
-            } // end else (not suspended)
-            } catch (e: Exception) {
-                Log.e("MainActivity", "Playlist update error: ${e.message}")
-            }
-        }
-
-        wsService?.onContentDelete = { contentId ->
-            contentCache.deleteContent(contentId)
-            playlistController.removeContent(contentId)
-            // Update cached playlist to reflect deletion
-            try {
-                val cached = JSONObject(config.cachedPlaylist)
-                val arr = cached.optJSONArray("assignments")
-                if (arr != null) {
-                    val filtered = org.json.JSONArray()
-                    for (i in 0 until arr.length()) {
-                        val item = arr.getJSONObject(i)
-                        if (item.optString("content_id") != contentId) filtered.put(item)
-                    }
-                    cached.put("assignments", filtered)
-                    config.cachedPlaylist = cached.toString()
-                }
-            } catch (_: Exception) {}
-        }
+        wsService?.onContentDelete = { contentId -> onContentDeleted(contentId) }
 
         wsService?.onScreenshotRequest = {
             // Handled by service now
@@ -862,7 +665,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         wsService?.onRegistered = { _ ->
-            if (!showingDownloadStatus) hideStatus()
+            if (!showingDownloadStatus && !PlaylistSwitcher.isSuspended(switcher.showing)) hideStatus()
         }
 
         wsService?.onUnpaired = {
@@ -877,7 +680,301 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---- Ref 39: playlist payloads (live and restored) -----------------------------------
+
+    // A payload from the server (main thread).
+    private fun onPayload(data: JSONObject) {
+        try {
+            // Organization name for the video intro screen - present regardless of
+            // suspended state. Persisted so an offline restart still has it.
+            val orgName = if (data.isNull("organization_name")) null else data.optString("organization_name", "").ifEmpty { null }
+            if (orgName != null && orgName != config.organizationName) config.organizationName = orgName
+            if (::introScreen.isInitialized) introScreen.organizationName = orgName ?: config.organizationName.ifEmpty { null }
+
+            // Saved for the next start, and decides whether it can be shown yet.
+            val wasHolding = switcher.isHolding
+            val payload = switcher.receive(data)
+            contentCache.protectedIds = switcher.contentIds()
+
+            // Ref 38: the dashboard's render_mode for this screen (servers before Ref 38 don't
+            // send it: nothing changes). A change restarts the player screen once to apply it.
+            if (data.has("render_mode") && !data.isNull("render_mode") && applyRenderModeFromServer(data.optString("render_mode", ""))) return
+
+            if (switcher.isHolding && !wasHolding) {
+                Log.i("MainActivity", "Nothing of the new playlist is stored yet, playing the previous one until it is")
+                handler.removeCallbacks(holdCheck)
+                handler.postDelayed(holdCheck, HOLD_CHECK_MS)
+            }
+            show(payload)
+            checkHeldContentDeleted()
+            if (!PlaylistSwitcher.isSuspended(data)) fetchContent(data.getJSONArray("assignments"))
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Playlist update error: ${e.message}")
+        }
+    }
+
+    // Put a payload on screen. The same path for a live update, a restored one and the switch
+    // from the previous playlist. Showing the same payload again changes nothing on screen.
+    private fun show(data: JSONObject) {
+        if (isDestroyed) return
+        // Account suspended (trial expired / over limit): everything stops.
+        if (PlaylistSwitcher.isSuspended(data)) {
+            stopFullScreen()
+            zoneManager?.cleanup()
+            wallController.exit()
+            showStatus("${data.optString("message", "Account Suspended")}\n${data.optString("detail", "Please upgrade your plan.")}")
+            return
+        }
+        val assignments = data.getJSONArray("assignments")
+
+        // #74/#75: device-effective IANA timezone for per-item schedule evaluation
+        val effectiveTz = timezoneOf(data)
+        playlistController.setTimezone(effectiveTz)
+        zoneManager?.setTimezone(effectiveTz)
+
+        // Video-wall mode takes precedence over orientation + multi-zone: the wall is
+        // fullscreen, and WallController owns the root-view slice transform and the
+        // leader/follower role. Everything runs directly (main thread), so an error in a
+        // restored payload is caught by restorePlaylist() instead of crashing later.
+        val wallObj = if (data.isNull("wall_config")) null else data.optJSONObject("wall_config")
+        if (wallObj != null) {
+            com.remotedisplay.player.util.DebugLog.i("Player", "Layout: VIDEO-WALL (${assignments.length()} assignments)")
+            if (zoneManager?.hasZones() == true) zoneManager?.cleanup()
+            wallController.apply(parseWallConfig(wallObj))
+            playlistController.updatePlaylist(assignments)
+        } else {
+        wallController.exit()
+        applyOrientation(data.optString("orientation", "landscape"))
+
+        // Check for multi-zone layout
+        val layoutObj = if (data.isNull("layout")) null else data.optJSONObject("layout")
+        val layoutZones = layoutObj?.optJSONArray("zones")
+
+        if (layoutZones != null && layoutZones.length() > 1) {
+            // Multi-zone mode - use ZoneManager
+            val layoutId = layoutObj?.optString("id", "") ?: ""
+            val currentLayoutId = zoneManager?.currentLayoutId
+
+            // Signature of what the zones show: content, zone, widget, order, duration,
+            // mute, schedules and file/URL (ZoneSig), so any of those changes reaches the
+            // zones. ZoneManager then restarts only the zones whose items changed.
+            val assignmentSig = com.remotedisplay.player.player.ZoneSig.all(assignments)
+            val changed = assignmentSig != zoneManager?.lastAssignmentSig
+
+            com.remotedisplay.player.util.DebugLog.i("Player", "Layout: MULTI-ZONE (${layoutZones.length()} zones, layout=$layoutId), ${assignments.length()} assignments")
+            if (zoneManager?.hasZones() != true || layoutId != currentLayoutId) {
+                Log.i("MainActivity", "Multi-zone layout with ${layoutZones.length()} zones (layout=$layoutId, was=$currentLayoutId)")
+                hideStatus()
+                stopFullScreen()
+                playerView.visibility = View.GONE
+                surfacePlayerView?.visibility = View.GONE
+                imageView.visibility = View.GONE
+                zoneManager?.setupZones(layoutZones, layoutId)
+                zoneManager?.renderAssignments(assignments, config.serverUrl, contentCache)
+                zoneManager?.lastAssignmentSig = assignmentSig
+            } else if (changed) {
+                Log.i("MainActivity", "Multi-zone assignments changed, re-rendering")
+                zoneManager?.renderAssignments(assignments, config.serverUrl, contentCache)
+                zoneManager?.lastAssignmentSig = assignmentSig
+            } else {
+                Log.i("MainActivity", "Multi-zone unchanged, skipping")
+            }
+        } else {
+            // Single-zone mode - use PlaylistController (existing behavior)
+            com.remotedisplay.player.util.DebugLog.i("Player", "Layout: SINGLE/FULLSCREEN (${layoutZones?.length() ?: 0} zones), ${assignments.length()} assignments")
+            if (zoneManager?.hasZones() == true) zoneManager?.cleanup()
+            playlistController.updatePlaylist(assignments)
+        }
+        } // end else (not a video wall)
+
+        if (com.remotedisplay.player.player.render.RenderSettings.auto) {
+            lastAssignments = assignments
+            matchDisplayMode(assignments)
+        }
+        resumePlayback()
+        if (showingDownloadStatus) playlistController.leaveUnstoredItem()
+    }
+
+    // Start full-screen playback if it isn't running, but only when full screen (or a wall)
+    // owns the display: behind zones it would play hidden items with audible sound.
+    private fun resumePlayback() {
+        if (isDestroyed || zoneManager?.hasZones() == true || PlaylistSwitcher.isSuspended(switcher.showing)) return
+        playlistController.startIfNeeded()
+    }
+
+    // Restore the saved playlist so it plays at once, also offline, with its layout, wall,
+    // orientation and timezone. Catches Throwable (not just Exception) so an OOM or a corrupt
+    // entry can't kill the app before the WebSocket connects; RestoreGuard covers a crash that
+    // comes later. If the cache is unusable the server will resend on connect.
+    private fun restorePlaylist() {
+        try {
+            val latest = config.cachedPlaylist
+            val previous = config.previousPlaylist
+            if (latest.isEmpty() && previous.isEmpty()) return
+            val prefs = getSharedPreferences("remote_display", MODE_PRIVATE)
+            // commit(): a crash right after must find the count on disk.
+            val guard = RestoreGuard(
+                load = { prefs.getInt("restore_attempts", 0) },
+                save = { prefs.edit().putInt("restore_attempts", it).commit() }
+            )
+            if (!guard.begin()) {
+                Log.w("MainActivity", "Restoring the cached playlist didn't survive several launches, skipping it this time")
+                return
+            }
+            restoreGuard = guard
+            handler.postDelayed({ guard.survived() }, RestoreGuard.SURVIVED_AFTER_MS)
+
+            val payload = switcher.restore(latest, previous) ?: throw IllegalStateException("cached playlist unreadable")
+            contentCache.protectedIds = switcher.contentIds()
+            Log.i("MainActivity", "Restoring cached playlist (previous kept: ${switcher.isHolding})")
+            show(payload)
+            if (switcher.isHolding) handler.postDelayed(holdCheck, HOLD_CHECK_MS)
+        } catch (e: Throwable) {
+            Log.w("MainActivity", "Failed to restore cached playlist, clearing cache: ${e.message}")
+            try { config.clearPlaylistCache() } catch (_: Throwable) {}
+            switcher.clear()
+            contentCache.protectedIds = emptySet()
+            try { stopFullScreen(); zoneManager?.cleanup() } catch (_: Throwable) {}
+        }
+    }
+
+    // While the previous playlist is kept: switch to the new one as soon as it can play.
+    private fun switchIfReady() {
+        try {
+            val payload = switcher.recheck() ?: return
+            Log.i("MainActivity", "Switching to the new playlist")
+            contentCache.protectedIds = switcher.contentIds()
+            show(payload)
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Playlist switch error: ${e.message}")
+        }
+    }
+
+    // Content deleted on the server: gone from the screen, the cache and both saved payloads.
+    private fun onContentDeleted(contentId: String) {
+        contentCache.deleteContent(contentId)
+        try {
+            val payload = switcher.removeContent(contentId) ?: return
+            contentCache.protectedIds = switcher.contentIds()
+            show(payload)
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Content delete error: ${e.message}")
+        }
+    }
+
+    // A deletion that happened while this display was offline isn't sent again, and content only
+    // the kept playlist uses isn't in the server's payload. Ask once per connection.
+    private fun checkHeldContentDeleted() {
+        val ids = switcher.heldOnlyIds()
+        if (ids.isEmpty()) return
+        val key = "${wsService?.registrations}|${ids.sorted()}"
+        if (key == deletionsCheckedFor) return
+        deletionsCheckedFor = key
+        val serverUrl = config.serverUrl
+        thread {
+            var complete = true
+            for (id in ids) when (contentCache.isDeletedOnServer(serverUrl, id)) {
+                true -> handler.post { onContentDeleted(id) }
+                null -> complete = false
+                false -> {}
+            }
+            if (!complete) handler.post { if (deletionsCheckedFor == key) deletionsCheckedFor = null }
+        }
+    }
+
+    private fun payloadState(data: JSONObject): PayloadState {
+        val tz = timezoneOf(data)
+        val now = System.currentTimeMillis()
+        val auto = com.remotedisplay.player.player.render.RenderSettings.auto
+        return PayloadState.of(
+            PlaylistItem.listOf(data.getJSONArray("assignments")),
+            active = { it.schedules.isEmpty() || ScheduleEval.isItemActiveNow(it.schedules, now, tz) },
+            stored = { isStored(it) },
+            decodable = { !auto || unplayableReason(it) == null }
+        )
+    }
+
+    private fun timezoneOf(data: JSONObject): String? =
+        if (data.isNull("timezone")) null else data.optString("timezone", "").ifEmpty { null }
+
+    private fun isStored(item: PlaylistItem): Boolean = !item.needsFile || contentCache.hasStoredCopy(item.contentId)
+
+    private fun stopFullScreen() {
+        playGen++
+        showingDownloadStatus = false
+        // A video still in its intro would otherwise start behind what replaces it when the
+        // intro ends, and its end would advance the stopped playlist.
+        introScreen.cancel()
+        if (::mediaPlayer.isInitialized) mediaPlayer.stop()
+        playlistController.stop()
+    }
+
+    // Nothing to show full screen: clear the last frame and say why.
+    private fun showIdleStatus(message: String) {
+        playGen++
+        showingDownloadStatus = false
+        introScreen.cancel()
+        if (::mediaPlayer.isInitialized) mediaPlayer.stop()
+        showStatus(message)
+    }
+
+    // Download any missing local content (skip remote URLs), then reclaim space. Runs on every
+    // playlist sync (~60s), so a failed download is tried again.
+    private fun fetchContent(assignments: JSONArray) {
+        thread {
+            for (i in 0 until assignments.length()) {
+                val item = assignments.getJSONObject(i)
+                // Widget assignments have no downloadable content file - skip
+                // (also avoids getString throwing on a null content_id).
+                val widgetId = if (item.isNull("widget_id")) "" else item.optString("widget_id", "")
+                if (widgetId.isNotEmpty()) continue
+                val contentId = if (item.isNull("content_id")) "" else item.optString("content_id", "")
+                if (contentId.isEmpty()) continue
+                val filename = item.optString("filename", "content")
+                // org.json's optString(name, null) COERCES a JSON null to the string
+                // "null" (not a Kotlin null), so `!remoteUrl.isNullOrEmpty()` was true for
+                // every local-content item and this loop skipped the download entirely -
+                // proactive prefetch never fetched anything. Mirror PlaylistController's
+                // parse: real null only when the key is JSON null or absent/empty.
+                val remoteUrl = if (item.isNull("remote_url")) null else item.optString("remote_url", "").ifEmpty { null }
+
+                // Skip remote URL content - it streams directly
+                if (!remoteUrl.isNullOrEmpty()) {
+                    wsService?.sendContentAck(contentId, "ready")
+                    continue
+                }
+
+                // Ref 38 (PR D): pass the file the playlist names, so a replaced file
+                // (same content id, new filepath) is fetched again.
+                val filepath = if (item.isNull("filepath")) null else item.optString("filepath", "").ifEmpty { null }
+                val fileSize = item.optLong("file_size", 0)
+                if (!contentCache.isContentCached(contentId, filepath, fileSize)) {
+                    Log.i("MainActivity", "Downloading content: $filename")
+                    var downloaded = false
+                    for (attempt in 1..3) {
+                        val file = contentCache.downloadContent(config.serverUrl, contentId, filename, filepath, fileSize)
+                        if (file != null) {
+                            wsService?.sendContentAck(contentId, "ready")
+                            downloaded = true
+                            break
+                        }
+                        Log.w("MainActivity", "Download attempt $attempt failed for $filename")
+                        if (attempt < 3) Thread.sleep(2000L * attempt)
+                    }
+                    if (!downloaded) wsService?.sendContentAck(contentId, "failed")
+                }
+            }
+
+            // Ref 39: also when nothing new was downloaded (e.g. another app filled the disk).
+            // Everything the current and the kept playlist need is in contentCache.protectedIds.
+            contentCache.enforceStorageLimit()
+
+            handler.post { resumePlayback() }
+        }
+    }
+
     private fun playItem(item: PlaylistItem) {
+        val gen = ++playGen
         hideStatus()
         showingDownloadStatus = false
         com.remotedisplay.player.util.DebugLog.i("Player", "playItem: ${item.filename} mime=${item.mimeType} widget=${item.widgetId ?: "-"} zone=fullscreen")
@@ -949,6 +1046,7 @@ class MainActivity : AppCompatActivity() {
             thread {
                 val downloaded = contentCache.downloadContent(config.serverUrl, item.contentId, item.filename, itemPath, item.fileSize)
                 handler.post {
+                    if (gen != playGen) return@post // another item, or nothing, is showing now
                     showingDownloadStatus = false
                     // Zones took the screen while this downloaded: don't play it behind them.
                     if (!playlistController.isPlaying) { hideStatus(); return@post }
@@ -957,7 +1055,7 @@ class MainActivity : AppCompatActivity() {
                         playFile(item, downloaded)
                     } else {
                         showStatus("Download failed: ${item.filename}")
-                        handler.postDelayed({ playlistController.next() }, 3000)
+                        handler.postDelayed({ if (gen == playGen) playlistController.next() }, 3000)
                     }
                 }
             }
@@ -1002,6 +1100,9 @@ class MainActivity : AppCompatActivity() {
             playlistController.restartCurrentItem()
         }
         zoneManager?.onFileStored(contentId, filepath)
+        // Ref 39: the new playlist can take over, or full screen can stop waiting for a download.
+        if (switcher.isHolding) switchIfReady()
+        else if (showingDownloadStatus) playlistController.leaveUnstoredItem()
         // Ref 38 (auto): a newly stored video's format may change the display mode the playlist needs.
         if (com.remotedisplay.player.player.render.RenderSettings.auto) lastAssignments?.let { matchDisplayMode(it) }
     }
@@ -1259,6 +1360,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         remoteStreaming = false
+        handler.removeCallbacks(holdCheck)
+        restoreGuard?.survived() // closed normally: not a crash
         statsOverlay?.stop()
         displayLogger?.stop()
         zoneManager?.cleanup()

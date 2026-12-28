@@ -103,7 +103,8 @@ class WallController(
         if (data.optString("wall_id") != c.wallId) return
 
         val leaderIdx = data.optInt("current_index", -1)
-        if (leaderIdx >= 0 && leaderIdx != playlist.getIndex()) playlist.gotoIndex(leaderIdx)
+        // Still on another item (the leader's isn't stored here yet): don't chase its position.
+        if (leaderIdx >= 0 && leaderIdx != playlist.getIndex() && !playlist.gotoIndex(leaderIdx)) return
 
         if (!media.isPlayingVideo()) return       // images/widgets: index match is enough
 

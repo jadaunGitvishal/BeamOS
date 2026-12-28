@@ -229,3 +229,21 @@ test('a failed database update keeps the old file, and removes the new one', asy
   for (const f of added) made.add(f);
   assert.deepEqual(added, [], 'the new file and its thumbnail were removed');
 });
+
+test('deleting content tells every display of its workspace, before the new playlists', async () => {
+  const x = (await send('POST', '', { name: 'gone.png', buf: await png(0, 0, 255) })).body;
+  const y = (await send('POST', '', { name: 'stays.png', buf: await png(0, 255, 0) })).body;
+  await livePlaylists(x, y);
+  try {
+    assert.equal((await send('DELETE', `/${x.id}`)).status, 200);
+    // dOther's playlist never had X, but it may still be playing an older playlist that did.
+    const told = sent.filter((s) => s.event === 'device:content-removed');
+    assert.deepEqual(told.map((s) => s.room).sort(), [ID.dOnline, ID.dOffline, ID.dOther].sort());
+    assert.ok(told.every((s) => s.payload.content_id === x.id));
+    const update = sent.findIndex((s) => s.event === 'device:playlist-update' && s.room === ID.dOnline);
+    assert.ok(update > sent.findIndex((s) => s.event === 'device:content-removed' && s.room === ID.dOnline));
+    assert.deepEqual(sent[update].payload.assignments.map((a) => a.content_id), [y.id]);
+  } finally {
+    await dropLive();
+  }
+});

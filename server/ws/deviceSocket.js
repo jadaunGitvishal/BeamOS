@@ -273,6 +273,17 @@ async function checkDeviceAccess(deviceId) {
   return { allowed: true };
 }
 
+// device:auth-error codes. A player clears its credentials only for a real rejection
+// (AUTH_ERROR.INVALID_TOKEN / BLOCKED); for the others it keeps playing and registers again
+// after a delay. Older players ignore the code and treat every auth-error as a rejection,
+// so never send one to a display that merely has not finished registering.
+const AUTH_ERROR = {
+  INVALID_TOKEN: 'invalid_token',              // rejected
+  BLOCKED: 'device_blocked',                   // rejected
+  REGISTRATION_FAILED: 'registration_failed',  // temporary
+  RECENTLY_ACTIVE: 'recently_active',          // temporary
+};
+
 module.exports = function setupDeviceSocket(io) {
   // Expose helpers for use by route handlers
   module.exports.lastScreenshots = lastScreenshots;
@@ -331,7 +342,7 @@ module.exports = function setupDeviceSocket(io) {
         const blk = await db.prepare('SELECT blocked FROM devices WHERE id = ?').get(ident.deviceId);
         if (blk && blk.blocked) {
           console.warn(`[blocked] refused device ${ident.deviceId} (operator block, via ${ident.kind})`);
-          socket.emit('device:auth-error', { error: 'Device blocked' });
+          socket.emit('device:auth-error', { error: 'Device blocked', code: AUTH_ERROR.BLOCKED });
           process.nextTick(() => { try { socket.disconnect(true); } catch (_) { /* */ } });
           return;
         }
@@ -405,7 +416,8 @@ module.exports = function setupDeviceSocket(io) {
                     console.warn(`Fingerprint reclaim deferred for ${existing.device_id}: still settling (status=${oldDevice.status}, ${secondsSince}s since heartbeat, liveConn=${!!liveConn}); reclaimable after ${config.reclaimSettleSeconds}s offline`);
                   }
                   socket.emit('device:auth-error', {
-                    error: `This display was recently active. If you reinstalled the app, retry after it has been offline for ${config.reclaimSettleSeconds} seconds.`
+                    error: `This display was recently active. If you reinstalled the app, retry after it has been offline for ${config.reclaimSettleSeconds} seconds.`,
+                    code: AUTH_ERROR.RECENTLY_ACTIVE,
                   });
                   return;
                 }
@@ -490,7 +502,7 @@ module.exports = function setupDeviceSocket(io) {
             // The lookup itself failed, so this pairing request may be a reinstall of a
             // known device: refuse rather than pair it as new (same reply as the pairing
             // INSERT failure below).
-            socket.emit('device:auth-error', { error: 'Registration failed, please retry.' });
+            socket.emit('device:auth-error', { error: 'Registration failed, please retry.', code: AUTH_ERROR.REGISTRATION_FAILED });
             return;
           }
           // Reconnects with a device_id (and a failed fingerprint INSERT for a new device)
@@ -520,7 +532,7 @@ module.exports = function setupDeviceSocket(io) {
           // First pairing is the pairing_code path below (no device_id) — unaffected.
           if (!await validateDeviceToken(device_id, device_token)) {
             console.warn(`Invalid/missing device token for ${device_id} from ${getClientIp(socket)} — received_len=${(device_token || '').length}, has_stored_token=${!!device.device_token}`);
-            socket.emit('device:auth-error', { error: 'Invalid device token' });
+            socket.emit('device:auth-error', { error: 'Invalid device token', code: AUTH_ERROR.INVALID_TOKEN });
             return;
           }
 
@@ -699,7 +711,7 @@ module.exports = function setupDeviceSocket(io) {
           );
         } catch (e) {
           console.warn(`Provisioning rejected for pairing_code ${pairing_code} from ${getClientIp(socket)}: ${e.message}`);
-          socket.emit('device:auth-error', { error: 'Registration failed, please retry.' });
+          socket.emit('device:auth-error', { error: 'Registration failed, please retry.', code: AUTH_ERROR.REGISTRATION_FAILED });
           return;
         }
         currentDeviceId = id;
@@ -719,13 +731,13 @@ module.exports = function setupDeviceSocket(io) {
       }
     });
 
-    // Require authentication for all events after register
+    // Events that arrive before device:register has finished are ignored, silently: a
+    // reconnecting player can send a heartbeat or play event while its register is still
+    // being processed. This used to answer device:auth-error, which made the Android app
+    // clear its credentials and cached playlist, i.e. unpair itself. device:play-event still
+    // acks { ok: false }, so the event stays in the player's queue.
     function requireDeviceAuth() {
-      if (!authenticated || !currentDeviceId) {
-        socket.emit('device:auth-error', { error: 'Not authenticated. Send device:register first.' });
-        return false;
-      }
-      return true;
+      return authenticated && !!currentDeviceId;
     }
 
     // Heartbeat with telemetry

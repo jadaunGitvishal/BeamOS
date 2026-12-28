@@ -433,6 +433,7 @@
     <script src="/player/schedule-eval.js"></script>
     <script src="/player/player-media-health.js"></script>
     <script src="/player/player-zone-plays.js"></script>
+    <script src="/player/player-registration.js"></script>
     <script>
       // ==================== i18n ====================
       // Lightweight inline i18n for the player. The player is a standalone page
@@ -787,7 +788,7 @@
       // MySQL write. No response (dropped ack, disconnect mid-flight) just leaves it queued -
       // it'll be retried on the next flushPendingPlayEvents() pass, no separate timeout needed.
       function sendQueuedPlayEvent(rec) {
-        if (!socket?.connected) return;
+        if (!canSend()) return;
         const payload = {
           device_id: config.deviceId,
           event: rec.eventType,
@@ -812,7 +813,7 @@
       // "On reconnect" hook is device:registered; "periodically while connected" is the
       // heartbeat timer. Both just call this.
       async function flushPendingPlayEvents() {
-        if (!socket?.connected) return;
+        if (!canSend()) return;
         const pending = await getPendingPlayEvents();
         pending.forEach(sendQueuedPlayEvent);
       }
@@ -885,6 +886,13 @@
 
       // ==================== State ====================
       let socket = null;
+      // Registration state of the current connection (server/lib/player-registration.js).
+      let registration = null;
+      // True once the server has answered device:registered on this connection. Everything
+      // except device:register waits for it.
+      function canSend() {
+        return !!(socket?.connected && registration?.canSend());
+      }
       let config = getConfig();
       let playlist = [];
       let currentIndex = -1;
@@ -1379,10 +1387,39 @@
 
       // ==================== Socket Connection ====================
       function connect(serverUrl) {
+        registration?.ended();
         if (socket) {
           socket.disconnect();
           socket = null;
         }
+        if (!window.PlayerRegistration) {
+          // The script failed to load: keep playing from the cache and load the page again.
+          console.warn("player-registration.js missing, reloading");
+          setTimeout(() => location.reload(), 30000);
+          return;
+        }
+
+        const reg = PlayerRegistration.create({
+          register: () => {
+            if (socket?.connected) register();
+          },
+          reopen: () => {
+            if (socket && !socket.connected) socket.connect();
+          },
+          onRejected: () => {
+            stopHeartbeat();
+            delete config.deviceId;
+            delete config.deviceToken;
+            config.paired = false;
+            saveConfig(config);
+            document.getElementById("setupScreen").style.display = "flex";
+            document.getElementById("urlForm").style.display = "block";
+            document.getElementById("pairingSection").style.display = "none";
+            document.getElementById("setupStatus").textContent =
+              "Authentication failed. Please re-pair this device.";
+          },
+        });
+        registration = reg;
 
         socket = io(serverUrl + "/device", {
           reconnection: true,
@@ -1402,11 +1439,12 @@
 
         socket.on("connect", () => {
           console.log("Connected");
-          register();
+          reg.connected(); // registers; nothing else is sent until device:registered
         });
 
-        socket.on("disconnect", () => {
-          console.log("Disconnected");
+        socket.on("disconnect", (reason) => {
+          console.log("Disconnected:", reason);
+          reg.disconnected(reason);
           stopHeartbeat();
         });
 
@@ -1418,6 +1456,7 @@
         });
 
         socket.on("device:registered", (data) => {
+          reg.registered();
           config.deviceId = data.device_id;
           if (data.device_token) config.deviceToken = data.device_token;
           saveConfig(config);
@@ -1468,6 +1507,7 @@
 
         socket.on("device:unpaired", () => {
           console.warn("Device not found on server — clearing credentials");
+          reg.ended();
           delete config.deviceId;
           delete config.deviceToken;
           config.paired = false;
@@ -1481,16 +1521,10 @@
         });
 
         socket.on("device:auth-error", (data) => {
-          console.warn("Device auth rejected:", data?.error || "unknown");
-          delete config.deviceId;
-          delete config.deviceToken;
-          config.paired = false;
-          saveConfig(config);
-          document.getElementById("setupScreen").style.display = "flex";
-          document.getElementById("urlForm").style.display = "block";
-          document.getElementById("pairingSection").style.display = "none";
-          document.getElementById("setupStatus").textContent =
-            "Authentication failed. Please re-pair this device.";
+          // A real rejection clears the credentials (onRejected above); a temporary refusal
+          // keeps them, keeps playing and registers again after a delay.
+          console.warn("Device auth error:", data?.code || "", data?.error || "unknown");
+          reg.authError(data);
         });
 
         socket.on("device:playlist-update", (data) => {
@@ -1708,7 +1742,7 @@
       };
       function pipReport(level, msg) {
         try {
-          if (socket?.connected && config.deviceId)
+          if (canSend() && config.deviceId)
             socket.emit("device:log", {
               device_id: config.deviceId,
               tag: "pip",
@@ -1721,7 +1755,7 @@
       // dashboard device-log (tag 'zone') AND the in-page debug overlay buffer.
       function zoneReport(level, msg) {
         try {
-          if (socket?.connected && config.deviceId)
+          if (canSend() && config.deviceId)
             socket.emit("device:log", {
               device_id: config.deviceId,
               tag: "zone",
@@ -1844,7 +1878,7 @@
       function startHeartbeat() {
         stopHeartbeat();
         heartbeatTimer = setInterval(() => {
-          if (!socket?.connected || !config.deviceId) return;
+          if (!canSend() || !config.deviceId) return;
           socket.emit("device:heartbeat", {
             device_id: config.deviceId,
             telemetry: {
@@ -1889,7 +1923,7 @@
         // Kept as a fallback with a long interval in case a push is missed.
         if (refreshTimer) clearInterval(refreshTimer);
         refreshTimer = setInterval(() => {
-          if (socket?.connected && config.deviceId && config.paired) {
+          if (canSend() && config.deviceId && config.paired) {
             const data = { device_id: config.deviceId, device_info: {} };
             if (config.deviceToken) data.device_token = config.deviceToken;
             console.log(
@@ -1988,7 +2022,7 @@
           // Follower: ask the leader for its current position. Without this,
           // the screen shows the start of the current item until the leader's
           // next periodic tick (up to ~1s of visible drift on a fresh join).
-          if (socket?.connected) {
+          if (canSend()) {
             console.log(
               "[wall] follower emitting sync-request for wall " +
                 config.wall_id,
@@ -2001,7 +2035,7 @@
       function emitWallSync() {
         if (
           !wallConfig?.is_leader ||
-          !socket?.connected ||
+          !canSend() ||
           playlist.length === 0
         )
           return;
@@ -2161,7 +2195,7 @@
           !wallChanged &&
           wallConfig &&
           !wallConfig.is_leader &&
-          socket?.connected
+          canSend()
         ) {
           socket.emit("wall:sync-request", { wall_id: wallConfig.wall_id });
         }
@@ -3393,7 +3427,7 @@
       }
 
       function captureAndSend() {
-        if (!socket?.connected) return;
+        if (!canSend()) return;
         // Also drives the 1fps remote stream (startStreaming). The composite is just a handful
         // of drawImage calls over already-decoded media, so one full-quality path serves both
         // the on-demand screenshot and the 1fps stream — no separate low-quality stream path.

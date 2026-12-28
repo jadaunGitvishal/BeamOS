@@ -44,12 +44,12 @@ async function dbEdit(sql, ...params) { return (await db.prepare(sql).run(...par
 function register(payload) {
   return new Promise((resolve) => {
     const sock = ioClient(`${BASE}/device`, { transports: ['websocket'], reconnection: false, forceNew: true });
-    const got = { registered: false, authError: false, errorMsg: null, playlist: false, newId: null, newToken: null };
+    const got = { registered: false, authError: false, errorMsg: null, errorCode: null, playlist: false, newId: null, newToken: null };
     const finish = () => { try { sock.close(); } catch { /* */ } resolve(got); };
     sock.on('connect', () => sock.emit('device:register', payload));
     sock.on('device:registered', (d) => { got.registered = true; got.newId = d.device_id; got.newToken = d.device_token; setTimeout(finish, 250); });
     sock.on('device:playlist-update', () => { got.playlist = true; });
-    sock.on('device:auth-error', (e) => { got.authError = true; got.errorMsg = e && e.error; finish(); });
+    sock.on('device:auth-error', (e) => { got.authError = true; got.errorMsg = e && e.error; got.errorCode = e && e.code; finish(); });
     setTimeout(finish, 4000);
   });
 }
@@ -65,6 +65,7 @@ test('#143 repro: a provisioned device whose token is NULLed is REJECTED (was: r
   assert.equal(await dbEdit('UPDATE devices SET device_token = NULL WHERE id = ?', dev.id), 1, 'operator nulled the token');
   const got = await register({ device_id: dev.id, device_token: dev.token, device_info: { app_version: 'test' } });
   assert.ok(got.authError, 'null-token device is rejected (auth-error)');
+  assert.equal(got.errorCode, 'invalid_token');
   assert.ok(!got.registered, 'and must NOT register / re-provision');
 });
 
@@ -74,6 +75,7 @@ test('kill switch: blocked=1 refuses at the first gate (no register, no playlist
   // no server restart — the block takes effect on the very next reconnect
   const got = await register({ device_id: dev.id, device_token: dev.token, device_info: { app_version: 'test' } });
   assert.ok(got.authError && got.errorMsg === 'Device blocked', 'refused with Device blocked');
+  assert.equal(got.errorCode, 'device_blocked');
   assert.ok(!got.registered, 'no register');
   assert.ok(!got.playlist, 'no playlist build (refused at the first gate)');
 });

@@ -556,6 +556,14 @@ router.delete('/:id', asyncHandler(async (req, res) => {
       const { buildPlaylistPayload } = require('../ws/deviceSocket');
       const commandQueue = require('../lib/command-queue');
       const deviceNs = io.of('/device');
+      // Ref 39: an Android display can still be playing its previous playlist while a new
+      // one downloads, so any display of this workspace may be showing the item, not only
+      // those whose current playlist has it. Sent before the playlists. Apps that don't
+      // know this event ignore it.
+      const wsDevices = content.workspace_id
+        ? await db.prepare('SELECT id FROM devices WHERE workspace_id = ?').all(content.workspace_id)
+        : [];
+      for (const d of wsDevices) deviceNs.to(d.id).emit('device:content-removed', { content_id: req.params.id });
       for (const d of affectedDevices) {
         await commandQueue.queueOrEmitPlaylistUpdate(deviceNs, d.device_id, buildPlaylistPayload);
       }
