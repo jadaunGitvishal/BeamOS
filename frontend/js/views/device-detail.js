@@ -443,6 +443,13 @@ async function loadDevice(deviceId, activeTab = null) {
               </select>
             </div>
             <div class="form-group" style="flex:1;margin:0">
+              <label>${t("device.form.fit_label")}</label>
+              <select id="deviceFitMode" class="input" style="background:var(--bg-input)" title="${esc(t("device.form.fit_hint"))}">
+                ${["contain", "cover", "fill"].map((m) => `<option value="${m}" ${m === (device.fit_mode || "contain") ? "selected" : ""}>${t("device.form.fit." + m)}</option>`).join("")}
+              </select>
+              <div style="font-size:11px;color:var(--text-muted);margin-top:4px">${t("device.form.fit_hint")}</div>
+            </div>
+            <div class="form-group" style="flex:1;margin:0">
               <label>${t("device.form.default_content_label")}</label>
               <select id="deviceDefaultContent" class="input" style="background:var(--bg-input)">
                 <option value="">${t("device.form.default_content_none")}</option>
@@ -853,7 +860,7 @@ async function setupActions(device) {
     }
   } catch {}
 
-  // Save settings (notes + orientation + default content)
+  // Save settings (notes + orientation + image fit + default content)
   // Debug logging toggle: sends a transient set_debug command to the device and
   // reveals the live log panel. State is per-session (resets on device reconnect).
   document.getElementById("debugLogToggle")?.addEventListener("change", (e) => {
@@ -870,6 +877,7 @@ async function setupActions(device) {
         await api.updateDevice(device.id, {
           notes: document.getElementById("deviceNotes").value,
           orientation: document.getElementById("deviceOrientation").value,
+          fit_mode: document.getElementById("deviceFitMode").value,
           default_content_id:
             document.getElementById("deviceDefaultContent").value || null,
         });

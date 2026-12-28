@@ -434,6 +434,7 @@
     <script src="/player/player-media-health.js"></script>
     <script src="/player/player-zone-plays.js"></script>
     <script src="/player/player-registration.js"></script>
+    <script src="/player/player-fit.js"></script>
     <script>
       // ==================== i18n ====================
       // Lightweight inline i18n for the player. The player is a standalone page
@@ -674,6 +675,18 @@
         try {
           localStorage.setItem(LAYOUT_CACHE_KEY, JSON.stringify(l || null));
         } catch {}
+      }
+      // Ref 46: how full-screen images and videos fit ("contain" | "cover" | "fill").
+      let screenFit = window.PlayerFit ? PlayerFit.load(localStorage) : "contain";
+      function setScreenFit(v) {
+        if (!window.PlayerFit) return;
+        const fit = PlayerFit.normalize(v);
+        if (fit === screenFit) return;
+        screenFit = fit;
+        PlayerFit.save(localStorage, fit);
+        // Live: what is on screen changes without starting again (zones and walls don't use it).
+        if (!wallConfig && !(layout && layout.zones && layout.zones.length > 1))
+          PlayerFit.apply(document.getElementById("playerContainer"), fit);
       }
       function loadLayoutCache() {
         try {
@@ -2202,6 +2215,7 @@
 
         layout = data.layout || null;
         saveLayoutCache(layout);
+        setScreenFit(data.fit_mode);
         playerTimezone = data.timezone || null; // #74/#75: effective tz for schedule eval
 
         if (newFp === oldFp && playlist.length > 0 && !wallChanged) {
@@ -2798,10 +2812,10 @@
             // aspect (different innerWidths produce different cover scales),
             // which is the original vertical-misalignment bug. Fill keeps the
             // vertical mapping uniform across devices that share a viewport
-            // height. Solo (non-wall) keeps contain to preserve aspect.
+            // height. Solo (non-wall) uses the display's fit setting.
             video.style.cssText = wallConfig
               ? "width:100%;height:100%;object-fit:fill;background:#000"
-              : "width:100%;height:100%;object-fit:contain;background:#000";
+              : `width:100%;height:100%;object-fit:${screenFit};background:#000`;
             video.loop = playlist.length === 1;
             video.onended = () => {
               if (!video.loop && !isFollower) nextItem();
@@ -2893,7 +2907,7 @@
             img.src = src;
             img.style.cssText = wallConfig
               ? "width:100%;height:100%;object-fit:fill"
-              : "width:100%;height:100%;object-fit:contain";
+              : `width:100%;height:100%;object-fit:${screenFit}`;
             // An image counts once it has loaded; one that can't be loaded logs no play.
             img.onload = () => fullScreenShowing(playToken);
             img.onerror = () => {

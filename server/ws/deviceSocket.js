@@ -17,6 +17,7 @@ const loopLag = require('../services/loop-lag');
 const { sanitizeCoords } = require('../lib/geo');
 const deviceAudit = require('../lib/device-audit');
 const { persistHardwareInfo } = require('../lib/device-hardware');
+const { screenFit } = require('../lib/fit-mode');
 
 // Debounce window for marking a device offline on socket disconnect. Brief
 // flap (Wi-Fi blip, Engine.IO ping miss, server-side eviction-then-reconnect)
@@ -108,7 +109,7 @@ function logDeviceStatus(deviceId, status) {
 // Build playlist payload with layout and zones
 // Reads from published_snapshot (Phase 3) so draft edits don't affect live devices
 async function buildPlaylistPayload(deviceId) {
-  const device = await db.prepare('SELECT playlist_id, layout_id, orientation, wall_id, timezone, reported_timezone, workspace_id, render_mode FROM devices WHERE id = ?').get(deviceId);
+  const device = await db.prepare('SELECT playlist_id, layout_id, orientation, wall_id, timezone, reported_timezone, workspace_id, render_mode, fit_mode FROM devices WHERE id = ?').get(deviceId);
 
   let assignments = [];
   if (device?.playlist_id) {
@@ -206,7 +207,7 @@ async function buildPlaylistPayload(deviceId) {
 
   // #104: shared shape + zone-reset tail so the device payload and the dashboard
   // preview payload (GET /api/playlists/:id/preview-payload) can never drift.
-  return assemblePayload({ assignments, layout, orientation: device?.orientation || 'landscape', wall_config, timezone, organization_name: organizationName, render_mode: device?.render_mode });
+  return assemblePayload({ assignments, layout, orientation: device?.orientation || 'landscape', wall_config, timezone, organization_name: organizationName, render_mode: device?.render_mode, fit_mode: device?.fit_mode });
 }
 
 // #104: the canonical player payload shape, shared by the device path
@@ -214,7 +215,7 @@ async function buildPlaylistPayload(deviceId) {
 // Zone reset: if this isn't a real multi-zone layout (single zone or no layout),
 // strip any leftover zone_id so content falls back to the fullscreen renderer
 // instead of binding to a now-gone left/right zone and never playing.
-function assemblePayload({ assignments, layout, orientation, wall_config, timezone, organization_name, render_mode }) {
+function assemblePayload({ assignments, layout, orientation, wall_config, timezone, organization_name, render_mode, fit_mode }) {
   let a = Array.isArray(assignments) ? assignments : [];
   const zoneCount = layout?.zones?.length || 0;
   if (zoneCount < 2) a = a.map(x => (x && x.zone_id != null ? { ...x, zone_id: null } : x));
@@ -227,6 +228,8 @@ function assemblePayload({ assignments, layout, orientation, wall_config, timezo
     organization_name: organization_name || null,
     // Ref 38: the Android rendering mode. Anything but 'auto' is 'legacy' (the default).
     render_mode: render_mode === 'auto' ? 'auto' : 'legacy',
+    // Ref 46: how full-screen images and videos fit (walls and multi-zone layouts ignore it).
+    fit_mode: screenFit(fit_mode, layout),
   };
 }
 

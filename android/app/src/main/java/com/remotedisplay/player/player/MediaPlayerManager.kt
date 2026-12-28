@@ -16,7 +16,11 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.remotedisplay.player.util.Fit
 import com.remotedisplay.player.util.ImageLoader
+import com.remotedisplay.player.util.ImageReloader
+import com.remotedisplay.player.util.ImageSource
+import com.remotedisplay.player.util.LoadedImage
 import java.io.File
 
 class MediaPlayerManager(
@@ -35,11 +39,19 @@ class MediaPlayerManager(
     private val onLiveStreamStarted: (() -> Unit)? = null,
     // The current item is on screen: first video frame drawn, image bitmap set, or a
     // widget/YouTube embed loading. Proof-of-play logs the play from here.
-    private val onShowing: (() -> Unit)? = null
+    private val onShowing: (() -> Unit)? = null,
+    // Ref 46: the area full-screen content fills, in pixels: width and height swapped when
+    // turned to portrait, the whole wall's stage on a video wall.
+    private val stageSize: () -> Pair<Int, Int> = { ImageLoader.screenWidth(context) to ImageLoader.screenHeight(context) }
 ) {
     // Bumped by every play/show/stop, so a slow remote image load can't land on a later item.
     private var showGen = 0
     private var exoPlayer: ExoPlayer? = null
+    // Ref 46: this display's fit. A video wall always stretches over its stage instead.
+    private var fitMode = Fit.CONTAIN
+    private var wallMode = false
+    private val fit: Fit get() = if (wallMode) Fit.FILL else fitMode
+    private val imageReloader = ImageReloader(imageView)
     private var currentType: MediaType = MediaType.NONE
     // Wall mode: followers must stay muted even as the leader's sync switches them
     // to a new (possibly unmuted) item, so the mute has to survive each playVideo.
@@ -120,6 +132,7 @@ class MediaPlayerManager(
 
         activeView.visibility = android.view.View.GONE
         imageView.visibility = android.view.View.GONE
+        dropImage()
         youtubeWebView?.visibility = android.view.View.VISIBLE
 
         exoPlayer?.stop()
@@ -157,6 +170,7 @@ class MediaPlayerManager(
 
         activeView.visibility = android.view.View.GONE
         imageView.visibility = android.view.View.GONE
+        dropImage()
         youtubeWebView?.visibility = android.view.View.VISIBLE
 
         exoPlayer?.stop()
@@ -177,6 +191,7 @@ class MediaPlayerManager(
 
         activeView.visibility = android.view.View.VISIBLE
         imageView.visibility = android.view.View.GONE
+        dropImage()
         youtubeWebView?.visibility = android.view.View.GONE
 
         exoPlayer?.apply {
@@ -198,13 +213,17 @@ class MediaPlayerManager(
 
         exoPlayer?.stop()
         val gen = ++showGen
+        imageReloader.clear()
+        val (w, h) = stageSize()
+        val f = fit
+        val source: ImageSource = { sw, sh, sf -> ImageLoader.decodeUrl(url, sw, sh, sf) }
 
         Thread {
-            val bitmap = ImageLoader.decodeUrl(url, ImageLoader.screenWidth(context), ImageLoader.screenHeight(context))
-            if (bitmap != null) {
+            val image = source(w, h, f)
+            if (image != null) {
                 imageView.post {
                     if (gen != showGen) return@post // another item is showing now
-                    try { imageView.setImageBitmap(bitmap); onShowing?.invoke() }
+                    try { setImage(image, source); onShowing?.invoke() }
                     catch (e: Throwable) { Log.e("MediaPlayerManager", "setImageBitmap failed: ${e.message}"); onImageError?.invoke() }
                 }
             } else {
@@ -222,6 +241,7 @@ class MediaPlayerManager(
         // Show player, hide image
         activeView.visibility = android.view.View.VISIBLE
         imageView.visibility = android.view.View.GONE
+        dropImage()
         youtubeWebView?.visibility = android.view.View.GONE
 
         exoPlayer?.apply {
@@ -244,14 +264,17 @@ class MediaPlayerManager(
 
         exoPlayer?.stop()
 
-        val bitmap = ImageLoader.decodeFile(file, ImageLoader.screenWidth(context), ImageLoader.screenHeight(context))
-        if (bitmap == null) {
+        imageReloader.clear()
+        val source: ImageSource = { w, h, f -> ImageLoader.decodeFile(file, w, h, f) }
+        val (w, h) = stageSize()
+        val image = source(w, h, fit)
+        if (image == null) {
             Log.w("MediaPlayerManager", "Skipping unloadable image: ${file.name}")
             onImageError?.invoke()
             return
         }
         try {
-            imageView.setImageBitmap(bitmap)
+            setImage(image, source)
             onShowing?.invoke()
         } catch (e: Throwable) {
             Log.e("MediaPlayerManager", "setImageBitmap failed: ${e.message}")
@@ -259,10 +282,28 @@ class MediaPlayerManager(
         }
     }
 
+    private fun setImage(image: LoadedImage, source: ImageSource) {
+        imageView.setImageBitmap(image.bitmap)
+        imageReloader.shown(image, source)
+        stageChanged() // it may have changed while a remote image loaded
+    }
+
+    // Something else is showing: don't keep the last image in memory behind it.
+    private fun dropImage() {
+        imageReloader.clear()
+        imageView.setImageBitmap(null)
+    }
+
+    /** The stage was rotated or resized, or the fit changed: load the image again if it is now too small. */
+    fun stageChanged() {
+        val (w, h) = stageSize()
+        imageReloader.resized(w, h, fit)
+    }
+
     fun stop() {
         showGen++
         exoPlayer?.stop()
-        imageView.setImageBitmap(null)
+        dropImage()
         youtubeWebView?.loadUrl("about:blank")
         youtubeWebView?.visibility = android.view.View.GONE
         currentType = MediaType.NONE
@@ -360,15 +401,38 @@ class MediaPlayerManager(
 
     /**
      * In wall mode the content fills its slice (object-fit:fill parity with the web/Tizen
-     * players); restore the default fit on exit.
+     * players); back to the display's fit on exit.
      */
     fun setWallMode(enabled: Boolean) {
-        val mode = if (enabled) AspectRatioFrameLayout.RESIZE_MODE_FILL else AspectRatioFrameLayout.RESIZE_MODE_FIT
-        playerView.resizeMode = mode
-        surfacePlayerView?.resizeMode = mode
-        imageView.scaleType =
-            if (enabled) ImageView.ScaleType.FIT_XY else ImageView.ScaleType.FIT_CENTER
+        wallMode = enabled
+        applyFit()
     }
+
+    /** Ref 46: the display's fit for full-screen images and videos. Applies to what is showing now. */
+    fun setFitMode(mode: Fit) {
+        if (mode == fitMode) return
+        fitMode = mode
+        applyFit()
+    }
+
+    private fun applyFit() {
+        playerView.resizeMode = fit.resizeMode
+        surfacePlayerView?.resizeMode = fit.resizeMode
+        imageView.scaleType = fit.scaleType
+        stageChanged()
+    }
+}
+
+internal val Fit.resizeMode: Int get() = when (this) {
+    Fit.CONTAIN -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+    Fit.COVER -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+    Fit.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+}
+
+internal val Fit.scaleType: ImageView.ScaleType get() = when (this) {
+    Fit.CONTAIN -> ImageView.ScaleType.FIT_CENTER
+    Fit.COVER -> ImageView.ScaleType.CENTER_CROP
+    Fit.FILL -> ImageView.ScaleType.FIT_XY
 }
 
 /** A stream with no end: live per Media3, or no known duration once it is ready. */

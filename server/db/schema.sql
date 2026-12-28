@@ -407,6 +407,9 @@ CREATE TABLE IF NOT EXISTS devices (
     -- admin switches the screen to 'auto' (PUT /api/devices/:id/render-mode). Sent to
     -- the device in the playlist payload.
     render_mode     VARCHAR(16) NOT NULL DEFAULT 'legacy',
+    -- Ref 46: how full-screen images and videos fit: 'contain' (whole image), 'cover'
+    -- (fill and crop) or 'fill' (stretch). Sent in the playlist payload.
+    fit_mode        VARCHAR(16) NOT NULL DEFAULT 'contain',
     reported_utc    BIGINT,
     reported_at     BIGINT,
     wall_id         VARCHAR(64),
@@ -526,6 +529,9 @@ CREATE TABLE IF NOT EXISTS layouts (
     is_template     TINYINT(1) NOT NULL DEFAULT 0,
     template_category VARCHAR(50),
     thumbnail_data  MEDIUMTEXT,
+    -- Ref 46: with exactly one zone, Android and web show it with the zone's fit_mode. 0 =
+    -- a layout from before that which would have changed on screen (lib/fit-mode.js).
+    use_zone_fit    TINYINT(1) NOT NULL DEFAULT 1,
     created_at      BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     updated_at      BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     FOREIGN KEY (user_id) REFERENCES users(id),

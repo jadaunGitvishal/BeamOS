@@ -15,6 +15,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.remotedisplay.player.util.Fit
 import com.remotedisplay.player.util.ImageLoader
 import com.remotedisplay.player.util.WebViewSupport
 import org.json.JSONObject
@@ -214,7 +215,7 @@ class PipOverlay(
     private fun loadImageInto(img: ImageView, url: String, w: Int, h: Int) {
         val token = current
         Thread {
-            val bmp = try { ImageLoader.decodeUrl(url, w, h) } catch (e: Throwable) { null }
+            val bmp = try { ImageLoader.decodeUrl(url, w, h, Fit.COVER)?.bitmap } catch (e: Throwable) { null }
             img.post {
                 // Drop the result if this overlay was torn down / replaced while decoding.
                 if (img.parent == null || token != current) return@post

@@ -17,7 +17,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.remotedisplay.player.player.render.DecoderBudget
 import com.remotedisplay.player.player.render.GateResult
@@ -30,6 +29,11 @@ import com.remotedisplay.player.player.render.SurfaceKind
 import com.remotedisplay.player.player.render.VideoProbe
 import com.remotedisplay.player.player.render.ZoneBox
 import com.remotedisplay.player.player.stats.StatsRegistry
+import com.remotedisplay.player.util.Fit
+import com.remotedisplay.player.util.ImageLoader
+import com.remotedisplay.player.util.ImageReloader
+import com.remotedisplay.player.util.ImageSource
+import com.remotedisplay.player.util.LoadedImage
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -44,7 +48,9 @@ data class Zone(
     val zIndex: Int,
     val zoneType: String,
     val fitMode: String
-)
+) {
+    val fit: Fit get() = Fit.parse(fitMode, Fit.COVER)
+}
 
 /**
  * What a zone shows, as one string per assignment: when it differs, the zone restarts;
@@ -118,6 +124,8 @@ class ZoneManager(
     private val handler = Handler(Looper.getMainLooper())
     private val zoneViews = mutableMapOf<String, View>()
     private val zoneExoPlayers = mutableMapOf<String, ExoPlayer>()
+    // Ref 46: per zone showing an image, loads it again when the zone grows.
+    private val zoneImages = mutableMapOf<String, ImageReloader>()
     // Per-zone rotation timers: each zone cycles its own list of assignments.
     private val zoneRotators = mutableMapOf<String, Runnable>()
     // Lone items (no rotation) re-log a play every duration (or per loop for a video).
@@ -307,6 +315,7 @@ class ZoneManager(
             if (!place(params, zone, w, h)) continue
             Log.i(TAG, "Zone '${zone.name}' resized to ${params.width}x${params.height}")
             zoneViews[zone.id]?.layoutParams = params
+            zoneImages[zone.id]?.resized(params.width, params.height, zone.fit)
         }
     }
 
@@ -462,6 +471,7 @@ class ZoneManager(
     // cut short (its new file is stored and replaces it on screen).
     private fun showZoneItem(zone: Zone, assignments: List<JSONObject>, index: Int, params: FrameLayout.LayoutParams, prevCompleted: Boolean = true) {
         cancelZoneRotation(zone.id)
+        zoneImages.remove(zone.id)?.clear()
         zoneViews.remove(zone.id)?.let { container.removeView(it) }
         zoneExoPlayers.remove(zone.id)?.release()
 
@@ -566,11 +576,7 @@ class ZoneManager(
                     layoutParams = params
                     // zone_player.xml hardcodes resize_mode="fit" - override per-zone so
                     // video honors the same fitMode vocabulary the image branch below uses.
-                    resizeMode = when (zone.fitMode) {
-                        "contain" -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        "fill" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                        else -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    }
+                    resizeMode = zone.fit.resizeMode
                 }
                 var liveChecked = false
                 val exoPlayer = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true)).build().apply {
@@ -656,25 +662,30 @@ class ZoneManager(
             mimeType.startsWith("image/") -> {
                 startPlay(); tickLonePlays()
                 // An image counts once its bitmap is set; one that can't be loaded logs no play.
-                val setBitmap = { iv: ImageView, bmp: android.graphics.Bitmap ->
-                    try { iv.setImageBitmap(bmp); shown() } catch (e: Throwable) { Log.e(TAG, "setImageBitmap failed: ${e.message}") }
-                }
                 val imageView = ImageView(context).apply {
-                    scaleType = when (zone.fitMode) {
-                        "contain" -> ImageView.ScaleType.FIT_CENTER
-                        "fill" -> ImageView.ScaleType.FIT_XY
-                        else -> ImageView.ScaleType.CENTER_CROP
-                    }
+                    scaleType = zone.fit.scaleType
                     layoutParams = params
                 }
-                val targetW = if (params.width > 0) params.width else com.remotedisplay.player.util.ImageLoader.screenWidth(context)
-                val targetH = if (params.height > 0) params.height else com.remotedisplay.player.util.ImageLoader.screenHeight(context)
+                val reloader = ImageReloader(imageView)
+                zoneImages[zone.id] = reloader
+                val setBitmap: (LoadedImage, ImageSource) -> Unit = { image, source ->
+                    try {
+                        imageView.setImageBitmap(image.bitmap)
+                        reloader.shown(image, source)
+                        shown()
+                        // The zone may have been resized while a remote image loaded.
+                        if (zoneImages[zone.id] === reloader) reloader.resized(params.width, params.height, zone.fit)
+                    } catch (e: Throwable) { Log.e(TAG, "setImageBitmap failed: ${e.message}") }
+                }
+                val targetW = if (params.width > 0) params.width else ImageLoader.screenWidth(context)
+                val targetH = if (params.height > 0) params.height else ImageLoader.screenHeight(context)
                 val file = localFile
                 if (contentId != null && remoteUrl.isNullOrEmpty()) logSource(zone, label, sourceKind)
                 if (file != null) {
-                    val bitmap = com.remotedisplay.player.util.ImageLoader.decodeFile(file, targetW, targetH)
-                    if (bitmap != null) {
-                        setBitmap(imageView, bitmap)
+                    val source: ImageSource = { w, h, f -> ImageLoader.decodeFile(file, w, h, f) }
+                    val image = source(targetW, targetH, zone.fit)
+                    if (image != null) {
+                        setBitmap(image, source)
                     } else {
                         Log.w(TAG, "Zone ${zone.name}: skipping unloadable image $contentId")
                     }
@@ -687,10 +698,11 @@ class ZoneManager(
                                  else if (contentId != null) "$renderServerUrl/api/content/$contentId/file"
                                  else null
                     if (imgUrl != null) {
+                        val source: ImageSource = { w, h, f -> ImageLoader.decodeUrl(imgUrl, w, h, f) }
                         Thread {
-                            val bitmap = com.remotedisplay.player.util.ImageLoader.decodeUrl(imgUrl, targetW, targetH)
-                            if (bitmap != null) {
-                                imageView.post { setBitmap(imageView, bitmap) }
+                            val image = source(targetW, targetH, zone.fit)
+                            if (image != null) {
+                                imageView.post { setBitmap(image, source) }
                             } else {
                                 Log.w(TAG, "Zone ${zone.name}: unloadable image $contentId via $imgUrl")
                             }
@@ -781,6 +793,7 @@ class ZoneManager(
     private fun teardownZone(zoneId: String) {
         zoneShowing.remove(zoneId)
         cancelZoneRotation(zoneId)
+        zoneImages.remove(zoneId)?.clear()
         zoneViews.remove(zoneId)?.let { container.removeView(it) }
         zoneExoPlayers.remove(zoneId)?.release()
         plays.end(zoneId, System.currentTimeMillis(), completed = false)
@@ -805,6 +818,8 @@ class ZoneManager(
         zoneSigs.clear()
         zoneShapes.clear(); zoneLists.clear(); zoneParams.clear(); zoneShowing.clear()
         releaseExoPlayers()
+        zoneImages.values.forEach { it.clear() }
+        zoneImages.clear()
         // Remove ONLY the views we added for zones; the activity's static views live
         // in this same container and must NOT be removed (else single-zone/fullscreen
         // playback, which reuses them, renders black).

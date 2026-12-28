@@ -432,6 +432,12 @@ app.get("/player/player-registration.js", (req, res) => {
   res.sendFile(path.join(__dirname, "lib", "player-registration.js"));
 });
 
+// Web player full-screen fit (Ref 46), from its single source (server/lib/player-fit.js).
+app.get("/player/player-fit.js", (req, res) => {
+  res.type("application/javascript").setHeader("Cache-Control", "no-cache");
+  res.sendFile(path.join(__dirname, "lib", "player-fit.js"));
+});
+
 // Web player zone proof-of-play + playlist change check, from its single source
 // (server/lib/player-zone-plays.js) so the player and the Node test can't drift.
 app.get("/player/player-zone-plays.js", (req, res) => {

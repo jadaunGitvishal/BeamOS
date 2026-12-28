@@ -35,10 +35,14 @@ async function describeUploadedFile(file) {
     if (file.mimetype.startsWith('image/')) {
       const sharp = getSharp();
       const metadata = await sharp(file.path).metadata();
-      width = metadata.width;
-      height = metadata.height;
+      // Ref 46: photos can be stored sideways with an EXIF orientation (5-8 = quarter turn).
+      // Players show them upright, so record and thumbnail them that way.
+      const turned = metadata.orientation >= 5;
+      width = turned ? metadata.height : metadata.width;
+      height = turned ? metadata.width : metadata.height;
       thumbnailPath = `thumb_${filepath}`;
       await sharp(file.path)
+        .rotate() // applies the EXIF orientation
         .resize(config.thumbnailWidth)
         .jpeg({ quality: 70 })
         .toFile(path.join(config.contentDir, thumbnailPath));

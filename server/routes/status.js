@@ -21,6 +21,7 @@ const heartbeat = require("../services/heartbeat");
 const appSettings = require("../lib/app-settings");
 const { asyncHandler } = require("../lib/async-handler");
 const { applyWhiteLabel } = require("../lib/white-label");
+const { importedUseZoneFit } = require("../lib/fit-mode");
 const { AuditUnavailableError } = require("../services/activity");
 
 // Public status page
@@ -148,7 +149,7 @@ router.get("/export", requireAuth, resolveTenancy, requirePermission("data.expor
     .all(userId);
   const layouts = await db
     .prepare(
-      "SELECT id, name, width, height, is_template, template_category, created_at FROM layouts WHERE user_id = ? AND is_template = 0",
+      "SELECT id, name, width, height, is_template, template_category, use_zone_fit, created_at FROM layouts WHERE user_id = ? AND is_template = 0",
     )
     .all(userId);
   const layoutIds = layouts.map((l) => l.id);
@@ -563,7 +564,7 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
       const newId = uuid.v4();
       idMap.layouts[l.id] = newId;
       await tx.prepare(
-        `INSERT INTO layouts (id, user_id, workspace_id, name, width, height, is_template, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+        `INSERT INTO layouts (id, user_id, workspace_id, name, width, height, is_template, use_zone_fit, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       ).run(
         newId,
         userId,
@@ -571,6 +572,7 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
         l.name,
         l.width || 1920,
         l.height || 1080,
+        importedUseZoneFit(l, data.layout_zones),
         l.created_at || Math.floor(Date.now() / 1000),
       );
       stats.layouts++;

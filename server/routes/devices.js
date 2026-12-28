@@ -13,6 +13,7 @@ const { ALLOWED_COMMANDS, LOCKDOWN_COMMANDS } = require('../lib/device-commands'
 const { canAdminWorkspace } = require('../lib/permissions'); // Ref 47
 const { requireScope } = require('../middleware/apiToken');
 const commandQueue = require('../lib/command-queue');
+const { FIT_MODES } = require('../lib/fit-mode');
 const config = require('../config');
 const { auditOrWarn, getClientIp } = require('../services/activity');
 const { signScreenshotUrl } = require('../lib/screenshot-url');
@@ -222,22 +223,41 @@ router.get('/:id/preview-payload', asyncHandler(async (req, res) => {
   res.json(payload);
 }));
 
+// Send a display its current payload. True if it was online; never throws.
+async function pushPayload(req, deviceId, label) {
+  try {
+    const io = req.app.get('io');
+    if (!io) return false;
+    const { buildPlaylistPayload } = require('../ws/deviceSocket');
+    const r = await commandQueue.queueOrEmitPlaylistUpdate(io.of('/device'), deviceId, buildPlaylistPayload);
+    return !!r.delivered;
+  } catch (e) {
+    console.warn(`[${label}] playlist push to ${deviceId} failed: ${e.message}`);
+    return false;
+  }
+}
+
 // Update device
 router.put('/:id', asyncHandler(async (req, res) => {
-  const { name, notes, timezone, orientation, default_content_id, layout_id } = req.body;
+  const { name, notes, timezone, orientation, fit_mode, default_content_id, layout_id } = req.body;
   // Ref 7: what a screen plays (layout, default content) needs devices.assign, the
   // screen's own details devices.edit; a body with both needs both.
   const assigns = default_content_id !== undefined || layout_id !== undefined;
-  const edits = [name, notes, timezone, orientation].some((v) => v !== undefined);
+  const edits = [name, notes, timezone, orientation, fit_mode].some((v) => v !== undefined);
   const device = await checkDeviceOwnership(req, res, assigns && !edits ? 'devices.assign' : 'devices.edit');
   if (!device) return;
   if (assigns && edits && !await checkDeviceOwnership(req, res, 'devices.assign')) return;
 
+  // Ref 46: how full-screen images and videos fit this display.
+  if (fit_mode !== undefined && !FIT_MODES.includes(fit_mode)) {
+    return res.status(400).json({ error: `fit_mode must be one of: ${FIT_MODES.join(', ')}` });
+  }
+
   // Whitelist allowed fields to prevent SQL injection via field names
-  const ALLOWED_FIELDS = ['name', 'notes', 'timezone', 'orientation', 'default_content_id'];
+  const ALLOWED_FIELDS = ['name', 'notes', 'timezone', 'orientation', 'fit_mode', 'default_content_id'];
   const updates = [];
   const values = [];
-  Object.entries({ name, notes, timezone, orientation, default_content_id }).forEach(([key, val]) => {
+  Object.entries({ name, notes, timezone, orientation, fit_mode, default_content_id }).forEach(([key, val]) => {
     if (val !== undefined && ALLOWED_FIELDS.includes(key)) {
       updates.push(`${key} = ?`);
       values.push(val);
@@ -258,6 +278,8 @@ router.put('/:id', asyncHandler(async (req, res) => {
   }
   // Under a running schedule this becomes the layout to return to (lib/schedule-overrides.js).
   if (layout_id !== undefined) await assignDevice(req.params.id, { layout_id: layout_id || null });
+  // Applied live: an online display gets the payload now, an offline one when it registers.
+  if (fit_mode !== undefined && fit_mode !== device.fit_mode) await pushPayload(req, device.id, 'fit-mode');
 
   const updated = await db.prepare('SELECT * FROM devices WHERE id = ?').get(req.params.id);
   res.json(stripDeviceSecrets(updated));
@@ -358,17 +380,7 @@ router.put('/:id/render-mode', requireScope('full'), asyncHandler(async (req, re
   });
   // Online screen: push the payload now (it restarts its player screen once to apply the
   // mode). Offline: it gets the payload on its next register.
-  let delivered = false;
-  try {
-    const io = req.app.get('io');
-    if (io) {
-      const { buildPlaylistPayload } = require('../ws/deviceSocket');
-      const r = await commandQueue.queueOrEmitPlaylistUpdate(io.of('/device'), device.id, buildPlaylistPayload);
-      delivered = !!r.delivered;
-    }
-  } catch (e) {
-    console.warn(`[render-mode] playlist push to ${device.id} failed: ${e.message}`);
-  }
+  const delivered = await pushPayload(req, device.id, 'render-mode');
   console.log(`[render-mode] device ${device.id}: ${was} -> ${mode} (user ${req.user.id})`);
   res.json({ success: true, id: device.id, render_mode: mode, changed: true, delivered });
 }));

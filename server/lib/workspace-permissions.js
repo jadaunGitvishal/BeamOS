@@ -20,7 +20,7 @@ const VIEW = 'workspace.view';
 
 const CATALOGUE = [
   // group, key, min, label, description
-  ['screens', 'devices.edit', 'workspace_editor', 'Edit screens', 'Rename and reorder screens; change notes, timezone and orientation'],
+  ['screens', 'devices.edit', 'workspace_editor', 'Edit screens', 'Rename and reorder screens; change notes, timezone, orientation and image fit'],
   ['screens', 'devices.delete', 'workspace_editor', 'Delete screens', 'Remove a screen from the workspace'],
   ['screens', 'devices.pair', 'workspace_editor', 'Pair screens', 'Claim a new screen with its pairing code'],
   ['screens', 'devices.assign', 'workspace_editor', 'Choose what screens play', 'Assign playlists, layouts and default content to screens and groups'],

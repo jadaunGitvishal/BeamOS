@@ -1,5 +1,7 @@
 'use strict';
 
+const { repairLayoutZoneFit } = require('./fit-mode');
+
 // #37: verify the DB has the schema the running code REQUIRES, after all
 // migrations have run. On a partial/stale DB (e.g. a Docker rebuild that missed a
 // migration) it repairs missing repairable columns idempotently and logs clearly;
@@ -244,6 +246,10 @@ const REQUIRED_COLUMNS = [
   // Ref 38: Android rendering mode ('legacy' | 'auto'). buildPlaylistPayload reads it
   // on every playlist push, so an un-migrated DB would fail every push until repaired.
   ['devices', 'render_mode', "ALTER TABLE devices ADD COLUMN render_mode VARCHAR(16) NOT NULL DEFAULT 'legacy'"],
+  // Ref 46: full-screen fit, also read on every playlist push.
+  ['devices', 'fit_mode', "ALTER TABLE devices ADD COLUMN fit_mode VARCHAR(16) NOT NULL DEFAULT 'contain'"],
+  // Ref 46: added and filled by repairLayoutZoneFit (it must look at the old layouts first).
+  ['layouts', 'use_zone_fit'],
 ];
 
 // Audit-chain fix (Refs 17/20): activity_log rows must keep user_id /
@@ -376,6 +382,18 @@ async function verifyAndRepairSchema(db, opts = {}) {
     } catch (e) {
       if (isLockWaitTimeout(e)) throw e;
       console.error(`[schema-check] region tree repair FAILED: ${e.message}`);
+    }
+  }
+  if (tableSet.has('layouts') && tableSet.has('layout_zones')) {
+    try {
+      const kept = await repairLayoutZoneFit(db);
+      if (kept) {
+        console.warn(`[schema-check] layouts: ${kept.layouts} one-zone layout(s), used by ${kept.displays} display(s), have a zone fit that was never applied on Android and web. ` +
+          'They keep their current look until someone sets the fit in the layout editor (layouts.use_zone_fit = 0).');
+      }
+    } catch (e) {
+      if (isLockWaitTimeout(e)) throw e;
+      console.error(`[schema-check] layout zone fit repair FAILED: ${e.message}`);
     }
   }
   for (const [t, create] of REPAIRABLE_TABLES) {

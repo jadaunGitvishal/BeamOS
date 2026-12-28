@@ -15,4 +15,12 @@
 //
 // To add a key: copy from en.js and translate the value. Order doesn't matter;
 // the loader merges over English fallback.
-export default {};
+export default {
+  'device.form.fit_label': 'इमेज और वीडियो फ़िट',
+  'device.form.fit.contain': 'पूरी इमेज',
+  'device.form.fit.cover': 'भरें और काटें',
+  'device.form.fit.fill': 'खींचकर भरें',
+  'device.form.fit_hint': 'Android और वेब प्लेयर पर फ़ुल स्क्रीन। लेआउट के ज़ोन और वीडियो वॉल अपना खुद का फ़िट इस्तेमाल करते हैं।',
+  'layout.fit_not_applied': 'यह फ़िट अभी Android और वेब स्क्रीन पर इस्तेमाल नहीं होता: यह लेआउट इसके लागू होने से पहले का है, इसलिए वहाँ स्क्रीन का अपना फ़िट ही रहता है। फ़िट बदलने पर वह लागू हो जाता है।',
+  'layout.fit_apply': 'सेव करने पर इन स्क्रीन पर यही फ़िट इस्तेमाल करें',
+};
