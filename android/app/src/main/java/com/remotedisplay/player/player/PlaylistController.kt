@@ -27,6 +27,71 @@ data class PlaylistItem(
     val isRemote: Boolean get() = !remoteUrl.isNullOrEmpty()
     // Widget assignments have a widget_id and no downloadable content file.
     val isWidget: Boolean get() = !widgetId.isNullOrEmpty()
+    // Plays from a file downloaded to this display (widgets and remote URLs don't).
+    val needsFile: Boolean get() = !isWidget && !isRemote
+
+    companion object {
+        /** The items of a payload's "assignments". */
+        fun listOf(assignments: JSONArray): List<PlaylistItem> = (0 until assignments.length()).map { i ->
+            val obj = assignments.getJSONObject(i)
+            PlaylistItem(
+                assignmentId = obj.optInt("id", 0),
+                // Tolerant: widget assignments have no content_id (getString threw).
+                contentId = if (obj.isNull("content_id")) "" else obj.optString("content_id", ""),
+                filename = obj.optString("filename", "unknown"),
+                mimeType = obj.optString("mime_type", "video/mp4"),
+                filepath = obj.optString("filepath", ""),
+                durationSec = obj.optInt("duration_sec", 10),
+                fileSize = obj.optLong("file_size", 0),
+                sortOrder = obj.optInt("sort_order", 0),
+                enabled = obj.optInt("enabled", 1) == 1,
+                remoteUrl = if (obj.isNull("remote_url")) null else obj.optString("remote_url", "").ifEmpty { null },
+                muted = obj.optInt("muted", 0) == 1,
+                widgetId = if (obj.isNull("widget_id")) null else obj.optString("widget_id", "").ifEmpty { null },
+                widgetType = if (obj.isNull("widget_type")) null else obj.optString("widget_type", "").ifEmpty { null },
+                schedules = parseSchedules(obj.optJSONArray("schedules"))
+            )
+        }
+
+        private fun parseSchedules(arr: JSONArray?): List<ScheduleEval.Block> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<ScheduleEval.Block>(arr.length())
+            for (j in 0 until arr.length()) {
+                val s = arr.getJSONObject(j)
+                val d = s.getJSONArray("days")
+                val days = HashSet<Int>(d.length())
+                for (k in 0 until d.length()) days.add(d.getInt(k))
+                out.add(
+                    ScheduleEval.Block(
+                        days = days,
+                        start = s.getString("start"),
+                        end = s.getString("end"),
+                        startDate = if (s.isNull("start_date")) null else s.optString("start_date").ifEmpty { null },
+                        endDate = if (s.isNull("end_date")) null else s.optString("end_date").ifEmpty { null }
+                    )
+                )
+            }
+            return out
+        }
+    }
+}
+
+/**
+ * Ref 39: which item plays next, looking at [size] items after index `from`, wrapping round.
+ * The first allowed item that is stored; if no allowed item is stored, the first allowed one
+ * (the caller then downloads it); -1 if none is allowed.
+ */
+internal object ItemPick {
+    fun next(from: Int, size: Int, allows: (Int) -> Boolean, stored: (Int) -> Boolean): Int {
+        var waiting = -1
+        for (i in 1..size) {
+            val idx = (from + i) % size
+            if (!allows(idx)) continue
+            if (stored(idx)) return idx
+            if (waiting < 0) waiting = idx
+        }
+        return waiting
+    }
 }
 
 /**
@@ -93,7 +158,10 @@ class PlaylistController(
     private val unplayableReason: ((PlaylistItem) -> String?)? = null,
     // Ref 38: every schedule-active item is unplayable here. The caller shows a message;
     // this controller re-checks every NOTHING_PLAYABLE_RETRY_MS (never a fast loop).
-    private val onNothingPlayable: (() -> Unit)? = null
+    private val onNothingPlayable: (() -> Unit)? = null,
+    // Ref 39: whether an item can start without a download. Items that can't are skipped
+    // while another one can.
+    private val isStored: (PlaylistItem) -> Boolean = { true }
 ) {
     companion object {
         private const val MAX_CONSECUTIVE_FAILURES = 3
@@ -140,12 +208,30 @@ class PlaylistController(
     fun itemStartedAtMs(): Long = itemStartedAt
 
     /** Jump to an absolute index (wraps); used by wall followers tracking the leader. */
-    fun gotoIndex(idx: Int) {
-        if (items.isEmpty()) return
+    /** False if it stays on its item because the leader's one isn't stored here yet. */
+    fun gotoIndex(idx: Int): Boolean {
+        if (items.isEmpty()) return false
         val n = items.size
         val target = ((idx % n) + n) % n
-        if (target == currentIndex) return
+        if (target == currentIndex) return true
+        if (!isStored(items[target]) && currentItem?.let(isStored) == true) return false
         currentIndex = target
+        playCurrentItem()
+        return true
+    }
+
+    /**
+     * Ref 39: the current item is waiting for its download. If another item that may play now
+     * is stored, play that one instead.
+     */
+    fun leaveUnstoredItem() {
+        if (!isRunning || wallFollower) return
+        val item = currentItem ?: return
+        if (isStored(item)) return
+        val idx = nextActiveIndex(currentIndex)
+        if (idx < 0 || !isStored(items[idx])) return
+        endPlay(item, completed = false)
+        currentIndex = idx
         playCurrentItem()
     }
 
@@ -165,29 +251,7 @@ class PlaylistController(
         Log.i("PlaylistController", "Received JSONArray with ${assignmentsJson.length()} items")
 
         // Build new list
-        val newItems = mutableListOf<PlaylistItem>()
-        for (i in 0 until assignmentsJson.length()) {
-            val obj = assignmentsJson.getJSONObject(i)
-            newItems.add(
-                PlaylistItem(
-                    assignmentId = obj.optInt("id", 0),
-                    // Tolerant: widget assignments have no content_id (getString threw).
-                    contentId = if (obj.isNull("content_id")) "" else obj.optString("content_id", ""),
-                    filename = obj.optString("filename", "unknown"),
-                    mimeType = obj.optString("mime_type", "video/mp4"),
-                    filepath = obj.optString("filepath", ""),
-                    durationSec = obj.optInt("duration_sec", 10),
-                    fileSize = obj.optLong("file_size", 0),
-                    sortOrder = obj.optInt("sort_order", 0),
-                    enabled = obj.optInt("enabled", 1) == 1,
-                    remoteUrl = if (obj.isNull("remote_url")) null else obj.optString("remote_url", "").ifEmpty { null },
-                    muted = obj.optInt("muted", 0) == 1,
-                    widgetId = if (obj.isNull("widget_id")) null else obj.optString("widget_id", "").ifEmpty { null },
-                    widgetType = if (obj.isNull("widget_type")) null else obj.optString("widget_type", "").ifEmpty { null },
-                    schedules = parseSchedules(obj.optJSONArray("schedules"))
-                )
-            )
-        }
+        val newItems = PlaylistItem.listOf(assignmentsJson)
 
         // Check if playlist actually changed (key on content OR widget id, since
         // widget items share an empty contentId).
@@ -275,23 +339,6 @@ class PlaylistController(
             if (idx >= 0) { currentIndex = idx; playCurrentItem() } else showIdle()
         } else {
             currentIndex = 0
-        }
-    }
-
-    fun removeContent(contentId: String) {
-        val wasCurrent = currentItem
-        val wasCurrentId = wasCurrent?.contentId
-        // The item on screen is being removed: its play is cut short.
-        if (wasCurrent != null && wasCurrentId == contentId) endPlay(wasCurrent, completed = false)
-        items.removeAll { it.contentId == contentId }
-
-        if (items.isEmpty()) {
-            currentIndex = -1
-            cancelAdvance()
-            onPlaylistEmpty()
-        } else if (wasCurrentId == contentId) {
-            if (currentIndex >= items.size) currentIndex = 0
-            playCurrentItem()
         }
     }
 
@@ -543,19 +590,10 @@ class PlaylistController(
         return reason == null
     }
 
-    private fun firstActiveIndex(): Int {
-        for (i in items.indices) if (allows(items[i])) return i
-        return -1
-    }
+    private fun firstActiveIndex(): Int = nextActiveIndex(-1)
 
-    private fun nextActiveIndex(from: Int): Int {
-        if (items.isEmpty()) return -1
-        for (i in 1..items.size) {
-            val idx = (from + i) % items.size
-            if (allows(items[idx])) return idx
-        }
-        return -1
-    }
+    private fun nextActiveIndex(from: Int): Int =
+        ItemPick.next(from, items.size, { allows(items[it]) }, { isStored(items[it]) })
 
     // No item can start: "nothing playable" when some are schedule-active but none can
     // be decoded here (auto only), otherwise the usual nothing-scheduled idle.
@@ -609,26 +647,5 @@ class PlaylistController(
             }
         }
         handler.postDelayed(retryRunnable!!, 30_000L)
-    }
-
-    private fun parseSchedules(arr: JSONArray?): List<ScheduleEval.Block> {
-        if (arr == null) return emptyList()
-        val out = ArrayList<ScheduleEval.Block>(arr.length())
-        for (j in 0 until arr.length()) {
-            val s = arr.getJSONObject(j)
-            val d = s.getJSONArray("days")
-            val days = HashSet<Int>(d.length())
-            for (k in 0 until d.length()) days.add(d.getInt(k))
-            out.add(
-                ScheduleEval.Block(
-                    days = days,
-                    start = s.getString("start"),
-                    end = s.getString("end"),
-                    startDate = if (s.isNull("start_date")) null else s.optString("start_date").ifEmpty { null },
-                    endDate = if (s.isNull("end_date")) null else s.optString("end_date").ifEmpty { null }
-                )
-            )
-        }
-        return out
     }
 }

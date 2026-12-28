@@ -425,6 +425,13 @@ app.get("/player/player-media-health.js", (req, res) => {
   res.sendFile(path.join(__dirname, "lib", "player-media-health.js"));
 });
 
+// Web player registration state (what may be sent when, what a refusal means), from its
+// single source (server/lib/player-registration.js).
+app.get("/player/player-registration.js", (req, res) => {
+  res.type("application/javascript").setHeader("Cache-Control", "no-cache");
+  res.sendFile(path.join(__dirname, "lib", "player-registration.js"));
+});
+
 // Web player zone proof-of-play + playlist change check, from its single source
 // (server/lib/player-zone-plays.js) so the player and the Node test can't drift.
 app.get("/player/player-zone-plays.js", (req, res) => {

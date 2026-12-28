@@ -33,6 +33,17 @@ class WebSocketService : Service() {
     @Volatile private var socketActive = false
     @Volatile private var currentUrl: String? = null
     private var reopenRunnable: Runnable? = null
+    // Nothing but device:register is sent until device:registered arrives on this connection.
+    private val gate = RegistrationGate()
+    private var registerRetry: Runnable? = null
+    private var registerRetries = 0
+    /** Changes every time a connection registers (not on a playlist refresh). */
+    val registrations: Int get() = gate.registrations
+
+    private fun canSend(): Boolean {
+        val s = socket ?: return false
+        return s.connected() && gate.isOpen(s)
+    }
     private lateinit var config: ServerConfig
     private lateinit var deviceInfo: DeviceInfo
     // Same underlying SQLite file as MainActivity's instance (data/PlayEventQueue.kt) - this
@@ -181,14 +192,19 @@ class WebSocketService : Service() {
             }
 
             socket = IO.socket(URI.create("$url/device"), options).apply {
+                val conn: Any = this
+                gate.opening(conn)
                 safeOn(Socket.EVENT_CONNECT) {
                     Log.i("WebSocketService", "Connected to server")
+                    gate.connected(conn)
                     register()
                 }
 
                 safeOn(Socket.EVENT_DISCONNECT) { args ->
                     val reason = args.firstOrNull()?.toString() ?: "unknown"
                     Log.w("WebSocketService", "Disconnected from server: $reason")
+                    gate.lost(conn)
+                    handler.post { cancelRegisterRetry() }
                     // Stop heartbeat while disconnected; player keeps showing cached content.
                     stopHeartbeat()
                     // A refresh in flight when the socket drops will never get its response —
@@ -224,6 +240,8 @@ class WebSocketService : Service() {
                         config.deviceToken = data.optString("device_token", "")
                     }
                     Log.i("WebSocketService", "Registered as: $newDeviceId")
+                    gate.registered(conn)
+                    handler.post { registerRetries = 0; cancelRegisterRetry() }
                     handler.post { try { onRegistered?.invoke(newDeviceId) } catch (e: Throwable) { Log.e("WebSocketService", "onRegistered cb: ${e.message}") } }
                     startHeartbeat()
                     // Reconnect: drain any proof-of-play events queued while we were offline.
@@ -232,12 +250,24 @@ class WebSocketService : Service() {
 
                 safeOn("device:unpaired") {
                     Log.w("WebSocketService", "Device not found on server - clearing credentials")
+                    gate.lost(conn)
+                    stopHeartbeat()
                     config.clearDeviceCredentials()
                     handler.post { try { onUnpaired?.invoke() } catch (e: Throwable) { Log.e("WebSocketService", "onUnpaired cb: ${e.message}") } }
                 }
 
                 safeOn("device:auth-error") { args ->
-                    val msg = (args.firstOrNull() as? JSONObject)?.optString("error", "Authentication failed") ?: "Authentication failed"
+                    val data = args.firstOrNull() as? JSONObject
+                    val msg = data?.optString("error", "") ?: ""
+                    val code = data?.optString("code", "") ?: ""
+                    if (!AuthError.isRejection(code, msg)) {
+                        // Temporary: keep the credentials, keep playing, register again later.
+                        Log.w("WebSocketService", "Registration refused for now ($code): $msg")
+                        handler.post { scheduleRegisterRetry() }
+                        return@safeOn
+                    }
+                    gate.lost(conn)
+                    stopHeartbeat()
                     Log.w("WebSocketService", "Device auth rejected: $msg — clearing credentials for re-pair")
                     config.clearDeviceCredentials()
                     handler.post { try { onUnpaired?.invoke() } catch (e: Throwable) { Log.e("WebSocketService", "onUnpaired cb: ${e.message}") } }
@@ -284,7 +314,9 @@ class WebSocketService : Service() {
                     handler.post { try { onPlaylistUpdate?.invoke(data) } catch (e: Throwable) { Log.e("WebSocketService", "onPlaylistUpdate cb: ${e.message}") } }
                 }
 
-                safeOn("device:content-delete") { args ->
+                // content-removed: Ref 39, sent to every display of the workspace when content is
+                // deleted. Its own name because older apps mishandle content-delete with zones.
+                for (event in listOf("device:content-delete", "device:content-removed")) safeOn(event) { args ->
                     val data = args.firstOrNull() as? JSONObject ?: return@safeOn
                     val contentId = data.optString("content_id", "")
                     if (contentId.isNotEmpty()) {
@@ -416,7 +448,7 @@ class WebSocketService : Service() {
                             // Point the sink at this socket, then flip the flag. When on,
                             // DebugLog.* mirrors player/zone lines to the dashboard.
                             com.remotedisplay.player.util.DebugLog.sink = { tag, level, msg ->
-                                try {
+                                if (canSend()) try {
                                     socket?.emit("device:log", JSONObject().apply {
                                         put("tag", tag); put("level", level); put("message", msg)
                                     })
@@ -464,6 +496,22 @@ class WebSocketService : Service() {
         }
     }
 
+    // Main thread. One retry pending at a time.
+    private fun scheduleRegisterRetry() {
+        cancelRegisterRetry()
+        val delay = AuthError.retryDelayMs(registerRetries++)
+        registerRetry = Runnable {
+            registerRetry = null
+            if (socket?.connected() == true) register()
+        }.also { handler.postDelayed(it, delay) }
+        Log.i("WebSocketService", "Registering again in ${delay}ms")
+    }
+
+    private fun cancelRegisterRetry() {
+        registerRetry?.let { handler.removeCallbacks(it) }
+        registerRetry = null
+    }
+
     fun getPairingCode(): String {
         return getSharedPreferences("remote_display", MODE_PRIVATE)
             .getString("pairing_code", "") ?: ""
@@ -492,7 +540,7 @@ class WebSocketService : Service() {
     }
 
     fun requestPlaylistRefresh() {
-        if (socket?.connected() != true || config.deviceId.isEmpty()) return
+        if (!canSend() || config.deviceId.isEmpty()) return
         // De-dupe: next()-driven and heartbeat-driven refreshes can land close together.
         // At most one refresh in flight at a time - the second trigger just skips, since
         // the in-flight one will pick up whatever's current by the time it resolves.
@@ -537,7 +585,7 @@ class WebSocketService : Service() {
     }
 
     private fun sendHeartbeat() {
-        if (socket?.connected() != true) return
+        if (!canSend()) return
         // Idempotent - only does work if not already started (e.g. permission just granted).
         LocationProvider.start(this)
         try {
@@ -614,7 +662,7 @@ class WebSocketService : Service() {
     }
 
     fun sendScreenshot(imageBase64: String) {
-        if (socket?.connected() != true) return
+        if (!canSend()) return
         try {
             val data = JSONObject().apply {
                 put("device_id", config.deviceId)
@@ -675,7 +723,7 @@ class WebSocketService : Service() {
     }
 
     fun sendContentAck(contentId: String, status: String) {
-        if (socket?.connected() != true) return
+        if (!canSend()) return
         try {
             val data = JSONObject().apply {
                 put("device_id", config.deviceId)
@@ -689,7 +737,7 @@ class WebSocketService : Service() {
     // #109: surface a log line to the dashboard device-detail screen (dashboard:device-log).
     // Used for PiP show/clear (tag "pip"); guarded like the other emitters.
     fun sendLog(tag: String, level: String, message: String) {
-        if (socket?.connected() != true) return
+        if (!canSend()) return
         try {
             socket?.emit("device:log", JSONObject().apply {
                 put("device_id", config.deviceId)
@@ -704,7 +752,7 @@ class WebSocketService : Service() {
     // badge updates promptly (not only on reconnect). Reads the just-persisted throttle state —
     // the emit always reflects the stored truth. Called by UpdateChecker at clear / enter-backoff.
     fun sendOtaStatus() {
-        if (socket?.connected() != true) return
+        if (!canSend()) return
         try {
             val s = OtaThrottle.State(config.otaTargetVersion, config.otaAttempts, config.otaLastAttemptAt, config.otaBackoffReported)
             socket?.emit("device:ota-status", JSONObject().apply {
@@ -723,14 +771,14 @@ class WebSocketService : Service() {
     // must never disturb the playback / update logic that calls this.
     /** Ref 38: like [sendDeviceEvent], but says whether it could go out (false when offline). */
     fun trySendDeviceEvent(eventType: String, message: String? = null): Boolean {
-        if (eventType.isBlank() || socket?.connected() != true) return false
+        if (eventType.isBlank() || !canSend()) return false
         sendDeviceEvent(eventType, message)
         return true
     }
 
     fun sendDeviceEvent(eventType: String, message: String? = null) {
         if (eventType.isBlank()) return
-        if (socket?.connected() != true) return
+        if (!canSend()) return
         try {
             socket?.emit("device:report-event", JSONObject().apply {
                 put("device_id", config.deviceId)
@@ -746,7 +794,7 @@ class WebSocketService : Service() {
     // and fully guarded like every other emitter here, so a not-connected socket
     // never disturbs the daily check itself (it'll just retry next cycle).
     fun sendNetworkUsage(report: JSONObject) {
-        if (socket?.connected() != true) return
+        if (!canSend()) return
         try {
             socket?.emit("device:network-usage", JSONObject().apply {
                 put("device_id", config.deviceId)
@@ -764,14 +812,14 @@ class WebSocketService : Service() {
     // video-wall leader (or non-walled players) ever enqueue in the first place — that gate
     // lives in PlaylistController, not here.
     fun flushPendingPlayEvents() {
-        if (socket?.connected() != true) return
+        if (!canSend()) return
         try {
             playEventQueue.getPending().forEach { sendOne(it) }
         } catch (e: Throwable) { Log.w("WebSocketService", "flushPendingPlayEvents: ${e.message}") }
     }
 
     private fun sendOne(rec: PlayEventRecord) {
-        if (socket?.connected() != true) return
+        if (!canSend()) return
         try {
             val data = JSONObject().apply {
                 put("device_id", config.deviceId)
@@ -797,7 +845,7 @@ class WebSocketService : Service() {
     }
 
     fun sendPlaybackState(contentId: String, positionSec: Float) {
-        if (socket?.connected() != true) return
+        if (!canSend()) return
         try {
             val data = JSONObject().apply {
                 put("device_id", config.deviceId)
@@ -808,10 +856,10 @@ class WebSocketService : Service() {
         } catch (e: Throwable) { Log.w("WebSocketService", "sendPlaybackState: ${e.message}") }
     }
 
-    // Video-wall senders. Guarded on socket.connected() like sendPlaybackState, so a
-    // pre-register tick is a no-op (the server would reject it as unauthenticated).
+    // Video-wall senders. Guarded by canSend() like sendPlaybackState, so a
+    // pre-register tick is a no-op.
     fun emitWallSync(wallId: String, currentIndex: Int, contentId: String?, positionSec: Float) {
-        if (socket?.connected() != true) return
+        if (!canSend()) return
         try {
             socket?.emit("wall:sync", JSONObject().apply {
                 put("wall_id", wallId)
@@ -825,7 +873,7 @@ class WebSocketService : Service() {
     }
 
     fun emitWallSyncRequest(wallId: String) {
-        if (socket?.connected() != true) return
+        if (!canSend()) return
         try {
             socket?.emit("wall:sync-request", JSONObject().apply { put("wall_id", wallId) })
         } catch (e: Throwable) { Log.w("WebSocketService", "emitWallSyncRequest: ${e.message}") }
@@ -834,6 +882,8 @@ class WebSocketService : Service() {
     fun disconnect() {
         stopHeartbeat()
         cancelReopen()
+        cancelRegisterRetry()
+        gate.closed()
         socketActive = false
         try { socket?.disconnect() } catch (e: Throwable) { Log.w("WebSocketService", "disconnect: ${e.message}") }
         try { socket?.off() } catch (e: Throwable) { Log.w("WebSocketService", "off: ${e.message}") }

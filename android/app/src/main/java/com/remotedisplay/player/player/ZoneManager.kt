@@ -139,6 +139,7 @@ class ZoneManager(
     // Render context kept for rotation re-renders.
     private var renderServerUrl = ""
     private var renderCache: com.remotedisplay.player.data.ContentCache? = null
+    private var renderGen = 0
 
     // Ref 38 (rendering, auto only; untouched in legacy): the view type per zone, the
     // zones allowed to decode video (decoder limit; null = no limit), the last render
@@ -184,6 +185,7 @@ class ZoneManager(
     /** A playlist or layout update: render it (and allow one re-plan after background probes). */
     fun renderAssignments(assignments: JSONArray, serverUrl: String, contentCache: com.remotedisplay.player.data.ContentCache) {
         replanGuard.onUpdate()
+        renderGen++
         render(assignments, serverUrl, contentCache)
     }
 
@@ -195,8 +197,14 @@ class ZoneManager(
         val containerWidth = container.width
         val containerHeight = container.height
         if (containerWidth == 0 || containerHeight == 0) {
-            // Container not laid out yet, retry after layout.
-            container.post { render(assignments, serverUrl, contentCache) }
+            // Container not laid out yet, retry after layout (unless a newer update came in).
+            // This runs outside the caller's try/catch: a bad cached payload must not crash the app.
+            val gen = renderGen
+            container.post {
+                if (gen != renderGen) return@post
+                try { render(assignments, serverUrl, contentCache) }
+                catch (t: Throwable) { Log.e(TAG, "Zone render failed: ${t.message}", t) }
+            }
             return
         }
         // Zones are compared one by one below: only a zone whose items changed is torn
@@ -302,12 +310,16 @@ class ZoneManager(
         return ScheduleEval.isItemActiveNow(blocks, System.currentTimeMillis(), effectiveTimezone)
     }
 
-    private fun zoneNextActive(zone: Zone, assignments: List<JSONObject>, from: Int): Int {
-        for (i in assignments.indices) {
-            val idx = (from + i) % assignments.size
-            if (assignmentAllows(assignments[idx]) && decodable(zone, assignments[idx])) return idx
-        }
-        return -1
+    // Ref 39: an item that isn't stored is skipped while another item of the zone is; if none
+    // is stored, the first allowed one is streamed as before.
+    private fun zoneNextActive(zone: Zone, assignments: List<JSONObject>, from: Int): Int =
+        ItemPick.next(from - 1, assignments.size,
+            { assignmentAllows(assignments[it]) && decodable(zone, assignments[it]) },
+            { storedOrRemote(assignments[it]) })
+
+    private fun storedOrRemote(a: JSONObject): Boolean {
+        val item = PlaylistItem.listOf(JSONArray().put(a)).first()
+        return !item.needsFile || renderCache?.hasStoredCopy(item.contentId) == true
     }
 
     // ---- Ref 38 (rendering, auto only) ----------------------------------------------
@@ -757,6 +769,7 @@ class ZoneManager(
     }
 
     fun cleanup() {
+        renderGen++ // drop a render still waiting for layout
         cancelAllRotations()
         plays.endAll(System.currentTimeMillis(), completed = false)
         zoneSigs.clear()

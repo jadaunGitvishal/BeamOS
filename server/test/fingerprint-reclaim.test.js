@@ -58,7 +58,7 @@ function attempt(payload) { // one-shot register; resolves and closes
     const finish = () => { try { sock.close(); } catch { /* */ } resolve(got); };
     sock.on('connect', () => sock.emit('device:register', payload));
     sock.on('device:registered', (d) => { got.registered = true; got.newId = d.device_id; setTimeout(finish, 150); });
-    sock.on('device:auth-error', (e) => { got.authError = true; got.errorMsg = e && e.error; finish(); });
+    sock.on('device:auth-error', (e) => { got.authError = true; got.errorMsg = e && e.error; got.errorCode = e && e.code; finish(); });
     setTimeout(finish, 4000);
   });
 }
@@ -89,6 +89,7 @@ test('no regression: a genuinely live device REJECTS a fingerprint reclaim', asy
   assert.ok(live.registered, 'device is live (has a connection)');
   const r = await attempt({ pairing_code: rnd(), fingerprint: fp });
   assert.ok(r.authError && !r.registered, 'reclaim of a LIVE device is rejected (abuse protection intact)');
+  assert.equal(r.errorCode, 'recently_active', 'marked as temporary');
   try { live.sock.close(); } catch { /* */ }
 });
 

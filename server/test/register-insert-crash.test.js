@@ -77,7 +77,7 @@ function register(payload) {
     const fin = (r) => { if (done) return; done = true; try { s.close(); } catch { /* */ } resolve(r); };
     s.on('connect', () => s.emit('device:register', payload));
     s.on('device:registered', (d) => { if (d && d.device_id) createdIds.add(d.device_id); fin({ registered: true, id: d.device_id }); });
-    s.on('device:auth-error', (e) => fin({ authError: true, error: e && e.error }));
+    s.on('device:auth-error', (e) => fin({ authError: true, error: e && e.error, code: e && e.code }));
     setTimeout(() => fin({ timeout: true }), 3000);
   });
 }
@@ -93,6 +93,7 @@ test('pairing-code collision rejects the 2nd device, does NOT crash the server',
   const b = await register({ pairing_code: code });
   await settle();
   assert.ok(b.authError, 'the colliding 2nd registration is rejected (device:auth-error)');
+  assert.equal(b.code, 'registration_failed', 'marked as temporary');
   assert.equal(uncaught.length, 0, 'a collision must NOT raise an uncaughtException');
 
   // Server is still alive: a fresh unique registration still works.

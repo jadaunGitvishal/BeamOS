@@ -66,6 +66,12 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // Local unit tests: android.util.Log / Handler calls return defaults instead of throwing,
+    // so PlaylistController can be tested on the JVM.
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+
     kotlinOptions {
         jvmTarget = "17"
     }
@@ -123,6 +129,8 @@ dependencies {
 
     // #74/#75: unit tests for the Kotlin schedule evaluator (vector drift guard)
     testImplementation("junit:junit:4.13.2")
+    // Ref 39: a real org.json for local tests (the android.jar one is a stub there).
+    testImplementation("org.json:json:20240303")
 
     // Ref 42: instrumented tests (real device/emulator) for streaming MediaSource routing.
     androidTestImplementation("androidx.test.ext:junit:1.1.5")
