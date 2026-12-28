@@ -32,6 +32,7 @@ const { createPiiCrypto, parseSettings, keyIdOf } = require('../lib/pii-crypto')
 const { verifyCopies } = require('../lib/pii-copies');
 const { countByKey, reencrypt, retire } = require('../scripts/reencrypt-pii');
 const { changeLookupKey } = require('../scripts/change-pii-lookup-key');
+const { backupTo } = require('../lib/pii-maintenance');
 const { startServer } = require('./helpers/spawn-server');
 const { insertRow } = require('./helpers/pii-rows');
 const { CODE, post } = require('./helpers/otp');
@@ -111,6 +112,20 @@ after(async () => {
   await admin.query(`DROP DATABASE IF EXISTS \`${NAME}\``);
   await admin.end();
   fs.rmSync(backups, { recursive: true, force: true });
+});
+
+test('two backups directly after each other; an existing file is never overwritten', async (t) => {
+  const dir = path.join(backups, 'twice');
+  // 1 ms apart, in the same second.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 2, 3, 4, 5, 6) });
+  const first = await backupTo(config, dir, 'test');
+  assert.equal(path.basename(first), 'mysql-pre-test-20260102-030405-006.sql.gz');
+  const content = fs.readFileSync(first);
+  await assert.rejects(backupTo(config, dir, 'test'), /already exists/);
+  t.mock.timers.tick(1);
+  const second = await backupTo(config, dir, 'test');
+  assert.deepEqual(fs.readdirSync(dir), [first, second].map((f) => path.basename(f)));
+  assert.deepEqual(fs.readFileSync(first), content);
 });
 
 // ann: email, name, phone, picture. 20 users: email, name. The workspace, invite, escalation.

@@ -62,6 +62,16 @@ async function locked(db, tables, work, { atomic = false } = {}) {
   }
 }
 
+// A new dump in `dir`. The name has milliseconds, so that two runs in the same second don't
+// get the same one. An existing file is never overwritten: backupDatabase() refuses.
+async function backupTo(config, dir, label) {
+  const [, day, time, ms] = /^(.{10})T(.{8})\.(\d+)Z$/.exec(new Date().toISOString());
+  const file = path.join(dir, `mysql-pre-${label}-${day.replace(/-/g, '')}-${time.replace(/:/g, '')}-${ms}.sql.gz`);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  await require('../scripts/backup-mysql').backupDatabase(config, file);
+  return file;
+}
+
 // Opens the database for a script and closes it again.
 //   work({ db, pool, name, stopped, backup })  returns the exit code
 // db: one connection, so that every other one is somebody else's. pool: the usual handle.
@@ -85,11 +95,8 @@ async function withDatabase(args, backupLabel, work) {
       stopped: () => stop,
       backup: async () => {
         const dir = path.resolve(args['backup-dir'] || process.env.BACKUP_DIR || path.join(__dirname, '..', '..', 'backups'));
-        const file = path.join(dir, `mysql-pre-${backupLabel}-${new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15)}.sql.gz`);
         console.log('Backing up the database...');
-        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-        await require('../scripts/backup-mysql').backupDatabase(config, file);
-        console.log(`Backup: ${file}`);
+        console.log(`Backup: ${await backupTo(config, dir, backupLabel)}`);
       },
     });
   } finally {
@@ -109,4 +116,4 @@ function runScript(main, again) {
     });
 }
 
-module.exports = { Stop, parseArgs, otherConnections, requireAlone, requireRight, locked, withDatabase, runScript };
+module.exports = { Stop, parseArgs, otherConnections, requireAlone, requireRight, locked, backupTo, withDatabase, runScript };
