@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const path = require('path');
-const { createPiiCrypto, parseSettings } = require('../lib/pii-crypto');
+const { createPiiCrypto, parseSettings, fileKeyIdOf } = require('../lib/pii-crypto');
 const { generate } = require('../scripts/generate-pii-keys');
 const { TEST_ONLY_KEYS } = require('./helpers/pii-test-keys');
 
@@ -86,6 +86,31 @@ test('lookup codes: stable, normalised as at sign-in, separate per type and key'
   for (const [v, type] of [['', 'email'], ['  ', 'email'], ['98abc00000001', 'phone'], ['12', 'phone'], [5, 'email'], ['x', 'name'], ['x', 'toString']]) {
     assert.throws(() => pii.lookup(v, type), code('PII_BAD_INPUT'));
   }
+});
+
+test('files: round trip; bound to the ID, the column and the key; damage is found', () => {
+  const id = 'photo-1', CONTEXT = 'field_visit_photos.file';
+  for (const bytes of [Buffer.alloc(0), crypto.randomBytes(100000)]) assert.ok(pii.decryptBytes(pii.encryptBytes(bytes, CONTEXT, id), CONTEXT, id).equals(bytes));
+  const file = pii.encryptBytes(Buffer.from('picture'), CONTEXT, id);
+  assert.equal(file.subarray(0, 18).toString(), 'beamos-file:v1:k1\n');
+  assert.equal(fileKeyIdOf(file), 'k1');
+  assert.ok(!file.equals(pii.encryptBytes(Buffer.from('picture'), CONTEXT, id)));
+  const both = make(`k1:${b64(K1)},k2:${b64(K2)}`, 'k2', b64(LK));
+  assert.equal(fileKeyIdOf(both.encryptBytes(Buffer.from('x'), CONTEXT, id)), 'k2');
+  assert.equal(both.decryptBytes(file, CONTEXT, id).toString(), 'picture');
+  assert.throws(() => pii.decryptBytes(file, CONTEXT, 'photo-2'), code('PII_DECRYPT_FAILED'));
+  assert.throws(() => pii.decryptBytes(file, CTX, id), code('PII_DECRYPT_FAILED'));
+  // Another key ID with the same key, and every changed or missing byte.
+  assert.throws(() => make(`k3:${b64(K1)}`, 'k3', b64(LK)).decryptBytes(Buffer.from(file.toString('latin1').replace('k1', 'k3'), 'latin1'), CONTEXT, id), code('PII_DECRYPT_FAILED'));
+  assert.throws(() => make(`k2:${b64(K2)}`, 'k2', b64(LK)).decryptBytes(file, CONTEXT, id), code('PII_UNKNOWN_KEY'));
+  for (let i = 0; i < file.length; i++) {
+    const bad = Buffer.from(file);
+    bad[i] ^= 1;
+    assert.throws(() => pii.decryptBytes(bad, CONTEXT, id), { name: 'PiiCryptoError' });
+    assert.throws(() => pii.decryptBytes(file.subarray(0, i), CONTEXT, id), { name: 'PiiCryptoError' });
+  }
+  assert.throws(() => pii.encryptBytes('text', CONTEXT, id), code('PII_BAD_INPUT'));
+  assert.throws(() => pii.encryptBytes(file, CONTEXT, ''), code('PII_BAD_INPUT'));
 });
 
 test('settings: hex and base64 are the same key; none set = refused', () => {

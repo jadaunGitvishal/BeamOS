@@ -26,6 +26,7 @@ const EMAIL = 'VARCHAR(1500)';   // 255 characters -> 1434
 // required: every row has a value (NOT NULL).
 // verbatim: saved whatever it is, also the text shown for an unreadable value (audit entries).
 // silent: shown as no value when it can't be read (a picture's address isn't shown as text).
+// number: a number for the code that saves and reads it; null when it can't be read.
 const FIELDS = {
   users: {
     email: { enc: EMAIL, max: 255, lookup: 'email', unique: true, required: true },
@@ -48,6 +49,14 @@ const FIELDS = {
     details: { enc: 'MEDIUMTEXT', maxBytes: 65535, verbatim: true },   // -> 87,454
     ip_address: { enc: 'VARCHAR(320)', max: 45, verbatim: true },   // -> 314
   },
+  // Where a technician was. The pictures themselves: lib/photo-files.js.
+  field_visit_photos: {
+    latitude: { enc: 'VARCHAR(255)', max: 32, number: true, silent: true },
+    longitude: { enc: 'VARCHAR(255)', max: 32, number: true, silent: true },
+    gps_accuracy_meters: { enc: 'VARCHAR(255)', max: 32, number: true, silent: true },
+    place_name: { enc: EMAIL, max: 255 },
+  },
+  player_debug_logs: { ip: { enc: 'VARCHAR(320)', max: 45, verbatim: true } },
 };
 
 const encOf = (column) => `${column}_enc`;
@@ -79,6 +88,9 @@ function asText(value) {
   return typeof value === 'string' ? value.toWellFormed() : value;
 }
 
+// The number in the text of a `number` column, or null when it isn't one.
+const numberOf = (text) => (text.trim() !== '' && Number.isFinite(Number(text)) ? Number(text) : null);
+
 // A value that can't be saved: a 400 whose message can be shown. It never contains the value.
 class PiiValueError extends Error {
   constructor(code, message) {
@@ -98,6 +110,7 @@ function requireSavable(column, field, value) {
   if (max ? value.length > max && [...value].length > max : Buffer.byteLength(value) > maxBytes) {
     throw new PiiValueError('PII_TOO_LONG', `${column} is too long (at most ${max ? `${max} characters` : `${maxBytes} bytes`})`);
   }
+  if (field.number && numberOf(value) === null) throw new PiiValueError('PII_NOT_A_NUMBER', `${column} must be a number`);
 }
 
 // The columns and values for one INSERT or UPDATE:
@@ -149,4 +162,4 @@ function logReason(err) {
   return typeof l === 'string' ? l.split('\n')[0] : maskEmailsIn((l && l.message) || l).replace(/\+?\d[\d ()-]{6,}\d/g, maskPhone);
 }
 
-module.exports = { UNAVAILABLE, FIELDS, asText, encOf, lookupOf, contextOf, copyColumns, copyIndexes, write, withoutCopies, loggable, logReason };
+module.exports = { UNAVAILABLE, FIELDS, asText, numberOf, encOf, lookupOf, contextOf, copyColumns, copyIndexes, write, withoutCopies, loggable, logReason };

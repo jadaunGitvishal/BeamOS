@@ -15,11 +15,14 @@ const router = express.Router();
 const { db } = require('../db/database');
 const { requireAuth, requireSuperAdmin } = require('../middleware/auth');
 const { asyncHandler } = require('../lib/async-handler');
+const { write, logReason } = require('../lib/pii-fields');
+const { pick, open } = require('../lib/pii-read');
 
 // Hard caps on string lengths so an unauth caller can't fill the DB with a
 // single 10MB request. The client itself only sends bounded data, but we
 // don't trust that on a public endpoint.
 const MAX_DEVICE_ID = 64;
+const MAX_IP = 45;
 const MAX_UA = 500;
 const MAX_URL = 2000;
 const MAX_FP = 64;
@@ -44,12 +47,6 @@ function clampJson(obj, max) {
   }
 }
 
-const insertStmt = db.prepare(`
-  INSERT INTO player_debug_logs
-    (device_id, ip, user_agent, url, error_fingerprint, error_data, context)
-  VALUES (?, ?, ?, ?, ?, ?, ?)
-`);
-
 const countStmt = db.prepare('SELECT COUNT(*) AS n FROM player_debug_logs');
 // MySQL rejects DELETE ... WHERE id IN (SELECT id FROM same_table ...) (ER_UPDATE_TABLE_USED);
 // the derived-table wrap works around it (matches the pattern used elsewhere in this migration).
@@ -68,7 +65,12 @@ router.post('/', asyncHandler(async (req, res) => {
     const errors = clampJson(body.errors, MAX_ERROR_DATA);
     const context = clampJson(body.context, MAX_CONTEXT);
 
-    await insertStmt.run(deviceId, req.ip, userAgent, url, fingerprint, errors, context);
+    const w = write('player_debug_logs', { ip: clamp(req.ip, MAX_IP) });
+    await db.prepare(`
+      INSERT INTO player_debug_logs
+        (device_id, ${w.columns}, user_agent, url, error_fingerprint, error_data, context)
+      VALUES (?, ${w.marks}, ?, ?, ?, ?, ?)
+    `).run(deviceId, ...w.values, userAgent, url, fingerprint, errors, context);
 
     // FIFO cap. Prune the oldest PRUNE_BATCH rows when we cross ROW_CAP.
     // Done synchronously on insert so the cap is never far exceeded; cost is
@@ -81,7 +83,7 @@ router.post('/', asyncHandler(async (req, res) => {
 
     res.status(204).end();
   } catch (e) {
-    console.error('[player-debug] insert failed:', e.message);
+    console.error('[player-debug] insert failed:', logReason(e));
     res.status(500).json({ error: 'insert failed' });
   }
 }));
@@ -117,11 +119,11 @@ router.get('/list', requireAuth, requireSuperAdmin, asyncHandler(async (req, res
   const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : '';
 
   const total = (await db.prepare(`SELECT COUNT(*) AS n FROM player_debug_logs ${whereSql}`).get(...params)).n;
-  const rows = await db.prepare(`
-    SELECT id, device_id, ip, user_agent, url, error_fingerprint, error_data, context, created_at
+  const rows = open(await db.prepare(`
+    SELECT id, device_id, ${pick('player_debug_logs', '', ['ip'])}, user_agent, url, error_fingerprint, error_data, context, created_at
     FROM player_debug_logs ${whereSql}
     ORDER BY id DESC LIMIT ? OFFSET ?
-  `).all(...params, limit, offset);
+  `).all(...params, limit, offset));
 
   res.json({ total, page, limit, rows });
 }));

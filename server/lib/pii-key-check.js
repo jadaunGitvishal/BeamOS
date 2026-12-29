@@ -12,9 +12,12 @@
 //      all checks match  -> record keys seen for the first time, start
 //      anything else     -> throw (server.js doesn't start)
 //
+// 3. The photo folder has no readable picture any more (refuseReadablePhotos).
+//
 // Runs in boot(), before the server listens. Missing settings: lib/pii-crypto.js.
 
 const { readableColumns } = require('./pii-copies');
+const { listFiles } = require('./photo-files');
 
 const LOCK = 'pii_keys';
 const CONTEXT = 'pii_key_checks.check_value';
@@ -45,11 +48,21 @@ function verify(pii, rows) {
 async function refuseReadableColumns(db) {
   const left = Object.entries(await readableColumns(db)).flatMap(([table, columns]) => columns.map((c) => `${table}.${c}`));
   if (!left.length) return;
+  throw refuse(`this database still has readable personal data (columns ${left.join(', ')}). ${await steps(db)}`);
+}
+
+// Photos of field visits: lib/photo-files.js. Read-only.
+async function refuseReadablePhotos(db) {
+  const { readable } = await listFiles();
+  if (!readable.length) return;
+  throw refuse(`the folder field-visit-photos still has ${readable.length} readable photo file(s). ${await steps(db)}`);
+}
+
+async function steps(db) {
   const { name } = await db.prepare('SELECT DATABASE() AS name').get();
-  throw refuse(`this database still has readable personal data (columns ${left.join(', ')}). `
-    + 'Stop every BeamOS server that uses it, then run in server/, in this order: '
+  return 'Stop every BeamOS server that uses it, then run in server/, in this order: '
     + '1. "node scripts/encrypt-existing-pii.js --apply"  2. "node scripts/verify-pii-copies.js"  '
-    + `3. "node scripts/remove-readable-pii.js --apply --database=${name}"`);
+    + `3. "node scripts/remove-readable-pii.js --apply --database=${name}"`;
 }
 
 // preparing: for encrypt-existing-pii.js, which works on a database with readable columns.
@@ -95,4 +108,4 @@ async function requireVerifiedKeys(db, { pii = require('./pii-crypto').piiCrypto
   return { pii, recorded: true };
 }
 
-module.exports = { refuseReadableColumns, checkPiiKeys, requireRecordedKeys, requireVerifiedKeys };
+module.exports = { refuseReadableColumns, refuseReadablePhotos, checkPiiKeys, requireRecordedKeys, requireVerifiedKeys };

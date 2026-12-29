@@ -7,6 +7,8 @@
 //   decrypt(stored, 'users.phone') -> the value, with the key named in it
 //   lookup(value, 'email')         -> a code that is the same for the same email or phone,
 //                                     to find or compare a value without decrypting
+//   encryptBytes(bytes, 'table.column', id), decryptBytes(...)   the same for a whole file,
+//                                     bound to its ID (lib/photo-files.js)
 //
 // null stays null. Nothing else that goes wrong is ever returned as a value: a wrong key,
 // damaged data or a value moved to another column throws a PiiCryptoError with a `code`.
@@ -22,6 +24,9 @@ const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const KEY_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const CONTEXT = /^[a-z0-9_]+\.[a-z0-9_]+$/;
+// An encrypted file: "beamos-file:v1:<keyId>\n", then IV, tag and data.
+const FILE_START = `beamos-file:${VERSION}:`;
+const FILE_START_MAX = FILE_START.length + 32 + 1;
 
 class PiiCryptoError extends Error {
   constructor(code, message) {
@@ -101,6 +106,14 @@ function keyIdOf(stored) {
   return version === VERSION && data !== undefined && KEY_ID.test(keyId) ? keyId : null;
 }
 
+// The same for an encrypted file, from its first bytes (at least FILE_START_MAX, or all of it).
+function fileKeyIdOf(bytes) {
+  const start = bytes.subarray(0, FILE_START_MAX).toString('latin1');
+  const end = start.indexOf('\n');
+  const keyId = start.slice(FILE_START.length, Math.max(end, 0));
+  return start.startsWith(FILE_START) && end > 0 && KEY_ID.test(keyId) ? keyId : null;
+}
+
 // parsed: what parseSettings returned.
 function createPiiCrypto(parsed) {
   const checkContext = (context) => {
@@ -150,6 +163,40 @@ function createPiiCrypto(parsed) {
     }
   }
 
+  // Files. The ID comes last, so this is unambiguous too, and it differs from every aad() above:
+  // a file never decrypts as a value, or as the file of another ID.
+  const fileAad = (keyId, context, id) => {
+    checkContext(context);
+    if (typeof id !== 'string' || !id || !id.isWellFormed()) fail('PII_BAD_INPUT', 'a file needs an ID');
+    return Buffer.from(`file:${VERSION}:${keyId}:${context}:${id}`, 'utf8');
+  };
+
+  function encryptBytes(bytes, context, id) {
+    if (!Buffer.isBuffer(bytes)) fail('PII_BAD_INPUT', 'a file must be a Buffer');
+    const keyId = parsed.activeKeyId, iv = crypto.randomBytes(IV_BYTES);
+    const cipher = crypto.createCipheriv('aes-256-gcm', parsed.keys.get(keyId), iv, { authTagLength: TAG_BYTES });
+    cipher.setAAD(fileAad(keyId, context, id));
+    const data = [cipher.update(bytes), cipher.final()];
+    return Buffer.concat([Buffer.from(`${FILE_START}${keyId}\n`), iv, cipher.getAuthTag(), ...data]);
+  }
+
+  function decryptBytes(stored, context, id) {
+    const keyId = fileKeyIdOf(stored);
+    if (keyId === null) fail('PII_MALFORMED', `not an encrypted file (${context})`);
+    const key = parsed.keys.get(keyId);
+    if (!key) fail('PII_UNKNOWN_KEY', `no key with ID "${keyId}" in PII_ENCRYPTION_KEYS (${context})`);
+    const body = stored.subarray(FILE_START.length + keyId.length + 1), at = IV_BYTES + TAG_BYTES;
+    if (body.length < at) fail('PII_MALFORMED', `damaged encrypted file (${context})`);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, body.subarray(0, IV_BYTES), { authTagLength: TAG_BYTES });
+    decipher.setAAD(fileAad(keyId, context, id));
+    decipher.setAuthTag(body.subarray(IV_BYTES, at));
+    try {
+      return Buffer.concat([decipher.update(body.subarray(at)), decipher.final()]);
+    } catch (_) {
+      return fail('PII_DECRYPT_FAILED', `cannot decrypt (${context}): wrong key, damaged data, or the file of another ID`);
+    }
+  }
+
   const code = (type, text) => crypto.createHmac('sha256', parsed.lookupKey).update(`${VERSION}:${type}:${text}`, 'utf8').digest('hex');
 
   function lookup(value, type) {
@@ -165,6 +212,8 @@ function createPiiCrypto(parsed) {
     encrypt,
     decrypt,
     lookup,
+    encryptBytes,
+    decryptBytes,
     // For lib/pii-key-check.js.
     keyIds: [...parsed.keys.keys()],
     activeKeyId: parsed.activeKeyId,
@@ -209,6 +258,8 @@ module.exports = {
   piiCrypto,
   withNewLookupKey,
   keyIdOf,
+  fileKeyIdOf,
+  FILE_START_MAX,
   createPiiCrypto,
   parseSettings,
   PiiCryptoError,

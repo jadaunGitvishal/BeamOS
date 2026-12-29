@@ -14,6 +14,8 @@ const READABLE = {
   ticket_escalations: 'ADD COLUMN recipient_email VARCHAR(500) NOT NULL',
   warranty_alerts: 'ADD COLUMN recipient_email VARCHAR(500) NOT NULL',
   activity_log: 'ADD COLUMN details TEXT, ADD COLUMN ip_address VARCHAR(45)',
+  field_visit_photos: 'ADD COLUMN latitude DOUBLE, ADD COLUMN longitude DOUBLE, ADD COLUMN gps_accuracy_meters DOUBLE, ADD COLUMN place_name VARCHAR(255)',
+  player_debug_logs: 'ADD COLUMN ip VARCHAR(45)',
 };
 
 // exec(sql): the tables must be empty. tables: only these.
