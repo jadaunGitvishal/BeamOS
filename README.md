@@ -145,6 +145,27 @@ Schema is applied automatically on first boot — no manual migration commands.
 | `SSL_CERT` | Path to SSL certificate | server/certs/cert.pem |
 | `SSL_KEY` | Path to SSL private key | server/certs/key.pem |
 
+### Port already in use
+
+If another program holds the port, BeamOS stops before it touches the database. It shows the
+process, whether that process is another BeamOS server, and what you can do. It never stops the
+other process itself.
+
+- **BeamOS is already running:** use that server, or press `Ctrl+C` in its terminal.
+- **You can't find its terminal:** `npm run dev` runs a watcher (`node --watch`) that starts the
+  server again after a file change. Stop the watcher, not only the server. The message shows its
+  process ID: `taskkill /PID <id> /T /F` on Windows, `kill <id>` on Linux and macOS.
+- **You need both servers:** start this one on another port:
+  - PowerShell: `$env:PORT=5002; npm start`
+  - Command Prompt: `set "PORT=5002" && npm start`
+  - Linux and macOS: `PORT=5002 npm start`
+- **The port is not allowed (`EACCES`):** on Windows the port can be reserved, often for Hyper-V,
+  WSL or Docker. `netsh interface ipv4 show excludedportrange protocol=tcp` lists these ports. On
+  Linux, ports below 1024 need special rights: use a higher port behind Nginx.
+
+With SSL certificates, BeamOS needs two ports: `HTTPS_PORT` for the server and `PORT` for the
+redirect.
+
 ## Optional Integrations
 
 All integrations are optional. The app works fully without any of them.

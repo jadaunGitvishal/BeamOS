@@ -13,6 +13,7 @@ const VERSION = require("./version");
 const { asyncHandler } = require("./lib/async-handler");
 const { loggable } = require("./lib/pii-fields");
 const { pathForLog } = require("./lib/mask");
+const portConflict = require("./lib/port-conflict");
 
 // #114: last-resort crash safety net. A constraint violation (e.g. an FK write) inside
 // a socket.io handler with no local try/catch propagates to uncaughtException; Node's
@@ -938,7 +939,7 @@ app.use(
 // fire-and-forget, so the response went out before the row was written), flush buffered
 // status rows, then drain + close the MySQL pool. Capped at the audit drain + 5s.
 let _shuttingDown = false;
-async function gracefulShutdown(sig) {
+async function gracefulShutdown(sig, exitCode = 0) {
   if (_shuttingDown) return;
   _shuttingDown = true;
   console.log(`[shutdown] ${sig} — flushing + closing DB pool`);
@@ -966,10 +967,44 @@ async function gracefulShutdown(sig) {
   try {
     await require("./db/database").db.close();
   } catch (_) {}
-  process.exit(0);
+  process.exit(exitCode);
 }
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
 process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+
+// The ports this server opens. With SSL the main server uses HTTPS_PORT, and PORT only
+// redirects to it.
+const listenPort = hasSsl ? config.httpsPort : config.port;
+const portsToOpen = hasSsl
+  ? [{ port: config.httpsPort, setting: "HTTPS_PORT" }, { port: config.port, setting: "PORT" }]
+  : [{ port: config.port, setting: "PORT" }];
+
+// A port that is taken, or not allowed, stops the start before the database is touched and
+// before any service runs.
+async function stopIfPortTaken() {
+  for (const { port, setting } of portsToOpen) {
+    if (!/^\d+$/.test(String(port))) continue; // a pipe or socket name: listen() reports it
+    const err = await portConflict.findPortProblem(Number(port), {
+      onRetry: (e) => console.log(`[boot] port ${port} (${setting}): ${e.code}, trying again for 2 seconds`),
+    });
+    if (!err) continue;
+    const message = await portConflict.explainPortProblem(err, { port, setting });
+    await new Promise((r) => process.stderr.write(message, r));
+    process.exit(1);
+  }
+}
+
+// The same problem at the real start: the port was taken after the check. Services already
+// run, so this goes through the normal shutdown. Any other error stays an uncaught exception.
+function handleListenError(httpServer, port, setting) {
+  httpServer.on("error", (err) => {
+    if (!portConflict.isPortProblem(err)) throw err;
+    portConflict
+      .explainPortProblem(err, { port, setting })
+      .then((message) => console.error(message))
+      .finally(() => gracefulShutdown(`port ${port} not available`, 1));
+  });
+}
 
 // Everything below registers WebSocket handlers, the remaining routes, starts background
 // services, and opens the listening socket. All of it is deferred inside boot() until AFTER
@@ -997,6 +1032,7 @@ async function boot() {
   // Missing or bad PII_* settings stop the start before the database is touched; wrong keys,
   // right after the schema is ready.
   const pii = require("./lib/pii-crypto").piiCrypto();
+  await stopIfPortTaken();
   const { db, initDb } = require("./db/database");
   await initDb();
   await require("./lib/pii-key-check").checkPiiKeys(db, pii);
@@ -1280,9 +1316,9 @@ async function boot() {
     res.status(err.status || 500).json(body);
   });
 
-  const listenPort = hasSsl ? config.httpsPort : config.port;
   const protocol = hasSsl ? "https" : "http";
 
+  handleListenError(server, listenPort, portsToOpen[0].setting);
   server.listen(listenPort, "0.0.0.0", () => {
     console.log(`[boot] listening on :${listenPort} (${Math.round(performance.now())}ms since start)`);
     // Video thumbnails/duration need ffmpeg + ffprobe on PATH: warn clearly if missing.
@@ -1314,7 +1350,9 @@ async function boot() {
         `localhost:${config.httpsPort}`;
       res.redirect(301, `https://${host}${req.url}`);
     });
-    http.createServer(redirectApp).listen(config.port, "0.0.0.0", () => {
+    const redirectServer = http.createServer(redirectApp);
+    handleListenError(redirectServer, config.port, "PORT");
+    redirectServer.listen(config.port, "0.0.0.0", () => {
       console.log(
         `  HTTP redirect: http://localhost:${config.port} → https://localhost:${config.httpsPort}\n`,
       );
