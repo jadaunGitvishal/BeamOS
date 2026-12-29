@@ -35,7 +35,7 @@ const U = Object.fromEntries(USERS.map((k) => [k, id(k)]));
 const OWNER = id('owner'); // owns the org; never connects
 const userIds = [OWNER, ...USERS.map((k) => U[k])];
 
-test.before(async () => {
+async function insertFixtures() {
   const run = (sql, ...p) => db.prepare(sql).run(...p);
   for (const uid of userIds) {
     const role = uid === U['u-platadmin'] ? 'platform_admin' : 'user';
@@ -49,7 +49,7 @@ test.before(async () => {
   await run(wm, ID.ws, U['u-viewer'], 'workspace_viewer');
   await run('INSERT INTO devices (id, workspace_id) VALUES (?, ?)', ID.devOnline, ID.ws);
   await run('INSERT INTO devices (id, workspace_id) VALUES (?, ?)', ID.devOffline, ID.ws);
-});
+}
 
 const { generateToken } = require('../middleware/auth');
 const heartbeat = require('../services/heartbeat');
@@ -79,7 +79,10 @@ function connectDashboard(userId) {
   });
 }
 
+// One setup step: node:test starts several top-level before() hooks at the same time, and
+// the users must exist before they connect.
 test.before(async () => {
+  await insertFixtures();
   httpServer = http.createServer();
   io = new Server(httpServer);
   setupDashboardSocket(io);
