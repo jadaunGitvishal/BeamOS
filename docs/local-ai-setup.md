@@ -14,26 +14,32 @@ This guide sets up a fully **local, free** stack:
 Prefer the cloud? Skip to [Using OpenAI instead](#using-openai-instead).
 
 > [!IMPORTANT]
-> To use **localhost / LAN** AI endpoints, your instance must run with
-> **`SELF_HOSTED=true`**. ScreenTinker blocks private/internal addresses for the
-> AI endpoints (SSRF protection) unless it is in self-hosted mode. See
-> [Enable self-hosted mode](#1-enable-self-hosted-mode).
+> BeamOS blocks private and internal addresses for the AI endpoints. To use a
+> **localhost / LAN** AI server, list its host in **`AI_ALLOWED_PRIVATE_HOSTS`**.
+> See [Allow your local AI server](#1-allow-your-local-ai-server).
 
 ---
 
-## 1. Enable self-hosted mode
+## 1. Allow your local AI server
 
-The AI endpoint config is gated by an SSRF guard. On a self-hosted box this guard
-is relaxed so you can point at `localhost`. Set the env var:
+Set the environment variable to the hosts you use in the AI settings, as `host` or
+`host:port`, separated by commas:
 
 ```bash
 # systemd: drop-in (recommended)
 sudo mkdir -p /etc/systemd/system/screentinker.service.d
-printf '[Service]\nEnvironment=SELF_HOSTED=true\n' | sudo tee /etc/systemd/system/screentinker.service.d/selfhosted.conf
+printf '[Service]\nEnvironment=AI_ALLOWED_PRIVATE_HOSTS=localhost:11434,localhost:7860\n' | sudo tee /etc/systemd/system/screentinker.service.d/local-ai.conf
 sudo systemctl daemon-reload && sudo systemctl restart screentinker
 ```
 
-(Or `SELF_HOSTED=true npm start` for a manual run.)
+- Write the host exactly as in the AI settings: `localhost` and `127.0.0.1` are
+  different entries.
+- Give the port when you can. Without one, every port of that host is allowed.
+- The setting applies to all workspaces of the instance. It is empty by default, and
+  public providers don't need it.
+- Link-local addresses (`169.254.0.0/16`, `fe80::/10`) and the cloud metadata services
+  are never allowed, also when they are listed.
+- `SELF_HOSTED` no longer has an effect on AI endpoints.
 
 ---
 
@@ -154,7 +160,14 @@ No local hardware? Use the cloud (you pay OpenAI directly):
 
 If your **text** endpoint is local (no key) but **images** are OpenAI, put the
 OpenAI key in the separate **Image API key** field. When that field is blank, the
-image endpoint reuses the main API key.
+image endpoint reuses the main API key, but only when both endpoints have the same
+address (scheme, host and port).
+
+A saved key belongs to the address it was saved for. When you change the endpoint
+address, BeamOS removes the saved key, and you enter the key for the new address.
+**Load models** works the same way: it uses the saved key only for the saved address.
+
+BeamOS doesn't follow redirects. Enter the endpoint's final address.
 
 ---
 
@@ -167,8 +180,9 @@ image endpoint reuses the main API key.
 - **Wrong/slow device:** if generation is CPU-slow, the tool picked the wrong
   Vulkan device. Check the startup log's device list and set `--backend vulkanN`
   (sd.cpp) accordingly; Ollama honours `GGML_VK_VISIBLE_DEVICES`.
-- **`Endpoint URL not allowed`** when saving AI settings → the instance is not in
-  self-hosted mode. See [step 1](#1-enable-self-hosted-mode).
+- **`Endpoint URL not allowed`** when saving AI settings → the address is private or
+  internal, and its host is not in `AI_ALLOWED_PRIVATE_HOSTS`. See
+  [step 1](#1-allow-your-local-ai-server).
 - **Images time out** → a cold or under-powered model. Try a smaller checkpoint
   (e.g. SD 1.5) or fewer steps; first request also pays the model-load cost.
 - **Publishing a sign with images** embeds the generated images in the widget,

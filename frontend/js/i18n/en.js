@@ -995,9 +995,9 @@ export default {
   "designer.ai.image_model_ph":
     "optional — e.g. dall-e-3; blank for sd.cpp / ComfyUI",
   "designer.ai.image_api_key": "Image API key (optional)",
-  "designer.ai.image_key_ph": "blank = reuse the key above",
+  "designer.ai.image_key_ph": "blank = reuse the key above (same address only)",
   "designer.ai.image_key_hint":
-    "Only if your image provider needs a different key than your text endpoint (e.g. local LLM + OpenAI images). Blank reuses the key above; local sd.cpp / ComfyUI need none.",
+    "Only if your image provider needs a different key than your text endpoint (e.g. local LLM + OpenAI images). Blank reuses the key above when both endpoints have the same address; local sd.cpp / ComfyUI need none.",
   "designer.ai.failed": "Generation failed",
   "designer.ai.need_prompt": "Enter a prompt first",
   "designer.ai.settings_title": "AI design settings",
@@ -1016,6 +1016,8 @@ export default {
   "designer.ai.key_hint":
     "Stored encrypted, server-side. Local endpoints (Ollama) usually need no key.",
   "designer.ai.saved": "AI settings saved",
+  "designer.ai.key_removed":
+    "AI settings saved. The endpoint address changed, so the saved API key was removed. Enter the key for the new address.",
   "designer.ai.save_failed": "Could not save AI settings",
   "designer.help_tip":
     "Create custom signage with live elements: clocks, weather, RSS tickers, countdowns, QR codes. Publish as a widget or export as PNG.",

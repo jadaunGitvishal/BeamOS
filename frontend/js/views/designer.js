@@ -412,8 +412,9 @@ async function openAiSettings() {
     const imgKey = overlay.querySelector('#aiImageKey').value;
     if (imgKey) data.image_api_key = imgKey;
     try {
-      await api.aiSaveSettings(data);
-      showToast(t('designer.ai.saved'), 'success');
+      const saved = await api.aiSaveSettings(data);
+      if (saved.key_removed || saved.image_key_removed) showToast(t('designer.ai.key_removed'), 'info', 8000);
+      else showToast(t('designer.ai.saved'), 'success');
       close();
     } catch (e2) {
       errEl.textContent = (e2 && e2.message) || t('designer.ai.save_failed');

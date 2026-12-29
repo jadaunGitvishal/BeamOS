@@ -1,4 +1,5 @@
 const path = require("path");
+const { parseAllowedHosts } = require("./lib/guarded-fetch");
 
 // Data locations. Everything defaults to the in-repo layout, so existing installs
 // (including production) are byte-for-byte unchanged when these are unset. Set
@@ -286,6 +287,10 @@ module.exports = {
   // access in the org's workspaces (lib/tenancy.js) plus field-visit logging -
   // org_admin would hand every provisioned employee admin over the whole org.
   scimDefaultOrgRole: process.env.SCIM_DEFAULT_ORG_ROLE || "field_technician",
+  // Hosts on a private network that the AI settings may use, for a local AI server
+  // (lib/guarded-fetch.js). Empty = public addresses only.
+  aiAllowedPrivateHosts: parseAllowedHosts(process.env.AI_ALLOWED_PRIVATE_HOSTS, (n) =>
+    console.warn(`[config] AI_ALLOWED_PRIVATE_HOSTS: entry ${n} is not a host or host:port, ignored`)),
   // Self-hosted mode: if true, first user gets enterprise plan and no billing
   // selfHosted: process.env.SELF_HOSTED === "true",
   selfHosted: true, // Permanently hardcoded for BeamOS - not dependent on env var

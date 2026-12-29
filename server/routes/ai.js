@@ -13,25 +13,28 @@ const { encrypt, decrypt } = require('../lib/secretbox');
 const { generateImage } = require('../lib/image-gen');
 const { logActivity, getClientIp } = require('../services/activity');
 const { asyncHandler } = require('../lib/async-handler');
+const { guardedFetch, targetAllowed, urlAllowed, sameOrigin, OutboundError } = require('../lib/guarded-fetch');
 
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
 const isWorkspaceAdmin = (req) => req.isPlatformAdmin || can(req, 'ai.settings');
 const canEdit = (req) => req.isPlatformAdmin || can(req, 'ai.generate');
 
-// SSRF guard. Self-hosted instances may point at localhost/LAN (the whole point);
-// the hosted instance must not let a tenant admin reach the host's private network.
-function endpointAllowed(rawUrl) {
-  let u;
-  try { u = new URL(rawUrl); } catch { return false; }
-  if (!/^https?:$/.test(u.protocol)) return false;
-  if (config.selfHosted) return true;
-  const h = u.hostname.toLowerCase();
-  if (h === 'localhost' || h === '0.0.0.0' || h === '::1' || h.endsWith('.local')) return false;
-  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) return false;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return false;
-  if (/^(fc|fd)/.test(h)) return false; // IPv6 ULA
-  return true;
+// Workspace admins choose the endpoint, so it must not reach the server's own network
+// (lib/guarded-fetch.js). A local AI server is allowed by listing its host in
+// AI_ALLOWED_PRIVATE_HOSTS. This checks the spelling; every request also checks the
+// address the name resolves to.
+const endpointAllowed = (rawUrl) => urlAllowed(rawUrl, config.aiAllowedPrivateHosts);
+const NOT_ALLOWED = 'Endpoint URL not allowed. Private and internal addresses are blocked unless the server administrator lists the host in AI_ALLOWED_PRIVATE_HOSTS.';
+
+// Error texts never repeat what the endpoint answered: only the status and what to check.
+function statusText(status) {
+  if (status === 401 || status === 403) return `Endpoint error ${status}: the API key was refused. If the endpoint address changed, enter the key again.`;
+  if (status === 404) return `Endpoint error ${status}: not found. Check the endpoint address and the model.`;
+  if (status === 429) return `Endpoint error ${status}: too many requests or no credit left at the provider.`;
+  if (status >= 300 && status < 400) return `Endpoint error ${status}: the endpoint redirects to another address. Enter the final address.`;
+  return `Endpoint error ${status}`;
 }
+const reasonText = (e) => (e instanceof OutboundError ? e.message : 'unexpected error');
 
 function designSystemPrompt(imagesAvailable) {
   const imgLine = imagesAvailable ? '\n{"type":"image","image_prompt":"DESCRIPTION","x":N,"y":N,"width":N,"height":N}' : '';
@@ -180,15 +183,20 @@ router.put('/settings', asyncHandler(async (req, res) => {
   const image_base_url = String(req.body && req.body.image_base_url || '').trim().replace(/\/+$/, '');
   const image_model = String(req.body && req.body.image_model || '').trim();
   const image_provider = ['comfyui', 'openai', 'sdcpp'].includes(req.body && req.body.image_provider) ? req.body.image_provider : null;
-  if (base_url && !endpointAllowed(base_url)) return res.status(400).json({ error: 'Endpoint URL not allowed (private/internal addresses are blocked on this instance).' });
-  if (image_base_url && !endpointAllowed(image_base_url)) return res.status(400).json({ error: 'Image endpoint URL not allowed.' });
+  const allowed = config.aiAllowedPrivateHosts;
+  if (base_url && !(await targetAllowed(base_url, allowed))) return res.status(400).json({ error: NOT_ALLOWED });
+  if (image_base_url && !(await targetAllowed(image_base_url, allowed))) return res.status(400).json({ error: `Image: ${NOT_ALLOWED}` });
 
-  const existing = await db.prepare('SELECT api_key_enc, image_api_key_enc FROM ai_settings WHERE workspace_id = ?').get(req.workspaceId);
-  let api_key_enc = existing ? existing.api_key_enc : null;
+  const existing = await db.prepare('SELECT base_url, image_base_url, api_key_enc, image_api_key_enc FROM ai_settings WHERE workspace_id = ?').get(req.workspaceId);
+  // A saved key belongs to the address it was saved for: with another address it is
+  // removed and must be entered again.
+  const keepKey = !!(existing && sameOrigin(existing.base_url, base_url));
+  const keepImageKey = !!(existing && sameOrigin(existing.image_base_url, image_base_url));
+  let api_key_enc = keepKey ? existing.api_key_enc : null;
   if (typeof (req.body && req.body.api_key) === 'string' && req.body.api_key.length) api_key_enc = encrypt(req.body.api_key);
   if (req.body && req.body.clear_key) api_key_enc = null;
 
-  let image_api_key_enc = existing ? existing.image_api_key_enc : null;
+  let image_api_key_enc = keepImageKey ? existing.image_api_key_enc : null;
   if (typeof (req.body && req.body.image_api_key) === 'string' && req.body.image_api_key.length) image_api_key_enc = encrypt(req.body.image_api_key);
   if (req.body && req.body.clear_image_key) image_api_key_enc = null;
 
@@ -201,31 +209,37 @@ router.put('/settings', asyncHandler(async (req, res) => {
       image_provider=VALUES(image_provider), image_api_key_enc=VALUES(image_api_key_enc), updated_at=VALUES(updated_at)
   `).run(req.workspaceId, base_url || null, api_key_enc, model || null, image_base_url || null, image_model || null, image_provider, image_api_key_enc);
   logActivity(req.user.id, 'ai_settings_update', `endpoint: ${base_url || '(none)'} model: ${model || '(none)'}`, null, getClientIp(req), req.workspaceId);
-  res.json({ ok: true });
+  res.json({
+    ok: true,
+    key_removed: !!(existing && existing.api_key_enc && !api_key_enc),
+    image_key_removed: !!(existing && existing.image_api_key_enc && !image_api_key_enc),
+  });
 }));
 
 // POST /api/ai/models — list the models the configured/entered endpoint offers,
-// for the settings dropdown. Admin only. Uses the posted key, or the saved one.
+// for the settings dropdown. Admin only. Uses the posted key, or the saved one when the
+// address is the one it was saved for.
 router.post('/models', asyncHandler(async (req, res) => {
   if (!isWorkspaceAdmin(req)) return res.status(403).json({ error: 'Workspace admin required' });
   const base_url = String(req.body && req.body.base_url || '').trim().replace(/\/+$/, '');
   if (!base_url) return res.status(400).json({ error: 'Endpoint base URL required' });
-  if (!endpointAllowed(base_url)) return res.status(400).json({ error: 'Endpoint URL not allowed (private/internal addresses are blocked on this instance).' });
+  if (!endpointAllowed(base_url)) return res.status(400).json({ error: NOT_ALLOWED });
   let key = (req.body && typeof req.body.api_key === 'string' && req.body.api_key.length) ? req.body.api_key : null;
-  if (!key) { const row = await db.prepare('SELECT api_key_enc FROM ai_settings WHERE workspace_id = ?').get(req.workspaceId); key = (row && decrypt(row.api_key_enc)) || 'none'; }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
-  let r;
-  try {
-    r = await fetch(base_url + '/models', { headers: { Authorization: `Bearer ${key}` }, signal: controller.signal });
-  } catch (e) {
-    clearTimeout(timer);
-    return res.status(502).json({ error: 'Could not reach the endpoint: ' + (e.name === 'AbortError' ? 'timed out' : e.message) });
+  if (!key) {
+    const row = await db.prepare('SELECT base_url, api_key_enc FROM ai_settings WHERE workspace_id = ?').get(req.workspaceId);
+    key = (row && sameOrigin(row.base_url, base_url) && decrypt(row.api_key_enc)) || 'none';
   }
-  clearTimeout(timer);
-  if (!r.ok) { const t = await r.text().catch(() => ''); return res.status(502).json({ error: `Endpoint error ${r.status}: ${t.slice(0, 120)}` }); }
-  let j; try { j = await r.json(); } catch { return res.status(502).json({ error: 'Endpoint returned non-JSON.' }); }
-  const models = Array.isArray(j && j.data) ? j.data.map(m => m && m.id).filter(Boolean) : [];
+  let j;
+  try {
+    const r = await guardedFetch(base_url + '/models', {
+      headers: { Authorization: `Bearer ${key}` }, timeoutMs: 15000, allowedPrivateHosts: config.aiAllowedPrivateHosts,
+    });
+    if (!r.ok) return res.status(502).json({ error: statusText(r.status) });
+    j = r.json();
+  } catch (e) {
+    return res.status(502).json({ error: 'Could not use the endpoint: ' + reasonText(e) });
+  }
+  const models = Array.isArray(j && j.data) ? j.data.map(m => m && m.id).filter((id) => typeof id === 'string' && id) : [];
   res.json({ models: models.slice(0, 300) });
 }));
 
@@ -237,37 +251,30 @@ router.post('/generate-design', asyncHandler(async (req, res) => {
 
   const row = await db.prepare('SELECT base_url, api_key_enc, model, image_base_url, image_model, image_provider, image_api_key_enc FROM ai_settings WHERE workspace_id = ?').get(req.workspaceId);
   if (!row || !row.base_url || !row.model) return res.status(400).json({ error: 'AI is not configured. Set an endpoint and model in AI settings first.' });
-  if (!endpointAllowed(row.base_url)) return res.status(400).json({ error: 'Configured endpoint is not allowed.' });
+  if (!endpointAllowed(row.base_url)) return res.status(400).json({ error: NOT_ALLOWED });
 
   const imgBase = row.image_base_url ? row.image_base_url.replace(/\/+$/, '') : '';
   const imagesAvailable = !!(imgBase && row.image_provider && endpointAllowed(imgBase));
 
   const key = decrypt(row.api_key_enc) || 'none';
   const url = row.base_url.replace(/\/+$/, '') + '/chat/completions';
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 180000); // local models can be slow
-  let aiRes;
+  let json;
   try {
-    aiRes = await fetch(url, {
+    const aiRes = await guardedFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
       body: JSON.stringify({
         model: row.model, temperature: 0.6, stream: false,
         messages: [{ role: 'system', content: designSystemPrompt(imagesAvailable) }, { role: 'user', content: prompt }],
       }),
-      signal: controller.signal,
+      timeoutMs: 180000, // local models can be slow
+      allowedPrivateHosts: config.aiAllowedPrivateHosts,
     });
+    if (!aiRes.ok) return res.status(502).json({ error: 'AI: ' + statusText(aiRes.status) });
+    json = aiRes.json();
   } catch (e) {
-    clearTimeout(timer);
-    return res.status(502).json({ error: 'Could not reach the AI endpoint: ' + (e.name === 'AbortError' ? 'timed out' : e.message) });
+    return res.status(502).json({ error: 'Could not use the AI endpoint: ' + reasonText(e) });
   }
-  clearTimeout(timer);
-  if (!aiRes.ok) {
-    const t = await aiRes.text().catch(() => '');
-    return res.status(502).json({ error: `AI endpoint error ${aiRes.status}: ${t.slice(0, 150)}` });
-  }
-  let json;
-  try { json = await aiRes.json(); } catch { return res.status(502).json({ error: 'AI returned non-JSON.' }); }
   const content = (json && json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content) || '';
   let parsed;
   try {
@@ -281,14 +288,15 @@ router.post('/generate-design', asyncHandler(async (req, res) => {
   // image never fails the whole design — the text/shapes still come back).
   const imageEls = design.elements.filter((e) => e.type === 'image');
   if (imagesAvailable && (design.background_prompt || imageEls.length)) {
-    // Separate image key if set, else fall back to the text key (all-OpenAI setups).
-    const imgKey = decrypt(row.image_api_key_enc) || key;
-    const common = { provider: row.image_provider, baseUrl: imgBase, apiKey: imgKey, model: row.image_model, timeoutMs: 180000 };
+    // Separate image key if set, else the text key, but only at the address that key was
+    // saved for (one provider for text and images).
+    const imgKey = decrypt(row.image_api_key_enc) || (sameOrigin(row.base_url, imgBase) ? key : 'none');
+    const common = { provider: row.image_provider, baseUrl: imgBase, apiKey: imgKey, model: row.image_model, timeoutMs: 180000, allowedPrivateHosts: config.aiAllowedPrivateHosts };
     const jobs = [];
     if (design.background_prompt) {
       jobs.push(generateImage({ ...common, prompt: design.background_prompt, width: 1024, height: 576 })
         .then((src) => { design.backgroundImage = src; })
-        .catch((e) => { design.image_warning = 'Background image failed: ' + e.message; }));
+        .catch((e) => { design.image_warning = 'Background image failed: ' + reasonText(e); }));
     }
     for (const el of imageEls) {
       jobs.push(generateImage({ ...common, prompt: el.image_prompt, width: 768, height: 768 })
