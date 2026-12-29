@@ -1,4 +1,4 @@
-import { api } from "../api.js";
+import { api, saveUser } from "../api.js";
 import { showToast } from "../components/toast.js";
 import {
   getLanguage,
@@ -26,7 +26,7 @@ export async function render(container) {
   let user;
   try {
     user = await api.getMe();
-    localStorage.setItem("user", JSON.stringify(user));
+    saveUser(user);
   } catch {
     user = JSON.parse(localStorage.getItem("user") || "{}");
   }
@@ -1497,7 +1497,7 @@ export async function render(container) {
       try {
         const updated = await api.updateMe({ name, email_alerts });
         const stored = JSON.parse(localStorage.getItem("user") || "{}");
-        localStorage.setItem("user", JSON.stringify({ ...stored, ...updated }));
+        saveUser({ ...stored, ...updated });
         showToast(t("settings.toast.profile_saved"), "success");
       } catch (err) {
         showToast(err.message, "error");
@@ -1514,7 +1514,7 @@ export async function render(container) {
     try {
       const updated = await api.updateMe(body);
       const stored = JSON.parse(localStorage.getItem("user") || "{}");
-      localStorage.setItem("user", JSON.stringify({ ...stored, phone: updated.phone }));
+      saveUser({ ...stored, phone: updated.phone });
       showToast(okMsg, "success");
       render(container); // re-draw the section with the saved number
     } catch (err) {

@@ -16,6 +16,7 @@
 // longest value at 4 bytes per character.
 
 const { piiCrypto } = require('./pii-crypto');
+const { maskEmailsIn, maskPhone } = require('./mask');
 
 // Shown in place of a value that can't be read (lib/pii-read.js). Never saved.
 const UNAVAILABLE = '[unavailable]';
@@ -129,9 +130,11 @@ const withoutCopies = (row) => Object.fromEntries(Object.entries(row).filter(([c
 
 // For logs: a MySQL error's message, and the statement mysql2 attaches to it, can contain
 // values that were being saved. Keeps the code and where it happened, also when another
-// error wraps it (AuditUnavailableError). Other errors are returned unchanged.
+// error wraps it (AuditUnavailableError). A request body that can't be read: the error carries
+// the body, and its message quotes it. Other errors are returned unchanged.
 function loggable(err) {
-  if (!err) return err;
+  if (!err || typeof err !== 'object') return err;
+  if (err.body !== undefined) return `request body error ${err.type || err.status || 'unknown'}`;
   if (err.sql === undefined && err.sqlMessage === undefined) {
     const cause = loggable(err.cause);
     return cause === err.cause ? err : `${err.stack}\ncaused by: ${cause}`;
@@ -140,4 +143,10 @@ function loggable(err) {
   return `database error ${err.code || err.errno || 'unknown'}${at ? `\n${at}` : ''}`;
 }
 
-module.exports = { UNAVAILABLE, FIELDS, asText, encOf, lookupOf, contextOf, copyColumns, copyIndexes, write, withoutCopies, loggable };
+// The same on one line, for "... failed: <reason>": also masks emails and phone numbers (a provider can quote one).
+function logReason(err) {
+  const l = loggable(err);
+  return typeof l === 'string' ? l.split('\n')[0] : maskEmailsIn((l && l.message) || l).replace(/\+?\d[\d ()-]{6,}\d/g, maskPhone);
+}
+
+module.exports = { UNAVAILABLE, FIELDS, asText, encOf, lookupOf, contextOf, copyColumns, copyIndexes, write, withoutCopies, loggable, logReason };

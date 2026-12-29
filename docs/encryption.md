@@ -563,17 +563,24 @@ Encryption covers the columns above. Names, emails or phone numbers can also be 
 
 | Where | What |
 |---|---|
-| `organizations.name` | A new account's organization is named after the person |
+| `organizations.name` | Organizations created before the neutral default name ("Organization 1a2b3c4d") can still be named after the person. They aren't renamed |
 | Free text and names that people type | Tickets and their comments, field-visit notes, names of devices, locations, groups, tokens and content |
 | Content files, field-visit photos | Whatever they show |
-| Session tokens in browsers | The user's email |
+| Browsers of people who are signed in | Name, email and mobile number. Removed at sign-out, and when the session ends or expires. If the page is closed at that moment: the next time BeamOS is opened there |
+| Session tokens from before this change | The email, until the token expires. New tokens have the user ID and role only |
+| Data-platform export (S3) | Email addresses in files from before this change, and in new files if `DATA_PLATFORM_EXPORT_USER_EMAILS=true` |
+| Messages from the homepage's contact form (only if `CONTACT_FORM_TO` is set) | The visitor's name, email, company, message and IP address, in the email that is sent. BeamOS doesn't save or log them |
+| The "Raise request" form | It is a Google form page: Google gets what the user types there, and their IP address. BeamOS itself sends no user details |
 | Emails, CSV/Excel/PDF exports and scheduled reports that were sent or downloaded | Names and emails |
 | Google, Microsoft, the SCIM identity provider, Stripe, and the email and SMS providers | What a sign-in, a payment or a message needs |
 | Older database backups, dumps, snapshots, MySQL binary logs, replicas | Every readable value, from before the conversion |
 | SQLite files from before MySQL (`server/db/*.db` and copies) | Every readable value |
 
-Server logs have row IDs and masked values, with one exception: when a contact form message
-can't be emailed, the log has the sender's address.
+Server logs have row IDs and masked values (`a***@example.com`, `***210`). They have no
+request bodies, no search text from addresses, no email subjects and nothing about a contact
+form's visitor. IP addresses can be in them (a refused display, for example). Log files from
+before this change can have more. The command-line scripts in `scripts/` do show the account
+that they are run for.
 
 #### Converting an existing database
 

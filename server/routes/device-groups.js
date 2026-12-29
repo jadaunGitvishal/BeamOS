@@ -347,7 +347,7 @@ router.post('/:id/command', requireScope('full'), requireGroupWrite('devices.con
 
   const sent = results.filter(r => r.status === 'sent').length;
   const offline = results.filter(r => r.status === 'offline').length;
-  console.log(`Group command '${type}' sent to group '${req.group.name}': ${sent} sent, ${offline} offline`);
+  console.log(`Group command '${type}' sent to group ${req.group.id}: ${sent} sent, ${offline} offline`);
   // Phase 1B: the type and counts only, never the payload. Awaited for kiosk lockdown,
   // fire-and-forget otherwise (auditOrWarn never rejects).
   const audited = auditOrWarn({

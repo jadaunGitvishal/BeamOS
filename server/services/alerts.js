@@ -1,4 +1,5 @@
 const { db } = require("../db/database");
+const { logReason } = require("../lib/pii-fields");
 const { sendEmail } = require("./email");
 const { logActivity } = require("./activity");
 const { pick, open, isUnavailable } = require("../lib/pii-read");
@@ -80,7 +81,7 @@ async function checkOfflineDevices(io) {
         text: body,
         html: buildAlertHtml(isUnavailable(device.owner_name) ? "" : device.owner_name, subject, body),
       }).catch((e) =>
-        console.error("[ALERT] sendEmail rejected unexpectedly:", e.message),
+        console.error("[ALERT] sendEmail rejected unexpectedly:", logReason(e)),
       );
 
       // Log activity. Phase 2.2 writer-leak fix: stamp workspace_id from the

@@ -68,8 +68,6 @@ const otp = require('./helpers/otp');
 
 const NAME = config.mysqlDatabase;
 const PASSWORD = 'pii-test-pass-1';
-// Personal data that is not covered: docs/encryption.md, section 4d.
-const OTHER_PLACES = ['organizations'];
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pii-read-'));
 let server, db, app, google, graphProfile, boss, ann, guest, ws, org, scimToken, device;
 const run = (sql, ...p) => db.prepare(sql).run(...p);
@@ -142,14 +140,14 @@ before(async () => {
   Object.assign(config, { googleClientId: 'g-client', googleClientSecret: 'g-secret', googleRedirectUri: `${app.base}/api/auth/google/callback` });
   otp.useDummyOtp();
 
-  // The first account: platform admin, with an organization named after them.
+  // The first account: platform admin, with an organization (its name is neutral).
   boss = { email: 'boss@pii.test', name: 'Böss 管理', phone: testPhone() };
   const r = ok(await api('POST', '/api/auth/register', null, { email: ' Boss@PII.test', password: PASSWORD, name: boss.name, phone: boss.phone }));
   assert.deepEqual([r.user.email, r.user.name], [boss.email, boss.name]);
   Object.assign(boss, { token: r.token, id: r.user.id });
   ws = r.current_workspace_id;
   org = await row('SELECT id, name FROM organizations');
-  assert.equal(org.name, `${boss.name}'s organization`);
+  assert.equal(org.name, `Organization ${org.id.slice(0, 8)}`);
 
   ann = { email: 'ann@pii.test', name: 'Ann', phone: testPhone() };
   const a = ok(await api('POST', '/api/admin/users', boss, { ...ann, password: PASSWORD, workspaceId: ws, role: 'workspace_admin' }));
@@ -495,8 +493,8 @@ test('a full mysqldump has no email, name or phone in these tables', async (t) =
   const { found, tables } = findInDump(dump, search);
   for (const table of PII_TABLES.filter((x) => x !== 'team_invites')) assert.ok(tables.includes(table), `${table} has no rows: nothing was searched`);
   for (const table of PII_TABLES) assert.equal(found[table], undefined, `${table} has readable values`);
-  t.diagnostic(`searched ${search.length} values in ${tables.length} tables. Still in other tables: ${Object.keys(found).sort().join(', ')}`);
-  assert.deepEqual(Object.keys(found).sort(), OTHER_PLACES, 'the tables listed in docs/encryption.md, section 4d');
+  t.diagnostic(`searched ${search.length} values in ${tables.length} tables`);
+  assert.deepEqual(Object.keys(found).sort(), [], 'readable in no table');
 });
 
 test('a list of 2,000 users stays fast', async (t) => {

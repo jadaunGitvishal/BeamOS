@@ -38,11 +38,17 @@
 const zlib = require('zlib');
 const { buildCustomReportQuery } = require('./report-query-builder');
 const { publicFieldList } = require('./report-fields');
+const config = require('../config');
 const { ticketSelect, ticketRow } = require('./ticket-query');
 const { simSelect, simRow } = require('./sim-query');
 
 const REPORT_DOMAINS = ['device', 'uptime', 'sla', 'proof_of_play'];
 const EXPORT_DOMAINS = [...REPORT_DOMAINS, 'tickets', 'sim_inventory'];
+
+// created_by (the user ID) always; the email only with DATA_PLATFORM_EXPORT_USER_EMAILS=true.
+function forExport({ created_by_email, ...row }) {
+  return config.dataPlatformExport.userEmails ? { ...row, created_by_email } : row;
+}
 
 // ---- formatting --------------------------------------------------------------
 
@@ -129,7 +135,7 @@ async function buildTicketBatch(db, scope, { from, to }) {
   const rows = await db
     .prepare(`${ticketSelect()} WHERE t.workspace_id = ? AND t.updated_at >= ? AND t.updated_at < ? ORDER BY t.updated_at ASC`)
     .all(scope.workspaceId, from, to);
-  const out = rows.map((t) => ticketRow(t, to));
+  const out = rows.map((t) => forExport(ticketRow(t, to)));
   return { domain: 'tickets', headers: out.length ? Object.keys(out[0]) : [], rows: out };
 }
 
@@ -137,7 +143,7 @@ async function buildSimBatch(db, scope, { from, to }) {
   const rows = await db
     .prepare(`${simSelect()} WHERE s.workspace_id = ? AND s.updated_at >= ? AND s.updated_at < ? ORDER BY s.updated_at ASC`)
     .all(scope.workspaceId, from, to);
-  const out = rows.map(simRow);
+  const out = rows.map((s) => forExport(simRow(s)));
   return { domain: 'sim_inventory', headers: out.length ? Object.keys(out[0]) : [], rows: out };
 }
 

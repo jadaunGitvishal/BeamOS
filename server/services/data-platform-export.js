@@ -28,6 +28,7 @@
 // and the sweep moves on. runDataPlatformExport never throws.
 
 const { db: defaultDb } = require('../db/database');
+const { loggable } = require('../lib/pii-fields');
 const config = require('../config');
 const { buildExportBatches, putBatch, EXPORT_DOMAINS } = require('../lib/data-platform-export');
 
@@ -169,7 +170,7 @@ async function runDataPlatformExport(db = defaultDb, s3 = null, opts = {}) {
       try {
         results.push(await exportWorkspace(db, client, ws, { bucket, prefix, nowSec }));
       } catch (e) {
-        console.error(`[data-platform-export] workspace ${ws.id} failed: ${e.stack || e.message}`);
+        console.error(`[data-platform-export] workspace ${ws.id} failed:`, loggable(e));
         const failure = { at: nowSec, domain: null, message: e.message };
         await setSetting(db, lastErrorKey(ws.id), JSON.stringify(failure)).catch(() => {});
         results.push({ workspace_id: ws.id, written: [], error: e.message });
@@ -178,7 +179,7 @@ async function runDataPlatformExport(db = defaultDb, s3 = null, opts = {}) {
       }
     }
   } catch (e) {
-    console.error(`[data-platform-export] run failed: ${e.stack || e.message}`);
+    console.error(`[data-platform-export] run failed:`, loggable(e));
     return { ran: false, error: e.message, results };
   }
 
@@ -229,7 +230,7 @@ function startDataPlatformExport() {
   const interval = cfg.intervalMin * 60 * 1000;
   setInterval(() => {
     // runDataPlatformExport never throws; keep the guard as a backstop.
-    runDataPlatformExport().catch((e) => console.error(`[data-platform-export] tick failed: ${e.stack || e.message}`));
+    runDataPlatformExport().catch((e) => console.error(`[data-platform-export] tick failed:`, loggable(e)));
   }, interval);
   console.log(
     `Data-platform export service started (every ${cfg.intervalMin} min -> s3://${cfg.bucket}/${cfg.prefix})`,

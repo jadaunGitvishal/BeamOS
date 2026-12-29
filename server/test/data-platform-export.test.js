@@ -23,6 +23,7 @@ const { insertUser } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 
+const config = require('../config');
 const { db } = require('../db/database');
 const lib = require('../lib/data-platform-export');
 const svc = require('../services/data-platform-export');
@@ -64,11 +65,11 @@ before(async () => {
     .run(D1, WS1, T0 - 1200, T0 - 600, 600, 'power');
 
   await db
-    .prepare("INSERT INTO tickets (id, workspace_id, device_id, title, created_at, updated_at) VALUES (?, ?, ?, 'Screen dark', ?, ?)")
-    .run(id('t1'), WS1, D1, T0 - 200, T0 - 100);
+    .prepare("INSERT INTO tickets (id, workspace_id, device_id, title, created_by, created_at, updated_at) VALUES (?, ?, ?, 'Screen dark', ?, ?, ?)")
+    .run(id('t1'), WS1, D1, id('u-owner'), T0 - 200, T0 - 100);
   await db
-    .prepare("INSERT INTO sim_inventory (id, workspace_id, iccid, carrier, status, created_at, updated_at) VALUES (?, ?, ?, 'Vodafone', 'in_stock', ?, ?)")
-    .run(id('s1'), WS1, `${RID}-iccid-1`, T0 - 200, T0 - 100);
+    .prepare("INSERT INTO sim_inventory (id, workspace_id, iccid, carrier, status, created_by, created_at, updated_at) VALUES (?, ?, ?, 'Vodafone', 'in_stock', ?, ?, ?)")
+    .run(id('s1'), WS1, `${RID}-iccid-1`, id('u-owner'), T0 - 200, T0 - 100);
 });
 
 after(async () => {
@@ -184,6 +185,21 @@ test('buildExportBatches: every domain, windowed, workspace-scoped, in the {doma
   assert.equal(b.sim_inventory.rows[0].iccid, `${RID}-iccid-1`);
   assert.equal(b.sim_inventory.rows[0].carrier, 'Vodafone');
   assert.ok('assigned_device_name' in b.sim_inventory.rows[0]);
+});
+
+test('users: the ID always, the email address only with DATA_PLATFORM_EXPORT_USER_EMAILS', async () => {
+  const build = () => lib.buildExportBatches(db, { workspaceId: WS1 }, { from: T0 - 2 * 86400, to: T0 });
+  const email = `${RID}-owner@test.local`.toLowerCase();
+  const { dataPlatformExport: settings } = config;
+  assert.equal(settings.userEmails, false, 'off by default');
+  for (const b of await build()) assert.ok(!JSON.stringify(b).toLowerCase().includes(email) && !b.headers.includes('created_by_email'), b.domain);
+  settings.userEmails = true;
+  try {
+    const on = byDomain(await build());
+    for (const d of ['tickets', 'sim_inventory']) assert.equal(on[d].rows[0].created_by_email.toLowerCase(), email);
+  } finally { settings.userEmails = false; }
+  const off = byDomain(await build());
+  for (const d of ['tickets', 'sim_inventory']) assert.equal(off[d].rows[0].created_by, id('u-owner'));
 });
 
 test('buildExportBatches: other workspace sees only its own rows', async () => {

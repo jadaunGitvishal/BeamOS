@@ -169,7 +169,7 @@ test('editor: excluded / made-up / missing / non-string types -> unsupported_com
   assert.equal(received.length, 0, 'the device received nothing');
   assert.equal(warnings.length, cases.length, 'one warning per refusal');
   assert.ok(warnings.every((w) => w.includes('u-editor') && w.includes(ID.devOnline)));
-  assert.ok(warnings[0].includes('"refresh"'));
+  assert.ok(!warnings.some((w) => /refresh|evil/.test(w)), 'not what the client sent: it can be any text');
 });
 
 test('offline device: a refused type is NOT queued; an allowed type is queued as before', async () => {

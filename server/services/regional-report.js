@@ -39,6 +39,7 @@
 // does this.
 
 const { db: defaultDb } = require('../db/database');
+const { loggable } = require('../lib/pii-fields');
 const defaultEmail = require('./email');
 const { regionalWorkspaceIds, REGIONAL_VIEWER, MAX_REGION_DEPTH } = require('../lib/region-scope');
 const { getRuntimeSummary } = require('../lib/runtime-summary');
@@ -334,7 +335,7 @@ async function runRegionalReports(db = defaultDb, email = defaultEmail, opts = {
     try {
       out[cadence] = await runCadence(db, email, cadence, now);
     } catch (e) {
-      console.error(`[regional-report] ${cadence} run failed: ${e.stack || e.message}`);
+      console.error(`[regional-report] ${cadence} run failed:`, loggable(e));
       out[cadence] = { ran: false, target: null, sent: 0, failed: 0, skipped: 0, error: e.message };
     }
   }

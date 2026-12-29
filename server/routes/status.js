@@ -1,4 +1,5 @@
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { loggable } = require('../lib/pii-fields');
 const { requirePermission } = require('../lib/permissions');
 const express = require("express");
 const router = express.Router();
@@ -928,7 +929,7 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
     if (err instanceof AuditUnavailableError) {
       return res.status(503).json({ error: err.message, code: err.code });
     }
-    console.error("Import error:", err);
+    console.error("Import error:", loggable(err));
     res.status(500).json({ error: "Import failed: " + err.message });
   }
 });

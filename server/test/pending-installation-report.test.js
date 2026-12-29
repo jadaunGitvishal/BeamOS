@@ -315,8 +315,8 @@ test('real email.js path: unconfigured SMTP still logs a send attempt with the a
   } finally {
     console.log = orig;
   }
-  assert.ok(lines.some((l) => /\[EMAIL\].*Pending installations/.test(l)), 'email.js logged the pending-installation send');
-  assert.ok(lines.some((l) => /attachment: pending-installations-.*\.pdf/.test(l)), 'the log records the PDF attachment');
+  assert.ok(lines.some((l) => /\[EMAIL\] not configured - would send to/.test(l)), 'email.js logged the pending-installation send');
+  assert.ok(lines.some((l) => /\(\+\d+ attachment/.test(l)), 'the log records that there is an attachment');
 });
 
 // ===========================================================================

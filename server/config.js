@@ -179,6 +179,8 @@ module.exports = {
   // self-hosted instances have no data platform to feed. `endpoint` is only for
   // non-AWS stores (MinIO, Cloudflare R2, ...); leave the access key pair unset on
   // AWS to use the SDK's default credential chain (instance role, etc.).
+  // Where the public contact form's messages go. Empty: no form, and its API refuses.
+  contactFormTo: (process.env.CONTACT_FORM_TO || '').trim(),
   dataPlatformExport: {
     enabled: process.env.DATA_PLATFORM_EXPORT_ENABLED === 'true',
     bucket: process.env.DATA_PLATFORM_S3_BUCKET || '',
@@ -188,6 +190,7 @@ module.exports = {
     accessKeyId: process.env.DATA_PLATFORM_S3_ACCESS_KEY_ID || '',
     secretAccessKey: process.env.DATA_PLATFORM_S3_SECRET_ACCESS_KEY || '',
     intervalMin: parseInt(process.env.DATA_PLATFORM_EXPORT_INTERVAL_MIN) || 60,
+    userEmails: process.env.DATA_PLATFORM_EXPORT_USER_EMAILS === 'true', // created_by_email in tickets and sim_inventory
   },
   // SSL: drop your Cloudflare Origin cert + key in certs/ folder
   // or set env vars SSL_CERT and SSL_KEY to custom paths

@@ -21,4 +21,7 @@ function maskEmail(e) {
 // Free text (a subject, an error message) with every email address in it masked.
 const maskEmailsIn = (text) => String(text).replace(/[^\s<>"'(),;:]+@[^\s<>"'(),;:]+/g, maskEmail);
 
-module.exports = { maskPhone, maskEmail, maskEmailsIn };
+// A request's address for a log: without the query string (a search can be a name or an email).
+const pathForLog = (req) => req.originalUrl.split('?')[0].replace(/%40/g, '@').split('/').map(maskEmailsIn).join('/');
+
+module.exports = { maskPhone, maskEmail, maskEmailsIn, pathForLog };

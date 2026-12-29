@@ -5,6 +5,7 @@
 // device-pairing step needs a workspace) - a broken flow. Here they get a clear
 // "ask your admin" message instead.
 import { t } from '../i18n.js';
+import { signOut } from '../api.js';
 
 export function render(container) {
   container.innerHTML = `
@@ -20,12 +21,7 @@ export function render(container) {
       </div>
     </div>
   `;
-  container.querySelector('#noWsSignOut').addEventListener('click', () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
-    window.location.hash = '#/login';
-    window.location.reload();
-  });
+  container.querySelector('#noWsSignOut').addEventListener('click', () => signOut());
 }
 
 export function cleanup() {}

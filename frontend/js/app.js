@@ -33,7 +33,7 @@ import { renderWorkspaceSwitcher } from "./components/workspace-switcher.js";
 import { renderAdminNeededBanner } from "./components/admin-needed-banner.js"; // Ref 7
 import { renderPhoneReminder } from "./components/phone-reminder.js";
 import { showToast } from "./components/toast.js";
-import { api } from "./api.js";
+import { api, clearEndedSession, saveUser, sessionEndsAt, signOut } from "./api.js";
 
 const app = document.getElementById("app");
 const sidebar = document.querySelector(".sidebar");
@@ -262,9 +262,11 @@ async function refreshCurrentUser() {
     const res = await fetch("/api/auth/me", {
       headers: { Authorization: `Bearer ${token}` },
     });
+    // The session ended: the API client asks again, and signs out with the server's reason.
+    if (res.status === 401) return void (await api.getMe());
     if (!res.ok) return;
     const fresh = await res.json();
-    localStorage.setItem("user", JSON.stringify(fresh));
+    saveUser(fresh);
     applyPermissions(fresh);
     // Re-render the workspace switcher on every /me refresh - cheap, and keeps
     // the dropdown in sync if a workspace was added/removed in another tab.
@@ -601,15 +603,11 @@ function updateSidebarUser() {
     </button>
   `;
 
-  document.getElementById("logoutBtn")?.addEventListener("click", () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
-    window.location.hash = "#/login";
-    window.location.reload();
-  });
+  document.getElementById("logoutBtn")?.addEventListener("click", () => signOut());
 }
 
 // Initialize
+clearEndedSession();
 renderNavLabels();
 translateStaticDom();
 window.addEventListener("language-changed", () => {
@@ -689,24 +687,20 @@ setInterval(async () => {
 // Session timeout warning - check JWT expiry every minute
 if (isAuthenticated()) {
   setInterval(() => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
+    const end = sessionEndsAt();
+    if (!end) return;
     try {
-      const payload = JSON.parse(atob(token.split(".")[1]));
-      const expiresIn = payload.exp * 1000 - Date.now();
-      const minutesLeft = Math.floor(expiresIn / 60000);
+      const minutesLeft = Math.floor((end - Date.now()) / 60000);
       if (minutesLeft <= 0) {
-        localStorage.removeItem("token");
-        localStorage.removeItem("user");
-        window.location.hash = "#/login";
-        window.location.reload();
+        signOut();
       } else if (minutesLeft <= 30 && minutesLeft % 10 === 0) {
         // Warn at 30, 20, 10 minutes
         const toast = document.getElementById("toastContainer");
         if (toast && !toast.querySelector(".session-warn")) {
           const warn = document.createElement("div");
           warn.className = "toast info session-warn";
-          warn.innerHTML = `<span>Session expires in ${minutesLeft} minutes. <a href="#/login" style="color:var(--accent);text-decoration:underline" onclick="localStorage.removeItem('token');localStorage.removeItem('user')">Re-login</a></span>`;
+          warn.innerHTML = `<span>Session expires in ${minutesLeft} minutes. <a href="#/login" style="color:var(--accent);text-decoration:underline">Re-login</a></span>`;
+          warn.querySelector("a").addEventListener("click", (e) => { e.preventDefault(); signOut(); });
           toast.appendChild(warn);
           setTimeout(() => warn.remove(), 10000);
         }

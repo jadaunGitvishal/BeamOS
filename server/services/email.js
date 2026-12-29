@@ -149,7 +149,7 @@ function escapeHtml(s) {
   );
 }
 
-// Logs never hold a full address or any of the body.
+// Logs never hold a full address, the subject, a file name or any of the body.
 // Public surface. Caller passes { to, subject, text, html } (html optional;
 // derived from text if absent). Returns a result object - never throws to the
 // caller. Graph errors are logged and the function returns sent:false so
@@ -157,9 +157,9 @@ function escapeHtml(s) {
 // email delivery is broken.
 async function sendEmail({ to, subject, text, html, fromName, rawSubject, attachments }) {
   if (!isConfigured()) {
-    console.log(`[EMAIL] not configured - would send to ${maskEmail(to)}: ${maskEmailsIn(subject)}`);
+    console.log(`[EMAIL] not configured - would send to ${maskEmail(to)}`);
     if (attachments && attachments.length)
-      console.log(`  (+${attachments.length} attachment: ${attachments.map((a) => a.filename).join(", ")})`);
+      console.log(`  (+${attachments.length} attachment(s))`);
     return { sent: false, reason: "not_configured" };
   }
   // Dev allow-list. Bypass Graph entirely for any recipient not in the list.
@@ -171,7 +171,7 @@ async function sendEmail({ to, subject, text, html, fromName, rawSubject, attach
       .filter(Boolean);
     if (!allowed.includes(String(to).toLowerCase())) {
       console.log(
-        `[EMAIL] dev restrict - would send to ${maskEmail(to)}: ${maskEmailsIn(subject)} (suppressed)`,
+        `[EMAIL] dev restrict - would send to ${maskEmail(to)} (suppressed)`,
       );
       return { sent: false, reason: "dev_restricted" };
     }
@@ -182,7 +182,7 @@ async function sendEmail({ to, subject, text, html, fromName, rawSubject, attach
       token,
       buildSendMailPayload(to, subject, text, html, fromName, rawSubject, attachments),
     );
-    console.log(`[EMAIL] sent to ${maskEmail(to)}: ${maskEmailsIn(subject)}`);
+    console.log(`[EMAIL] sent to ${maskEmail(to)}`);
     return { sent: true };
   } catch (e) {
     const error = maskEmailsIn(e.message); // Graph can repeat the recipient; callers log it too

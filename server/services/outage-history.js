@@ -26,6 +26,7 @@
 // throws out of runOutageHistory().
 
 const { db: defaultDb } = require('../db/database');
+const { loggable } = require('../lib/pii-fields');
 const config = require('../config');
 const { detectOutages } = require('../lib/outage-detection');
 const { classifyOutage } = require('../lib/outage-cause');
@@ -136,7 +137,7 @@ async function runOutageHistory(dbh = defaultDb, opts = {}) {
         (pruned ? `, ${pruned} pruned` : ''),
     );
   } catch (e) {
-    console.error(`[outage-history] tick failed: ${e.stack || e.message}`);
+    console.error(`[outage-history] tick failed:`, loggable(e));
   }
 
   return { scanned, completed, inserted, pruned, causeTally };
@@ -147,11 +148,11 @@ function startOutageHistoryRecorder() {
   // Kick one run now so outage_history is warm within seconds of boot — a fresh
   // deploy otherwise reports null MTTR until the first interval fires.
   runOutageHistory().catch((e) =>
-    console.error(`[outage-history] initial run failed: ${e.stack || e.message}`),
+    console.error(`[outage-history] initial run failed:`, loggable(e)),
   );
   const timer = setInterval(() => {
     runOutageHistory().catch((e) =>
-      console.error(`[outage-history] tick failed: ${e.stack || e.message}`),
+      console.error(`[outage-history] tick failed:`, loggable(e)),
     );
   }, interval);
   if (timer.unref) timer.unref();

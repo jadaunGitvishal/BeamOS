@@ -19,6 +19,7 @@
 // alone rather than retried (that code would be dead).
 
 const { db } = require("../db/database");
+const { logReason } = require("../lib/pii-fields");
 const { sendEmail } = require("./email");
 const { pick, open, needReadable } = require("../lib/pii-read");
 const { getClientIp } = require("./activity");
@@ -172,7 +173,7 @@ function sendSignupEmails(user, req) {
         "SELECT name FROM organizations WHERE owner_user_id = ? ORDER BY created_at ASC LIMIT 1",
       )
       .get(user.id);
-    const orgName = orgRow ? orgRow.name : `${name}'s organization`;
+    const orgName = orgRow ? orgRow.name : "none";
 
     const ip = getClientIp(req);
     const country =
@@ -222,7 +223,7 @@ function sendSignupEmails(user, req) {
   })().catch((e) =>
     // Never let signup-email bookkeeping affect the signup request itself.
     console.error(
-      `[SIGNUP-EMAIL] failure for user ${user.id}: ${e.message}`,
+      `[SIGNUP-EMAIL] failure for user ${user.id}: ${logReason(e)}`,
     ),
   );
 }

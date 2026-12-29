@@ -1,5 +1,5 @@
 import { createContext, useCallback, useEffect, useRef, useState } from "react";
-import { apiFetch, UnauthenticatedError, unauthenticated } from "../lib/api";
+import { apiFetch, clearSession, sessionOver, UnauthenticatedError, unauthenticated } from "../lib/api";
 
 export const SessionContext = createContext(null);
 
@@ -95,9 +95,18 @@ export function SessionProvider({ children }) {
     }
   }, [markUnauthenticated]);
 
+  // A page left open: AuthPlaceholder clears the browser once the session is over.
+  useEffect(() => {
+    if (authState !== "authenticated") return;
+    const timer = setInterval(() => {
+      if (sessionOver()) markUnauthenticated();
+    }, 60000);
+    return () => clearInterval(timer);
+  }, [authState, markUnauthenticated]);
+
   const logout = useCallback(() => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
+    switchRequestId.current++; // a workspace switch still under way must not store its token
+    clearSession();
     markUnauthenticated();
   }, [markUnauthenticated]);
 

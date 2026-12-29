@@ -1,6 +1,9 @@
 // Public (unauthenticated) contact form endpoint. Used by the Enterprise /
-// Custom card on the marketing landing page to send a lead to Dan's inbox via
-// the existing Microsoft Graph email service.
+// Custom card on the marketing landing page. The message goes to CONTACT_FORM_TO via
+// the existing Microsoft Graph email service. Without that setting server.js refuses
+// every request before its body is read, and the page shows no form.
+//
+// Never log anything about the visitor (name, email, company, message, IP address).
 //
 // Honeypot strategy: the form has a hidden 'fax_number' field that real users
 // never see (off-screen + aria-hidden + tabindex=-1). If a submission arrives
@@ -11,6 +14,7 @@
 const express = require('express');
 const router = express.Router();
 const { sendEmail } = require('../services/email');
+const config = require('../config');
 
 function isEmail(s) {
   return typeof s === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
@@ -25,7 +29,7 @@ router.post('/enterprise', async (req, res) => {
   // Honeypot. Real users can't see or tab to this field; only bots fill it.
   // Return 200 so the bot's retry logic doesn't kick in, but skip the send.
   if (fax_number && String(fax_number).trim() !== '') {
-    console.log(`[contact] honeypot triggered from ${req.ip}; dropping`);
+    console.log('[contact] honeypot triggered; dropping');
     return res.json({ success: true });
   }
 
@@ -73,12 +77,12 @@ Submitted from screentinker.com pricing page
 Source IP: ${req.ip}
 `;
 
-  const result = await sendEmail({ to: 'dan@bytetinker.net', subject, text });
+  const result = await sendEmail({ to: config.contactFormTo, subject, text });
   if (!result.sent) {
-    console.error(`[contact] email send failed for ${cleanEmail}: reason=${result.reason} error=${result.error || ''}`);
-    return res.status(500).json({ error: 'Could not send your message. Please email dan@bytetinker.net directly.' });
+    console.error(`[contact] a message could not be sent: ${result.reason}`);
+    return res.status(500).json({ error: 'Could not send your message. Please try again later.' });
   }
-  console.log(`[contact] enterprise inquiry from ${cleanEmail} (${cleanCompany}) delivered`);
+  console.log('[contact] message delivered');
   res.json({ success: true });
 });
 

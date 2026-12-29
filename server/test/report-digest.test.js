@@ -259,12 +259,12 @@ test('real email.js path: unconfigured SMTP still makes a logged send attempt wi
 
   const emailLines = lines.filter((l) => l.includes('[EMAIL]'));
   assert.ok(
-    emailLines.some((l) => /Daily proof-of-play/.test(l)),
+    emailLines.some((l) => /not configured - would send to/.test(l)),
     'email.js logged a send attempt for the daily report (isConfigured() false -> stdout fallback)',
   );
   assert.ok(
-    lines.some((l) => /attachment: proof-of-play-.*\.pdf/.test(l)),
-    'the log records the PDF attachment',
+    lines.some((l) => /\(\+\d+ attachment/.test(l)),
+    'the log records that there is an attachment',
   );
 });
 

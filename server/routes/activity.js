@@ -1,4 +1,5 @@
 const express = require("express");
+const { loggable } = require("../lib/pii-fields");
 const router = express.Router();
 const { db } = require("../db/database");
 const { getActivity, pruneActivityLog, auditRead } = require("../services/activity");
@@ -108,7 +109,7 @@ router.delete("/prune", async (req, res) => {
     const { pruned, anchor_id = null, cutoff } = await pruneActivityLog(req.user.id);
     res.json({ success: true, pruned, anchor_id, cutoff });
   } catch (e) {
-    console.error("[activity] audit-log prune failed:", e);
+    console.error("[activity] audit-log prune failed:", loggable(e));
     res.status(500).json({ error: "Audit log prune failed" });
   }
 });
