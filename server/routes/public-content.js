@@ -20,6 +20,7 @@ const { getClientIp } = require('../services/activity');
 const path = require('path');
 const config = require('../config');
 const { asyncHandler } = require('../lib/async-handler');
+const outbound = require('../lib/guarded-fetch');
 
 // A logged-in user who can access the content's workspace may view its file /
 // thumbnail even when it isn't referenced by a playlist/widget yet (e.g. the
@@ -91,28 +92,24 @@ router.get(
 // Proxy a remote thumbnail (e.g. YouTube's img.youtube.com/.../hqdefault.jpg, which
 // content.js stores as thumbnail_path) server-side, SAME-ORIGIN, so the dashboard CSP
 // img-src is unaffected. Never throws into the process: any upstream/network failure
-// becomes a clean 404/502. Restricted to image/* responses (modest SSRF hardening; the
-// URL is server-set at ingest, not caller-supplied). Thumbnails are small, so buffering
+// becomes a clean 404/502. Restricted to image/* responses from public
+// addresses, without redirects (lib/guarded-fetch.js). Thumbnails are small, so buffering
 // is fine and avoids partial-stream error handling.
 async function proxyRemoteThumbnail(url, res) {
   try {
-    const upstream = await fetch(url, {
-      redirect: 'follow',
-      signal: AbortSignal.timeout(8000),
-    });
+    const upstream = await outbound.guardedFetch(url, { timeoutMs: 8000 });
     if (upstream.status === 404)
       return res.status(404).json({ error: 'Thumbnail not found' });
     if (!upstream.ok)
       return res.status(502).json({ error: 'Thumbnail upstream error' });
-    const ct = upstream.headers.get('content-type') || 'image/jpeg';
+    const ct = upstream.headers['content-type'] || 'image/jpeg';
     if (!/^image\//i.test(ct))
       return res
         .status(502)
         .json({ error: 'Thumbnail upstream is not an image' });
-    const buf = Buffer.from(await upstream.arrayBuffer());
     res.set('Content-Type', ct);
     res.set('Cache-Control', 'public, max-age=86400');
-    return res.send(buf);
+    return res.send(upstream.body);
   } catch (e) {
     return res.status(502).json({ error: 'Thumbnail fetch failed' });
   }

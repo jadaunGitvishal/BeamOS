@@ -31,6 +31,14 @@ process.env.DATA_DIR = path.join(os.tmpdir(), 'st-thumb-inprocess-' + crypto.ran
 const { startInProcessApp } = require('./helpers/inprocess-app');
 const { randTag, cleanupUsers, cleanupContent } = require('./helpers/disposable');
 
+// The proxy refuses private addresses, so the mock upstream on 127.0.0.1 is allowed here.
+const outbound = require('../lib/guarded-fetch');
+const realFetch = outbound.guardedFetch;
+const allowUpstream = () => {
+  outbound.guardedFetch = (url, opts) => realFetch(url, { ...opts, allowedPrivateHosts: outbound.parseAllowedHosts('127.0.0.1') });
+};
+allowUpstream();
+
 const CONTENT_DIR = path.join(require('../config').contentDir);
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMCAYAAAAxN7CkAAAAASUVORK5CYII=', 'base64');
 
@@ -60,6 +68,7 @@ before(async () => {
   upstream = http.createServer((req, res) => {
     upstreamHits++;
     if (req.url.includes('missing')) { res.writeHead(404); res.end('not found'); return; }
+    if (req.url.includes('redirect')) { res.writeHead(302, { Location: '/vi/other.png', 'Content-Type': 'image/png' }); res.end(); return; }
     res.writeHead(200, { 'Content-Type': 'image/png' }); res.end(PNG);
   });
   await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
@@ -120,6 +129,19 @@ test('remote http thumbnail is proxied (no local read, no ENOENT)', async () => 
   assert.equal(r.type, 'image/png', 'upstream content-type passed through');
   assert.ok(r.buf.equals(PNG), 'served the upstream bytes');
   assert.equal(upstreamHits, before + 1, 'fetched the upstream once (proxied, not read from disk)');
+});
+
+test('a private address or a redirect is not fetched for a thumbnail', async () => {
+  const hits = upstreamHits;
+  const id = await makeContent(`http://127.0.0.1:${upstreamPort}/vi/private/hqdefault.jpg`, { mime: 'video/youtube' });
+  outbound.guardedFetch = realFetch;
+  try {
+    assert.equal((await jget(`/api/content/${id}/thumbnail`)).status, 502);
+    assert.equal(upstreamHits, hits, 'no request reached the private address');
+  } finally { allowUpstream(); }
+  const moved = await makeContent(`http://127.0.0.1:${upstreamPort}/vi/redirect/hqdefault.jpg`, { mime: 'video/youtube' });
+  assert.equal((await jget(`/api/content/${moved}/thumbnail`)).status, 502);
+  assert.equal(upstreamHits, hits + 1, 'the redirect was not followed');
 });
 
 test('remote upstream 404 yields a clean 404 (process stays up)', async () => {

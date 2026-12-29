@@ -5,4 +5,3 @@
 #
 # Remove a line as soon as that test is fixed (CI warns when a listed test passes).
 # Never add a line to hide a regression - only add a name confirmed from a CI run.
-endpointAllowed: blocks private/internal when hosted, allows public https

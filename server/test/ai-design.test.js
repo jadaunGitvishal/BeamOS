@@ -2,15 +2,15 @@
 
 // #41: unit tests for the security-critical bits of the AI design route -
 // normalizing untrusted LLM output, and the SSRF guard on the configurable
-// endpoint. Node v20 built-ins only; db is mocked so requiring the route doesn't
-// touch a real database. SELF_HOSTED=false so the SSRF guard is active.
+// endpoint (its requests: ai-endpoint-guard.test.js). Node v20 built-ins only; db is mocked
+// so requiring the route doesn't touch a real database.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const Database = require('better-sqlite3');
 
 process.env.JWT_SECRET = 'test-secret-ai';
-process.env.SELF_HOSTED = 'false';
+process.env.AI_ALLOWED_PRIVATE_HOSTS = ''; // the default: public addresses only
 
 const db = new Database(':memory:');
 const dbModulePath = require.resolve('../db/database');
