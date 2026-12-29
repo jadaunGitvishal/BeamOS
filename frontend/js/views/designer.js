@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { esc } from '../utils.js';
 import { t } from '../i18n.js';
+import { FONTS, MAX_ELEMENTS, MAX_FILE_BYTES, cleanDesign, cleanElement, isFieldValid, isImageAddress } from '../design-clean.js';
 
 // Background swatches: ids resolve to translated names; values are the actual
 // CSS to apply.
@@ -17,7 +18,7 @@ const BACKGROUNDS = [
   { id: 'white', value: '#FFFFFF' },
 ];
 
-const FONTS = ['Arial', 'Helvetica', 'Georgia', 'Impact', 'Verdana', 'Trebuchet MS', 'Courier New', 'Times New Roman'];
+const IMAGE_TYPES = 'image/png,image/jpeg,image/webp,image/gif';
 
 let elements = [];
 let selectedIdx = -1;
@@ -92,7 +93,7 @@ export function render(container) {
             <input type="color" id="bgColor" value="#000000" style="flex:1;height:32px;border:none;cursor:pointer;border-radius:4px">
             <button class="btn btn-secondary btn-sm" id="bgImageBtn">${t('designer.bg_image')}</button>
           </div>
-          <input type="file" id="bgImageInput" style="display:none" accept="image/*">
+          <input type="file" id="bgImageInput" style="display:none" accept="${IMAGE_TYPES}">
         </div>
         <!-- Properties -->
         <div id="propPanel" style="background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);padding:12px;display:none">
@@ -120,7 +121,10 @@ export function render(container) {
   document.getElementById('bgImageInput').onchange = (e) => {
     const file = e.target.files[0]; if (!file) return;
     const reader = new FileReader();
-    reader.onload = (ev) => { bgImageDataUrl = ev.target.result; redraw(); };
+    reader.onload = (ev) => {
+      if (!isImageAddress(ev.target.result)) { showToast(t('designer.toast.invalid_image'), 'error'); return; }
+      bgImageDataUrl = ev.target.result; redraw();
+    };
     reader.readAsDataURL(file);
   };
 
@@ -134,20 +138,13 @@ export function render(container) {
     aiGenBtn.disabled = true; aiGenBtn.textContent = t('designer.ai.generating');
     status.textContent = t('designer.ai.contacting');
     try {
-      const design = await api.aiGenerateDesign(prompt);
-      elements = []; selectedIdx = -1;
-      if (design.backgroundImage) {
-        bgImageDataUrl = design.backgroundImage;           // AI-generated backdrop
-        if (design.background) bgValue = design.background; // kept as fallback
-      } else if (design.background) {
-        bgValue = design.background; bgImageDataUrl = null;
-        const bc = document.getElementById('bgColor'); if (bc) bc.value = design.background;
-      }
-      (design.elements || []).forEach(el => elements.push(el));
-      redraw();
-      status.textContent = design.image_warning
-        ? t('designer.ai.done_imgwarn', { n: (design.elements || []).length })
-        : t('designer.ai.done', { n: (design.elements || []).length });
+      const answer = (await api.aiGenerateDesign(prompt)) || {};
+      const design = cleanDesign({ elements: answer.elements, bgValue: answer.background, bgImageDataUrl: answer.backgroundImage });
+      if (!design) throw new Error(t('designer.ai.failed'));
+      applyDesign(design);
+      if (!bgImageDataUrl) { const bc = document.getElementById('bgColor'); if (bc) bc.value = bgValue; }
+      const done = answer.image_warning ? 'designer.ai.done_imgwarn' : 'designer.ai.done';
+      status.textContent = [t(done, { n: elements.length }), ...droppedNotes(design)].join(' ');
     } catch (err) {
       status.textContent = (err && err.message) || t('designer.ai.failed');
     } finally {
@@ -159,7 +156,7 @@ export function render(container) {
   document.getElementById('addText').onclick = () => addElement({ type: 'text', x: 10, y: 60, text: t('designer.default.text'), fontSize: 24, fontFamily: 'Arial', color: '#FFFFFF', bold: false, shadow: false });
   document.getElementById('addHeading').onclick = () => addElement({ type: 'text', x: 5, y: 5, text: t('designer.default.heading'), fontSize: 64, fontFamily: 'Impact', color: '#FFFFFF', bold: true, shadow: true });
   document.getElementById('addImage').onclick = () => {
-    const input = document.createElement('input'); input.type = 'file'; input.accept = 'image/*';
+    const input = document.createElement('input'); input.type = 'file'; input.accept = IMAGE_TYPES;
     input.onchange = () => {
       const reader = new FileReader();
       reader.onload = (ev) => addElement({ type: 'image', x: 10, y: 10, width: 30, height: 30, src: ev.target.result });
@@ -168,7 +165,7 @@ export function render(container) {
     input.click();
   };
   document.getElementById('addVideo').onclick = () => {
-    const url = prompt(t('designer.prompt.video_url'));
+    const url = prompt(t('designer.prompt.video_url'))?.trim();
     if (url) addElement({ type: 'video', x: 5, y: 5, width: 50, height: 50, src: url, muted: true, loop: true });
   };
   document.getElementById('addClock').onclick = () => addElement({ type: 'clock', x: 60, y: 5, fontSize: 48, fontFamily: 'Arial', color: '#FFFFFF', format: '12h', showSeconds: true, shadow: true });
@@ -178,7 +175,7 @@ export function render(container) {
     if (location) addElement({ type: 'weather', x: 5, y: 70, fontSize: 36, color: '#FFFFFF', location, units: 'imperial' });
   };
   document.getElementById('addTicker').onclick = () => {
-    const url = prompt(t('designer.prompt.rss_url'), 'https://feeds.bbci.co.uk/news/rss.xml');
+    const url = prompt(t('designer.prompt.rss_url'), 'https://feeds.bbci.co.uk/news/rss.xml')?.trim();
     if (url) addElement({ type: 'ticker', x: 0, y: 90, width: 100, height: 10, feedUrl: url, speed: 30, fontSize: 20, color: '#FFFFFF', bgColor: 'rgba(0,0,0,0.7)' });
   };
   document.getElementById('addShape').onclick = () => addElement({ type: 'shape', x: 20, y: 20, width: 30, height: 20, color: '#3b82f6', opacity: 0.7, radius: 8, shape: 'rect' });
@@ -187,11 +184,11 @@ export function render(container) {
     if (data) addElement({ type: 'qr', x: 80, y: 70, size: 15, data, fgColor: '#FFFFFF', bgColor: '#000000' });
   };
   document.getElementById('addCountdown').onclick = () => {
-    const target = prompt(t('designer.prompt.countdown_date'), '2026-04-01');
+    const target = prompt(t('designer.prompt.countdown_date'), '2026-04-01')?.trim();
     if (target) addElement({ type: 'countdown', x: 20, y: 40, fontSize: 48, color: '#FFFFFF', targetDate: target, label: t('designer.default.coming_soon') });
   };
   document.getElementById('addWebpage').onclick = () => {
-    const url = prompt(t('designer.prompt.webpage_url'));
+    const url = prompt(t('designer.prompt.webpage_url'))?.trim();
     if (url) addElement({ type: 'webpage', x: 5, y: 5, width: 40, height: 40, url });
   };
 
@@ -200,9 +197,6 @@ export function render(container) {
   // Publish as dynamic HTML content
   document.getElementById('publishBtn').onclick = async () => {
     try {
-      const html = generateHTML();
-      const blob = new Blob([html], { type: 'text/html' });
-      const file = new File([blob], `design-${Date.now()}.html`, { type: 'text/html' });
       // Upload as a widget instead - create a text widget with the HTML
       const res = await fetch('/api/widgets', {
         method: 'POST',
@@ -211,7 +205,7 @@ export function render(container) {
       });
       if (res.ok) showToast(t('designer.toast.published'), 'success');
       else showToast(t('designer.toast.publish_failed'), 'error');
-    } catch (err) { showToast(err.message, 'error'); }
+    } catch (err) { showToast(esc(err.message), 'error'); }
   };
 
   // Export PNG screenshot
@@ -255,25 +249,18 @@ export function render(container) {
       }
       const link = document.createElement('a');
       link.download = 'signage-design.png'; link.href = canvas.toDataURL('image/png'); link.click();
-    } catch (err) { showToast(t('designer.toast.export_failed', { error: err.message }), 'error'); }
+    } catch (err) { showToast(t('designer.toast.export_failed', { error: esc(err.message) }), 'error'); }
   };
 
   // Load saved design
   document.getElementById('loadDesignBtn').onclick = () => {
     const input = document.createElement('input'); input.type = 'file'; input.accept = '.json';
     input.onchange = () => {
+      const file = input.files[0]; if (!file) return;
+      if (file.size > MAX_FILE_BYTES) { showToast(t('designer.toast.file_too_large', { mb: MAX_FILE_BYTES / 1024 / 1024 }), 'error'); return; }
       const reader = new FileReader();
-      reader.onload = (ev) => {
-        try {
-          const data = JSON.parse(ev.target.result);
-          elements = data.elements || [];
-          bgValue = data.bgValue || '#000';
-          bgImageDataUrl = data.bgImageDataUrl || null;
-          redraw();
-          showToast(t('designer.toast.loaded'), 'success');
-        } catch { showToast(t('designer.toast.invalid_file'), 'error'); }
-      };
-      reader.readAsText(input.files[0]);
+      reader.onload = (ev) => loadDesignText(ev.target.result);
+      reader.readAsText(file);
     };
     input.click();
   };
@@ -312,7 +299,43 @@ export function render(container) {
   redraw();
 }
 
-function addElement(el) {
+// Replace the design on the canvas. Takes only what cleanDesign() returned.
+function applyDesign(design) {
+  ({ elements, bgValue, bgImageDataUrl } = design);
+  selectedIdx = -1;
+  redraw();
+}
+
+function droppedNotes(design) {
+  const notes = [];
+  if (design.dropped) notes.push(t('designer.dropped', { n: design.dropped }));
+  if (design.backgroundDropped) notes.push(t('designer.background_dropped'));
+  return notes;
+}
+
+function loadDesignText(text) {
+  let design = null;
+  try { design = cleanDesign(JSON.parse(text)); } catch { /* not JSON */ }
+  if (!design) { showToast(t('designer.toast.invalid_file'), 'error'); return; }
+  applyDesign(design);
+  const notes = droppedNotes(design);
+  if (notes.length) showToast(`${t('designer.toast.loaded')}. ${notes.join(' ')}`, 'info', 8000);
+  else showToast(t('designer.toast.loaded'), 'success');
+}
+
+// el with every value escaped for HTML, for the templates below.
+function escaped(el) {
+  return Object.fromEntries(Object.entries(el).map(([name, v]) => [name, typeof v === 'number' || typeof v === 'boolean' ? v : esc(v)]));
+}
+
+function addElement(raw) {
+  const el = cleanElement(raw);
+  if (!el) {
+    const message = raw.type === 'image' ? 'invalid_image' : ['video', 'ticker', 'webpage'].includes(raw.type) ? 'invalid_address' : 'invalid_value';
+    showToast(t('designer.toast.' + message), 'error');
+    return;
+  }
+  if (elements.length >= MAX_ELEMENTS) { showToast(t('designer.toast.too_many', { n: MAX_ELEMENTS }), 'error'); return; }
   elements.push(el);
   selectedIdx = elements.length - 1;
   redraw();
@@ -437,13 +460,14 @@ function redraw() {
 
   // Background
   if (bgImageDataUrl) {
-    preview.style.background = `url(${bgImageDataUrl}) center/cover`;
+    preview.style.background = `url("${bgImageDataUrl.replace(/["\\\s]/g, encodeURIComponent)}") center/cover`;
   } else {
     preview.style.background = bgValue;
   }
 
   // Elements
-  elements.forEach((el, i) => {
+  elements.forEach((raw, i) => {
+    const el = escaped(raw);
     const selected = i === selectedIdx;
     const border = selected ? 'outline:2px solid #3b82f6;outline-offset:2px;' : '';
     const cursor = 'cursor:move;';
@@ -459,10 +483,10 @@ function redraw() {
         html += `<div style="position:absolute;left:${el.x}%;top:${el.y}%;font-size:${el.fontSize / 10}cqw;font-family:${el.fontFamily};color:${el.color};${el.shadow ? 'text-shadow:2px 2px 4px rgba(0,0,0,0.5);' : ''}${border}${cursor}" data-idx="${i}" id="date_${i}"></div>`;
         break;
       case 'image':
-        html += `<img src="${esc(el.src)}" style="position:absolute;left:${el.x}%;top:${el.y}%;width:${el.width}%;height:${el.height}%;object-fit:contain;${border}${cursor}" data-idx="${i}" draggable="false">`;
+        html += `<img src="${el.src}" style="position:absolute;left:${el.x}%;top:${el.y}%;width:${el.width}%;height:${el.height}%;object-fit:contain;${border}${cursor}" data-idx="${i}" draggable="false">`;
         break;
       case 'video':
-        html += `<video src="${esc(el.src)}" ${el.muted ? 'muted' : ''} ${el.loop ? 'loop' : ''} autoplay playsinline style="position:absolute;left:${el.x}%;top:${el.y}%;width:${el.width}%;height:${el.height}%;object-fit:cover;${border}${cursor}" data-idx="${i}"></video>`;
+        html += `<video src="${el.src}" ${el.muted ? 'muted' : ''} ${el.loop ? 'loop' : ''} autoplay playsinline style="position:absolute;left:${el.x}%;top:${el.y}%;width:${el.width}%;height:${el.height}%;object-fit:cover;${border}${cursor}" data-idx="${i}"></video>`;
         break;
       case 'shape':
         html += `<div style="position:absolute;left:${el.x}%;top:${el.y}%;width:${el.width}%;height:${el.height}%;background:${el.color};opacity:${el.opacity};border-radius:${el.radius || 0}px;${el.shape === 'circle' ? 'border-radius:50%;' : ''}${border}${cursor}" data-idx="${i}"></div>`;
@@ -478,7 +502,7 @@ function redraw() {
       case 'qr':
         html += `<div style="position:absolute;left:${el.x}%;top:${el.y}%;width:${el.size}%;aspect-ratio:1;background:${el.bgColor};display:flex;flex-direction:column;align-items:center;justify-content:center;border-radius:8px;${border}${cursor}" data-idx="${i}">
           <div style="font-size:1.5vw;color:${el.fgColor};font-weight:bold">${t('designer.qr_label')}</div>
-          <div style="font-size:0.8vw;color:${el.fgColor};opacity:0.7;margin-top:4px">${el.data?.slice(0, 25)}</div>
+          <div style="font-size:0.8vw;color:${el.fgColor};opacity:0.7;margin-top:4px">${esc(raw.data.slice(0, 25))}</div>
         </div>`;
         break;
       case 'countdown':
@@ -488,7 +512,7 @@ function redraw() {
         </div>`;
         break;
       case 'webpage':
-        html += `<iframe src="${el.url}" style="position:absolute;left:${el.x}%;top:${el.y}%;width:${el.width}%;height:${el.height}%;border:none;pointer-events:none;${border}" data-idx="${i}"></iframe>`;
+        html += `<iframe src="${el.url}" sandbox="allow-scripts" style="position:absolute;left:${el.x}%;top:${el.y}%;width:${el.width}%;height:${el.height}%;border:none;pointer-events:none;${border}" data-idx="${i}"></iframe>`;
         break;
     }
   });
@@ -564,12 +588,16 @@ function updateDynamic() {
   });
 }
 
+// Typed values that only make sense when complete: checked when the user leaves the field.
+const WHOLE_VALUES = ['feedUrl', 'bgColor', 'targetDate'];
+
 function updateProps() {
   const panel = document.getElementById('propPanel');
   const fields = document.getElementById('propFields');
   if (selectedIdx < 0 || !elements[selectedIdx]) { panel.style.display = 'none'; return; }
   panel.style.display = 'block';
-  const el = elements[selectedIdx];
+  const selected = elements[selectedIdx];
+  const el = escaped(selected);
   let html = '';
 
   // Common position
@@ -618,26 +646,34 @@ function updateProps() {
   }
 
   // Save design button
-  html += `<button class="btn btn-secondary btn-sm" style="width:100%;margin-top:8px;justify-content:center" onclick="(() => {
-    const a = document.createElement('a');
-    a.download = 'design.json';
-    a.href = 'data:application/json,' + encodeURIComponent(JSON.stringify({elements: ${JSON.stringify(elements)}, bgValue: '${bgValue}'}));
-    a.click();
-  })()">${t('designer.save_design_file')}</button>`;
+  html += `<button class="btn btn-secondary btn-sm" id="saveDesignFile" style="width:100%;margin-top:8px;justify-content:center">${t('designer.save_design_file')}</button>`;
 
   fields.innerHTML = html;
+  document.getElementById('saveDesignFile').onclick = saveDesignFile;
 
   fields.querySelectorAll('[data-prop]').forEach(input => {
-    const handler = () => {
-      const prop = input.dataset.prop;
-      if (input.type === 'checkbox') el[prop] = input.checked;
-      else if (input.type === 'number' || input.type === 'range') el[prop] = parseFloat(input.value);
-      else el[prop] = input.value;
-      redraw();
+    const prop = input.dataset.prop;
+    const apply = (finished) => {
+      let value = input.value;
+      if (input.type === 'checkbox') value = input.checked;
+      else if (input.type === 'number' || input.type === 'range') value = parseFloat(value);
+      else if (WHOLE_VALUES.includes(prop)) value = value.trim();
+      if (isFieldValid(selected.type, prop, value)) { selected[prop] = value; redraw(); return; }
+      if (!finished) return; // still typing
+      showToast(t(prop === 'feedUrl' ? 'designer.toast.invalid_address' : 'designer.toast.invalid_value'), 'error');
+      redraw(); // shows the last valid value again
     };
-    input.oninput = handler;
-    input.onchange = handler;
+    input.oninput = WHOLE_VALUES.includes(prop) ? null : () => apply(false);
+    input.onchange = () => apply(true);
   });
+}
+
+function saveDesignFile() {
+  const a = document.createElement('a');
+  a.download = 'design.json';
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({ elements, bgValue, bgImageDataUrl })], { type: 'application/json' }));
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 function updateLayers() {
@@ -649,7 +685,7 @@ function updateLayers() {
       background:${i === selectedIdx ? 'var(--accent)' : 'var(--bg-secondary)'};
       color:${i === selectedIdx ? 'white' : 'var(--text-secondary)'}" data-layer="${i}">
       <span>${typeIcons[el.type] || '?'}</span>
-      <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${el.text || el.type}</span>
+      <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(el.text || el.type)}</span>
     </div>
   `).join('') || `<p style="color:var(--text-muted)">${t('designer.no_elements')}</p>`;
 
@@ -658,12 +694,15 @@ function updateLayers() {
   });
 }
 
+// The published HTML. Scripts in it contain no design values: they read them from data-*
+// attributes, so a value can never become code.
 function generateInnerHTML() {
   let html = '';
   // A background image (e.g. AI-generated) is the body background in the editor;
   // bake it into the published HTML as a full-cover bottom layer so it survives.
   if (bgImageDataUrl) html += `<img src="${esc(bgImageDataUrl)}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" alt="">`;
-  elements.forEach((el, i) => {
+  elements.forEach((raw, i) => {
+    const el = escaped(raw);
     // Use vw units for font sizes (same as designer preview) so output scales to any viewport
     const fs = el.fontSize / 10;
     const fsLabel = el.fontSize / 15;
@@ -680,29 +719,29 @@ function generateInnerHTML() {
           <script>document.getElementById('d${i}').textContent=new Date().toLocaleDateString('en-US',{weekday:'long',year:'numeric',month:'long',day:'numeric'})</script>`;
         break;
       case 'image':
-        html += `<img src="${esc(el.src)}" style="position:absolute;left:${el.x}%;top:${el.y}%;width:${el.width}%;height:${el.height}%;object-fit:contain">`;
+        html += `<img src="${el.src}" style="position:absolute;left:${el.x}%;top:${el.y}%;width:${el.width}%;height:${el.height}%;object-fit:contain">`;
         break;
       case 'video':
-        html += `<video src="${esc(el.src)}" ${el.muted ? 'muted' : ''} ${el.loop ? 'loop' : ''} autoplay playsinline style="position:absolute;left:${el.x}%;top:${el.y}%;width:${el.width}%;height:${el.height}%;object-fit:cover"></video>`;
+        html += `<video src="${el.src}" ${el.muted ? 'muted' : ''} ${el.loop ? 'loop' : ''} autoplay playsinline style="position:absolute;left:${el.x}%;top:${el.y}%;width:${el.width}%;height:${el.height}%;object-fit:cover"></video>`;
         break;
       case 'shape':
         html += `<div style="position:absolute;left:${el.x}%;top:${el.y}%;width:${el.width}%;height:${el.height}%;background:${el.color};opacity:${el.opacity};${el.shape === 'circle' ? 'border-radius:50%' : `border-radius:${el.radius}px`}"></div>`;
         break;
       case 'weather':
-        html += `<div style="position:absolute;left:${el.x}%;top:${el.y}%;font-size:${fs}vw;color:${el.color}" id="w${i}">Loading...</div>
-          <script>fetch('https://wttr.in/${encodeURIComponent(el.location)}?format=j1').then(r=>r.json()).then(d=>{const c=d.current_condition[0];document.getElementById('w${i}').textContent=c.temp_${el.units === 'metric' ? 'C' : 'F'}+'°${el.units === 'metric' ? 'C' : 'F'} '+c.weatherDesc[0].value}).catch(()=>{})</script>`;
+        html += `<div style="position:absolute;left:${el.x}%;top:${el.y}%;font-size:${fs}vw;color:${el.color}" id="w${i}" data-url="https://wttr.in/${esc(encodeURIComponent(raw.location))}?format=j1">Loading...</div>
+          <script>fetch(document.getElementById('w${i}').dataset.url).then(r=>r.json()).then(d=>{const c=d.current_condition[0];document.getElementById('w${i}').textContent=c.temp_${el.units === 'metric' ? 'C' : 'F'}+'°${el.units === 'metric' ? 'C' : 'F'} '+c.weatherDesc[0].value}).catch(()=>{})</script>`;
         break;
       case 'ticker':
         html += `<div style="position:absolute;left:${el.x}%;top:${el.y}%;width:${el.width}%;height:${el.height}%;background:${el.bgColor};overflow:hidden;display:flex;align-items:center">
-          <div style="white-space:nowrap;animation:t ${el.speed}s linear infinite;font-size:${fs}vw;color:${el.color}" id="t${i}">Loading...</div></div>
+          <div style="white-space:nowrap;animation:t ${el.speed}s linear infinite;font-size:${fs}vw;color:${el.color}" id="t${i}" data-url="https://api.rss2json.com/v1/api.json?rss_url=${esc(encodeURIComponent(raw.feedUrl))}">Loading...</div></div>
           <style>@keyframes t{0%{transform:translateX(100%)}100%{transform:translateX(-100%)}}</style>
-          <script>fetch('https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(el.feedUrl)}').then(r=>r.json()).then(d=>{document.getElementById('t${i}').textContent=d.items.map(i=>i.title).join('  •  ')}).catch(()=>{})</script>`;
+          <script>fetch(document.getElementById('t${i}').dataset.url).then(r=>r.json()).then(d=>{document.getElementById('t${i}').textContent=d.items.map(i=>i.title).join('  •  ')}).catch(()=>{})</script>`;
         break;
       case 'countdown':
         html += `<div style="position:absolute;left:${el.x}%;top:${el.y}%;text-align:center;color:${el.color}">
           <div style="font-size:${fsLabel}vw;opacity:0.8">${el.label}</div>
-          <div style="font-size:${fs}vw;font-weight:bold" id="cd${i}"></div></div>
-          <script>setInterval(()=>{const d=new Date('${el.targetDate}')-new Date();if(d<=0){document.getElementById('cd${i}').textContent='NOW!';return}document.getElementById('cd${i}').textContent=Math.floor(d/864e5)+'d '+Math.floor(d%864e5/36e5)+'h '+Math.floor(d%36e5/6e4)+'m'},6e4)</script>`;
+          <div style="font-size:${fs}vw;font-weight:bold" id="cd${i}" data-date="${el.targetDate}"></div></div>
+          <script>setInterval(()=>{const d=new Date(document.getElementById('cd${i}').dataset.date)-new Date();if(d<=0){document.getElementById('cd${i}').textContent='NOW!';return}document.getElementById('cd${i}').textContent=Math.floor(d/864e5)+'d '+Math.floor(d%864e5/36e5)+'h '+Math.floor(d%36e5/6e4)+'m'},6e4)</script>`;
         break;
       case 'webpage':
         html += `<iframe src="${el.url}" style="position:absolute;left:${el.x}%;top:${el.y}%;width:${el.width}%;height:${el.height}%;border:none"></iframe>`;
@@ -710,10 +749,6 @@ function generateInnerHTML() {
     }
   });
   return html;
-}
-
-function generateHTML() {
-  return `<!DOCTYPE html><html><head><style>*{margin:0;padding:0;box-sizing:border-box}body{width:100vw;height:100vh;overflow:hidden;background:${bgImageDataUrl ? `url(${bgImageDataUrl}) center/cover` : bgValue}}</style></head><body>${generateInnerHTML()}</body></html>`;
 }
 
 export function cleanup() {}

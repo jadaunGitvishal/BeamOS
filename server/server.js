@@ -788,6 +788,7 @@ function updateFrontendHash() {
       "js/views/video-wall.js",
       "js/views/reports.js",
       "js/views/designer.js",
+      "js/design-clean.js",
       "js/views/activity.js",
       "js/views/kiosk.js",
     ].map((f) => {

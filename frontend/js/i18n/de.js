@@ -692,7 +692,14 @@ export default {
   'designer.toast.publish_failed': 'Veröffentlichung fehlgeschlagen',
   'designer.toast.export_failed': 'Export fehlgeschlagen: {error}',
   'designer.toast.loaded': 'Design geladen',
-  'designer.toast.invalid_file': 'Ungültige Design-Datei',
+  'designer.toast.invalid_file': 'Diese Datei ist kein BeamOS-Design. Ihr aktuelles Design wurde nicht geändert.',
+  'designer.dropped': '{n} ungültige(s) Element(e) wurden ausgelassen.',
+  'designer.background_dropped': 'Der Hintergrund war ungültig und wurde ausgelassen.',
+  'designer.toast.file_too_large': 'Die Design-Datei ist zu groß (Grenze: {mb} MB).',
+  'designer.toast.invalid_address': 'Nur http- und https-Adressen sind erlaubt.',
+  'designer.toast.invalid_image': 'Nur PNG-, JPEG-, WebP- und GIF-Bilder bis 9 MB sind erlaubt.',
+  'designer.toast.invalid_value': 'Dieser Wert ist ungültig.',
+  'designer.toast.too_many': 'Ein Design kann höchstens {n} Elemente haben.',
 
   // Playlists
   'playlist.title': 'Playlists',
