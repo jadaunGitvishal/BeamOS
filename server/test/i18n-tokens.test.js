@@ -37,3 +37,12 @@ test('i18n: the Ref 53 storage and "Clear cache" texts exist in every language',
     for (const k of keys) assert.match(text, new RegExp(`['"]${k.replace(/\./g, '\\.')}['"]\\s*:`), `${loc}.js: ${k}`);
   }
 });
+
+test('i18n: the messages about refused design values exist in every language', () => {
+  const keys = ['designer.dropped', 'designer.background_dropped', 'designer.toast.invalid_file', 'designer.toast.file_too_large',
+    'designer.toast.invalid_address', 'designer.toast.invalid_image', 'designer.toast.invalid_value', 'designer.toast.too_many'];
+  for (const loc of [...LOCALES, 'it']) { // hi has no designer texts and shows the English ones
+    const text = fs.readFileSync(path.join(I18N_DIR, loc + '.js'), 'utf8');
+    for (const k of keys) assert.match(text, new RegExp(`['"]${k.replace(/\./g, '\\.')}['"]\\s*:`), `${loc}.js: ${k}`);
+  }
+});

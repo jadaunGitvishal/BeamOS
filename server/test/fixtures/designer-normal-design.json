@@ -1,0 +1,20 @@
+{
+  "bgValue": "linear-gradient(135deg, #0c0c0c 0%, #1a1a2e 50%, #16213e 100%)",
+  "elements": [
+    { "type": "text", "x": 10, "y": 60, "text": "Your text here", "fontSize": 24, "fontFamily": "Arial", "color": "#FFFFFF", "bold": false, "shadow": false },
+    { "type": "text", "x": 5.5, "y": 5, "text": "HEADING", "fontSize": 64, "fontFamily": "Trebuchet MS", "color": "#ffcc00", "bold": true, "shadow": true },
+    { "type": "image", "x": 10, "y": 10, "width": 30, "height": 30, "src": "data:image/png;base64,iVBORw0KGgo=" },
+    { "type": "video", "x": 5, "y": 5, "width": 50, "height": 50, "src": "https://example.com/clip.mp4", "muted": true, "loop": true },
+    { "type": "clock", "x": 60, "y": 5, "fontSize": 48, "fontFamily": "Arial", "color": "#FFFFFF", "format": "12h", "showSeconds": true, "shadow": true },
+    { "type": "clock", "x": 60, "y": 15, "fontSize": 40, "fontFamily": "Georgia", "color": "#FFFFFF", "format": "24h", "showSeconds": false, "shadow": false },
+    { "type": "date", "x": 60, "y": 20, "fontSize": 24, "fontFamily": "Arial", "color": "#FFFFFF", "shadow": false },
+    { "type": "weather", "x": 5, "y": 70, "fontSize": 36, "color": "#FFFFFF", "location": "Milwaukee, WI", "units": "imperial" },
+    { "type": "weather", "x": 5, "y": 80, "fontSize": 36, "color": "#FFFFFF", "location": "Pune", "units": "metric" },
+    { "type": "ticker", "x": 0, "y": 90, "width": 100, "height": 10, "feedUrl": "https://feeds.bbci.co.uk/news/rss.xml", "speed": 30, "fontSize": 20, "color": "#FFFFFF", "bgColor": "rgba(0,0,0,0.7)" },
+    { "type": "shape", "x": 20, "y": 20, "width": 30, "height": 20, "color": "#3b82f6", "opacity": 0.7, "radius": 8, "shape": "rect" },
+    { "type": "shape", "x": 40, "y": 20, "width": 10, "height": 20, "color": "#3b82f6", "opacity": 1, "radius": 0, "shape": "circle" },
+    { "type": "qr", "x": 80, "y": 70, "size": 15, "data": "https://example.com", "fgColor": "#FFFFFF", "bgColor": "#000000" },
+    { "type": "countdown", "x": 20, "y": 40, "fontSize": 48, "color": "#FFFFFF", "targetDate": "2030-04-01", "label": "Coming Soon" },
+    { "type": "webpage", "x": 5, "y": 5, "width": 40, "height": 40, "url": "https://example.com/menu?a=1" }
+  ]
+}
