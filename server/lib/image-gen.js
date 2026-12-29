@@ -27,15 +27,20 @@ const MAX_IMAGE_BYTES = 40 * 1024 * 1024; // base64 in JSON included
 const failed = (message) => new OutboundError('IMAGE_FAILED', message);
 
 // Only real pictures reach the design, whatever the address answered with.
-function toDataUrl(res) {
-  const b = res.body;
+// The data URL is always built here, from the decoded bytes.
+function toDataUrl(b) {
   const head = b.toString('latin1', 0, 12);
   let type = null;
   if (head.startsWith('\x89PNG\r\n\x1a\n')) type = 'image/png';
   else if (head.startsWith('\xff\xd8\xff')) type = 'image/jpeg';
   else if (head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP') type = 'image/webp';
-  if (!res.ok || !type) throw failed('the endpoint did not return an image');
+  if (!type) throw failed('the endpoint did not return an image');
   return `data:${type};base64,${b.toString('base64')}`;
+}
+
+function imageAnswer(res) {
+  if (!res.ok) throw failed('the endpoint did not return an image');
+  return toDataUrl(res.body);
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -65,7 +70,7 @@ async function comfyGenerate(baseUrl, prompt, model, width, height, net) {
       if (imgs && imgs.length) {
         const im = imgs[0];
         const q = new URLSearchParams({ filename: im.filename, subfolder: im.subfolder || '', type: im.type || 'output' });
-        return toDataUrl(await guardedFetch(`${baseUrl}/view?${q}`, net));
+        return imageAnswer(await guardedFetch(`${baseUrl}/view?${q}`, net));
       }
     }
     if (entry.status && entry.status.status_str === 'error') throw failed('ComfyUI reported a generation error');
@@ -93,12 +98,12 @@ async function openaiCompatGenerate(baseUrl, key, prompt, model, size, net) {
   if (!res.ok) throw failed(`image endpoint error ${res.status}`);
   const j = res.json();
   const b64 = j && j.data && j.data[0] && j.data[0].b64_json;
-  if (b64) return 'data:image/png;base64,' + b64;
+  if (b64) return toDataUrl(Buffer.from(String(b64), 'base64')); // size: MAX_IMAGE_BYTES for the answer
   const url = j && j.data && j.data[0] && j.data[0].url;
   if (url) {
     // The provider chose this address: a private one is allowed only at the endpoint itself.
     const allowedPrivateHosts = sameOrigin(url, baseUrl) ? net.allowedPrivateHosts : [];
-    return toDataUrl(await guardedFetch(url, { ...net, allowedPrivateHosts }));
+    return imageAnswer(await guardedFetch(url, { ...net, allowedPrivateHosts }));
   }
   throw failed('the endpoint returned no image');
 }

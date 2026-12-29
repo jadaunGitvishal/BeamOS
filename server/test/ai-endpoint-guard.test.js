@@ -307,6 +307,31 @@ test('an image URL in the answer: checked, and only a real image is used', async
   assert.equal(two.hits.length, 0);
 });
 
+test('image data in the answer: only a real PNG, JPEG or WebP, and the data URL is built here', async () => {
+  const opts = { provider: 'openai', baseUrl: one.url, prompt: 'x', allowedPrivateHosts: config.aiAllowedPrivateHosts };
+  const base64 = (v) => Buffer.from(v).toString('base64');
+  let b64;
+  answer = (_req, res) => sendJson(res, { data: [{ b64_json: b64 }] });
+
+  for (b64 of [
+    '"><img src=x onerror=alert(1)>', base64('<html><script>alert(1)</script></html>'), base64('<svg xmlns="http://www.w3.org/2000/svg"/>'),
+    base64('GIF89a'), base64(SECRET), 'not base64 at all', '=', { a: 1 }, ['x'], 12345,
+  ]) {
+    await assert.rejects(generateImage(opts), { code: 'IMAGE_FAILED', message: 'the endpoint did not return an image' }, JSON.stringify(b64));
+  }
+
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16]);
+  const webp = Buffer.from('RIFF\0\0\0\0WEBPVP8 ', 'latin1');
+  for (const [type, bytes] of [['png', PNG], ['jpeg', jpeg], ['webp', webp]]) {
+    b64 = bytes.toString('base64');
+    assert.equal(await generateImage(opts), `data:image/${type};base64,${b64}`);
+  }
+
+  // HTML behind a real image never reaches the data URL as text.
+  b64 = `${PNG.toString('base64')}"><script>alert(1)</script>`;
+  assert.match(await generateImage(opts), /^data:image\/png;base64,[A-Za-z0-9+/]+=*$/);
+});
+
 test('ComfyUI: works at a listed address, refused otherwise', async () => {
   const id = 'job/1';
   answer = (req, res) => {
