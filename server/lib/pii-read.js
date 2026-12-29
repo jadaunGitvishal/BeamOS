@@ -15,7 +15,7 @@
 //
 // Build the SQL when it is needed, not when a module loads: the keys are read on first use.
 
-const { FIELDS, encOf, lookupOf, contextOf, withoutCopies, UNAVAILABLE } = require('./pii-fields');
+const { FIELDS, encOf, lookupOf, contextOf, withoutCopies, numberOf, UNAVAILABLE } = require('./pii-fields');
 const { piiCrypto, PiiCryptoError } = require('./pii-crypto');
 
 class PiiUnavailableError extends Error {
@@ -51,7 +51,11 @@ function reveal(pii, table, column, id, enc, code) {
     return shown;
   }
   try {
-    return pii.decrypt(enc, contextOf(table, column));
+    const text = pii.decrypt(enc, contextOf(table, column));
+    if (!field.number) return text;
+    const number = numberOf(text);
+    if (number === null) report(table, column, id, 'it is not a number');
+    return number;
   } catch (e) {
     if (!(e instanceof PiiCryptoError)) throw e;
     report(table, column, id, e.code);

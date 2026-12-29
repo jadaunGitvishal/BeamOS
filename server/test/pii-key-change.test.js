@@ -19,6 +19,10 @@ Object.assign(process.env, OLD, { DATA_ENCRYPTION_KEY: DATA });
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const uploads = fs.mkdtempSync(path.join(os.tmpdir(), 'pii-uploads-'));
+process.env.UPLOADS_DIR = uploads;
+const folder = path.join(uploads, 'field-visit-photos');
+fs.mkdirSync(folder);
 const { execFile } = require('node:child_process');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -28,8 +32,9 @@ const config = require('../config');
 const mysqlTls = require('../lib/mysql-tls');
 const { assertSafeTestDb } = require('../lib/test-db-guard');
 const { FIELDS, write } = require('../lib/pii-fields');
-const { createPiiCrypto, parseSettings, keyIdOf } = require('../lib/pii-crypto');
+const { createPiiCrypto, parseSettings, keyIdOf, fileKeyIdOf } = require('../lib/pii-crypto');
 const { verifyCopies } = require('../lib/pii-copies');
+const photoFiles = require('../lib/photo-files');
 const { verifyChain } = require('../lib/activity-chain');
 const { countByKey, reencrypt, retire } = require('../scripts/reencrypt-pii');
 const { changeLookupKey } = require('../scripts/change-pii-lookup-key');
@@ -61,6 +66,9 @@ const counts = async () => Object.fromEntries(await countByKey(handle));
 const auditValues = async () => Number((await query('SELECT COUNT(details_enc) + COUNT(ip_address_enc) AS n FROM activity_log'))[0].n);
 // The audit log has these entries, and its tamper check passes with the keys of env.
 const chainValid = async (env) => { const r = await verifyChain(handle, { pii: make(env) }); assert.deepEqual([r.failures, r.checked > 0], [[], true]); };
+const PHOTOS = ['ph1', 'ph2', 'ph3'];
+const photoKeys = () => PHOTOS.map((id) => fileKeyIdOf(fs.readFileSync(path.join(folder, `${id}.enc`)))).join();
+const photosOpen = async (env) => { for (const id of PHOTOS) assert.equal((await photoFiles.readPhoto(make(env), id)).toString(), `Picture ${id}`); };
 const recorded = async () => (await query("SELECT key_id FROM pii_key_checks WHERE purpose = 'encryption' ORDER BY key_id")).map((r) => r.key_id);
 
 const output = (text) => { for (const s of [K1, K2, LK1, LK2, DATA, 'pii.test', 'Name ', '98765']) assert.ok(!text.includes(s), 'prints a key or a value'); return text; };
@@ -110,12 +118,19 @@ before(async () => {
   await add('workspaces', { id: 'ws', organization_id: 'org', name: 'W', billing_contact_email: 'bill@pii.test', billing_notes: 'Call bill@pii.test', updated_at: 1000 });
   await add('workspace_invites', { id: 'inv', workspace_id: 'ws', email: 'inv@pii.test', invited_by: 'ann', expires_at: 1 });
   await add('outage_escalations', { device_id: 'd', workspace_id: 'ws', outage_start: 1, recipient_email: 'a@pii.test, b@pii.test' });
+  await query("INSERT INTO devices (id, workspace_id, name) VALUES ('d', 'ws', 'D')");
+  await query("INSERT INTO field_visits (id, device_id, workspace_id, visit_type) VALUES ('fv', 'd', 'ws', 'repair')");
+  for (const id of PHOTOS) {
+    await add('field_visit_photos', { id, visit_id: 'fv', filepath: `${id}.jpg`, latitude: 28.5, longitude: 77.5, gps_accuracy_meters: 5, place_name: 'Gurugram' });
+    await photoFiles.savePhoto(make(OLD), id, Buffer.from(`Picture ${id}`));
+  }
+  await add('player_debug_logs', { ip: '203.0.113.77' });
 });
 after(async () => {
   if (database) await database.db.close();
   await admin.query(`DROP DATABASE IF EXISTS \`${NAME}\``);
   await admin.end();
-  fs.rmSync(backups, { recursive: true, force: true });
+  for (const dir of [backups, uploads]) fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('two backups directly after each other; an existing file is never overwritten', async (t) => {
@@ -133,8 +148,8 @@ test('two backups directly after each other; an existing file is never overwritt
 });
 
 // ann: email, name, phone, picture. 20 users: email, name. The workspace, invite, escalation.
-// Every sign-in adds audit entries: total() counts them too.
-const PERSONAL = 4 + 20 * 2 + 2 + 1 + 1;
+// 3 photos: position and place. One IP address of a player's log. Every sign-in adds audit entries: total() counts them too.
+const PERSONAL = 4 + 20 * 2 + 2 + 1 + 1 + 3 * 4 + 1;
 const total = async () => PERSONAL + await auditValues();
 test('a full encryption key change: add, activate, re-encrypt with a server running, retire, start without it', async () => {
   // Not before a server has started with the new key.
@@ -148,7 +163,8 @@ test('a full encryption key change: add, activate, re-encrypt with a server runn
   const srv = await server(BOTH);
   try {
     const before = await everything(), n = await total();
-    assert.match(await ok(move(BOTH)), new RegExp(`k1: ${n} value\\(s\\)\\n\\nTo encrypt again with "k2": ${n}\\n`));
+    assert.match(await ok(move(BOTH)), new RegExp(`k1: ${n} value\\(s\\)\\n\\nTo encrypt again with "k2": ${n}\\nPhoto files to encrypt again with "k2": 3\\n`));
+    assert.equal(photoKeys(), 'k1,k1,k1');
     for (const db of [[], ['--database='], [`--database=${NAME.toUpperCase()}`], ['--database=beamos']]) await refused(move(BOTH, '--apply', ...db), /needs the exact name of the database/);
     await refused(move(BOTH, '--aply'), /Usage/);
     await refused(move({ ...BOTH, PATH: '', Path: '' }, ...APPLY), /mysqldump/);
@@ -158,6 +174,9 @@ test('a full encryption key change: add, activate, re-encrypt with a server runn
     const done = await ok(move(BOTH, ...APPLY));
     assert.match(done, new RegExp(`Backup: .*mysql-pre-pii-reencrypt-[^]*per key ID now:\\n  k2 \\(active\\): ${n} value\\(s\\)\\n`));
     assert.equal(backupCount(), 1);
+    assert.match(done, /photo files: 3 encrypted again\n\nEncrypted photo files per key ID now:\n  k2 \(active\): 3 file\(s\)\n/);
+    assert.equal(photoKeys(), 'k2,k2,k2');
+    await photosOpen(NEW);
     // Only the encrypted values are different.
     const now = await everything(), plain = (rows) => rows.map((r) => Object.fromEntries(Object.entries(r).filter(([c]) => !c.endsWith('_enc'))));
     for (const t of TABLES) assert.deepEqual(plain(now[t]), plain(before[t]), t);
@@ -182,12 +201,33 @@ test('a full encryption key change: add, activate, re-encrypt with a server runn
   await refused(move({ ...BOTH, PATH: '', Path: '' }, '--retire=k1', ...active), /mysqldump/);
   const u5 = (await query("SELECT name_enc, email_lookup FROM users WHERE id = 'u05'"))[0];
   await query("UPDATE users SET name_enc = ? WHERE id = 'u05'", [make(OLD).encrypt('Name 5', 'users.name')]);
-  assert.match(await ok(move(BOTH, '--retire=k1')), /Values that still use "k1": 1\nOther connections to this database: 0\n/);
+  assert.match(await ok(move(BOTH, '--retire=k1')), /Values that still use "k1": 1\nPhoto files that still use "k1": 0\nOther connections to this database: 0\n/);
   await refused(move(BOTH, '--retire=k1', ...active), /1 value\(s\) still use the key "k1"/);
   await query("UPDATE users SET name_enc = 'damaged' WHERE id = 'u05'");
   await refused(move(BOTH, '--retire=k1', ...active), /1 encrypted value\(s\) or lookup code\(s\) are missing or wrong \(users\.name_enc: 1 unreadable\)/);
   await refused(move(BOTH, ...APPLY), /1 row\(s\) have a value that can't be read\. They were not changed: users u05/);
   await query("UPDATE users SET name_enc = ? WHERE id = 'u05'", [u5.name_enc]);
+  // A photo file that still uses the key, is damaged, or isn't in the folder of the settings.
+  await photoFiles.savePhoto(make(OLD), 'ph2', Buffer.from('Picture ph2'));
+  assert.match(await ok(move(BOTH, '--retire=k1')), /Photo files that still use "k1": 1\n/);
+  await refused(move(BOTH, '--retire=k1', ...active), /1 photo file\(s\) still use the key "k1"/);
+  const backupsNow = backupCount();
+  assert.match(await ok(move(BOTH, ...APPLY)), /photo files: 1 encrypted again/);
+  assert.equal(backupCount(), backupsNow, 'files alone need no database backup');
+  const ph2 = path.join(folder, 'ph2.enc'), good = fs.readFileSync(ph2);
+  fs.writeFileSync(ph2, good.subarray(0, good.length - 1));
+  await refused(move(BOTH, '--retire=k1', ...active), /1 encrypted photo file\(s\) are missing or wrong \(1 unreadable\)/);
+  fs.unlinkSync(ph2);
+  await refused(move(BOTH, '--retire=k1', ...active), /1 photo\(s\) in the database have no file in the folder[^]*--missing-photos=1/);
+  await refused(move({ ...BOTH, UPLOADS_DIR: path.join(uploads, 'wrong') }, '--retire=k1', ...active), /3 photo\(s\) in the database have no file/);
+  fs.writeFileSync(ph2, good);
+  await refused(move(BOTH, '--retire=k1', '--missing-photos=1', ...active), /0 photo\(s\) in the database have no file/);
+  // One damaged file doesn't stop the others.
+  fs.writeFileSync(ph2, 'damaged');
+  await photoFiles.savePhoto(make(OLD), 'ph3', Buffer.from('Picture ph3'));
+  await refused(move(BOTH, ...APPLY), /1 photo file\(s\) can't be read\. They were not changed: ph2/);
+  fs.writeFileSync(ph2, good);
+  assert.equal(photoKeys(), 'k2,k2,k2');
   await withOther(() => refused(move(BOTH, '--retire=k1', ...active), /1 other connection/));
   // Something connects after the backup.
   const one = await database.connectOne();
@@ -197,13 +237,14 @@ test('a full encryption key change: add, activate, re-encrypt with a server runn
   await one.close();
   assert.deepEqual(await recorded(), ['k1', 'k2']);
 
-  assert.match(await ok(move(BOTH, '--retire=k1')), /still use "k1": 0\nOther connections to this database: 0\n/);
+  assert.match(await ok(move(BOTH, '--retire=k1')), /Values that still use "k1": 0\nPhoto files that still use "k1": 0\nOther connections to this database: 0\n/);
   assert.deepEqual(await recorded(), ['k1', 'k2'], 'a dry run');
   assert.match(await ok(move(BOTH, '--retire=k1', ...active)), /Backup: .*mysql-pre-pii-key-retire-[^]*no longer needs the key "k1"\.\nNext, BEFORE any server starts: remove it from PII_ENCRYPTION_KEYS/);
   assert.deepEqual(await recorded(), ['k2']);
   await refused(move(NEW, '--retire=k1', ...active), /If it was retired already, there is nothing left to do/);
 
   await withServer(NEW);
+  await photosOpen(NEW);
   assert.deepEqual(await recorded(), ['k2']);
   await chainValid(NEW);
   assert.match(await ok(script('verify-pii-copies.js', NEW)), new RegExp(`with ${await total()} value\\(s\\)\\.\\nOK`));
@@ -217,6 +258,10 @@ test('stopped re-encryption continues; a save during the run is kept', async () 
   let checked = 0;
   const part = await reencrypt(db, make(back), { batchSize: 4, stopped: () => ++checked > 3 });
   assert.deepEqual([part.stopped, part.rows], [true, 12]);
+  let files = 0;
+  const some = await photoFiles.reencryptPhotos(make(back), { stopped: () => ++files > 1 });
+  assert.deepEqual([some.stopped, some.written, photoKeys()], [true, 1, 'k1,k2,k2']);
+  await photosOpen(back);
   const mixed = await counts();
   assert.deepEqual([mixed.k1, mixed.k1 + mixed.k2], [4 + 11 * 2, await total()]);
   assert.equal((await verifyCopies(db, make(back))).bad, 0);
@@ -239,6 +284,7 @@ test('stopped re-encryption continues; a save during the run is kept', async () 
 
   assert.equal((await verifyCopies(db, make(back))).bad, 0);
   // For the next test: everything on k2, k1 retired.
+  assert.equal((await photoFiles.reencryptPhotos(make(BOTH))).written, 1);
   await reencrypt(db, make(BOTH));
   await db.prepare("DELETE FROM pii_key_checks WHERE key_id = 'k1'").run();
 });
@@ -280,7 +326,7 @@ test('a lookup key change: refusals, a failure that changes nothing, the change,
     }), /power cut/);
     // The connection is usable again: not locked, and saving at once.
     assert.equal(Number((await db.prepare('SELECT @@autocommit AS a').get()).a), 1);
-    assert.equal(Number((await db.prepare('SELECT COUNT(*) AS n FROM devices').get()).n), 0);
+    assert.equal(Number((await db.prepare('SELECT COUNT(*) AS n FROM devices').get()).n), 1);
   });
   assert.deepEqual(await everything(), original);
   // The connection breaks before the end.

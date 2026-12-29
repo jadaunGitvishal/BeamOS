@@ -13,6 +13,11 @@ values and their key protects nothing. Without the keys, though, the encrypted v
 restored database can't be read, so keep a safe copy of them somewhere else
 ([encryption.md](encryption.md#4-key-management)).
 
+The photos of field visits are in the uploads folder, encrypted (`field-visit-photos/*.enc`), and
+the backup copies them like every other file. They need the `PII_*` keys too.
+**Uploads backups from before these photos were encrypted still hold readable photos.** Delete
+them when you no longer need them ([encryption.md](encryption.md#photos-of-field-visits)).
+
 ## Nightly backup
 
 Needs `node`, `rsync` and the MySQL client tools (`mysqldump`).
@@ -121,8 +126,8 @@ database stays untouched until you are sure.
 
 5. Set `MYSQL_DATABASE=beamos_restored`. Make sure the server has the **same**
    `JWT_SECRET` and encryption keys (`DATA_ENCRYPTION_KEY`, `PII_*`) as when the backup was
-   made, and start it. If the backup is from before names, emails and phone numbers were
-   encrypted, the server refuses to start until the database is converted:
+   made, and start it. If the database or the uploads are from before personal data was
+   encrypted, the server refuses to start until they are converted:
    [encryption.md](encryption.md#converting-an-existing-database).
 
 6. Sign in, and check that screens reconnect. Remove the old database only after that.

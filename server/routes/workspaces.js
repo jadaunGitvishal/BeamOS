@@ -2,16 +2,17 @@ const express = require("express");
 const router = express.Router();
 const crypto = require("crypto");
 const path = require("path");
-const fs = require("fs");
 const config = require("../config");
 const { db } = require("../db/database");
 const { canAdminWorkspace, canAccessWorkspace, canWriteWorkspace, canManageOrgRegions, canLogFieldVisit, canReadFieldVisits, hasWorkspacePermission, workspacePermissionsOf } = require("../lib/permissions");
-const fieldVisitUpload = require("../middleware/fieldVisitUpload");
+const { fieldVisitUpload, extensionOf } = require("../middleware/fieldVisitUpload");
 const { sanitizeString } = require("../middleware/sanitize");
 const { sanitizeCoords } = require("../lib/geo");
 const { isDuplicateKeyError } = require("../lib/outage-format");
 const piiFields = require("../lib/pii-fields");
-const { pick, where, open, isUnavailable, emailForAudit } = require("../lib/pii-read");
+const { pick, where, open, openRow, isUnavailable, emailForAudit } = require("../lib/pii-read");
+const { piiCrypto } = require("../lib/pii-crypto");
+const photoFiles = require("../lib/photo-files");
 const {
   validateWorkspaceName, workspaceNameKey, lockOrgForWorkspaceNames, workspaceNameTaken, DUP_WORKSPACE_NAME,
 } = require("../lib/workspace-name");
@@ -1448,7 +1449,8 @@ async function snapshotDeviceTelemetry(deviceId) {
   };
 }
 
-function fieldVisitPhotoRow(p) {
+function fieldVisitPhotoRow(stored) {
+  const p = openRow("field_visit_photos", stored);
   return {
     id: p.id,
     visit_id: p.visit_id,
@@ -1468,10 +1470,11 @@ async function geocodePhotoPlace(photoId, lat, lon) {
   try {
     const name = await reverseGeocode(lat, lon);
     if (name) {
-      await db.prepare("UPDATE field_visit_photos SET place_name = ? WHERE id = ?").run(name, photoId);
+      const w = piiFields.write("field_visit_photos", { place_name: name });
+      await db.prepare(`UPDATE field_visit_photos SET ${w.set} WHERE id = ?`).run(...w.values, photoId);
     }
   } catch (e) {
-    console.warn(`[field-visit-photo] place-name lookup failed for ${photoId}: ${e.message}`);
+    console.warn(`[field-visit-photo] place-name lookup failed for ${photoId}: ${piiFields.logReason(e)}`);
   }
 }
 
@@ -1870,16 +1873,12 @@ function fieldVisitPhotoUpload(req, res, next) {
   });
 }
 
-function unlinkQuiet(filename) {
-  if (!filename) return;
-  fs.unlink(path.join(config.fieldVisitPhotosDir, path.basename(filename)), () => {});
-}
-
 // POST /:id/field-visits/:visitId/photos - upload ONE photo (multipart, field
 // name "photo") with latitude / longitude / gps_accuracy_meters form fields.
 // The GPS trio is REQUIRED and range-checked: a missing or out-of-range value
-// REJECTS the upload (and deletes the just-saved file), it is never merely
+// REJECTS the upload (nothing is saved), it is never merely
 // warned about - backend-enforced, matching every permission check here.
+// The picture is encrypted in memory, then saved (lib/photo-files.js).
 router.post(
   "/:id/field-visits/:visitId/photos",
   fieldVisitPhotoGate,
@@ -1893,14 +1892,12 @@ router.post(
 
     const coords = sanitizeCoords(req.body?.latitude, req.body?.longitude);
     if (!coords) {
-      unlinkQuiet(req.file.filename);
       return res.status(400).json({
         error: "latitude and longitude are required and must be valid coordinates (lat -90..90, lon -180..180, not 0,0)",
       });
     }
     const accuracy = fvFiniteInRange(req.body?.gps_accuracy_meters, 0, FV_GPS_ACCURACY_MAX_M);
     if (accuracy === null || accuracy <= 0) {
-      unlinkQuiet(req.file.filename);
       return res.status(400).json({
         error: `gps_accuracy_meters is required and must be a number > 0 and <= ${FV_GPS_ACCURACY_MAX_M}`,
       });
@@ -1910,13 +1907,24 @@ router.post(
     if (category) category = sanitizeString(category);
 
     const id = crypto.randomUUID();
-    await db
-      .prepare(
-        `INSERT INTO field_visit_photos
-           (id, visit_id, filepath, latitude, longitude, gps_accuracy_meters, photo_category)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(id, visit.id, req.file.filename, coords.latitude, coords.longitude, accuracy, category);
+    const w = piiFields.write("field_visit_photos", {
+      latitude: coords.latitude,
+      longitude: coords.longitude,
+      gps_accuracy_meters: accuracy,
+    });
+    // The file first: a row never points to a file that isn't there.
+    await photoFiles.savePhoto(piiCrypto(), id, req.file.buffer);
+    try {
+      await db
+        .prepare(
+          `INSERT INTO field_visit_photos (id, visit_id, filepath, ${w.columns}, photo_category)
+           VALUES (?, ?, ?, ${w.marks}, ?)`,
+        )
+        .run(id, visit.id, id + extensionOf(req.file), ...w.values, category);
+    } catch (e) {
+      await photoFiles.deletePhoto(id).catch(() => {});
+      throw e;
+    }
 
     logActivity(
       req.user.id,
@@ -1936,7 +1944,8 @@ router.post(
   }),
 );
 
-// GET /:id/field-visits/:visitId/photos/:photoId - stream the photo file.
+// GET /:id/field-visits/:visitId/photos/:photoId - the picture, decrypted after the permission
+// check. No other route reaches the folder (test/field-visit-photo-files.test.js).
 router.get(
   "/:id/field-visits/:visitId/photos/:photoId",
   asyncHandler(async (req, res) => {
@@ -1951,12 +1960,20 @@ router.get(
       .get(req.params.photoId, req.params.visitId, ws.id);
     if (!photo) return res.status(404).json({ error: "Photo not found" });
 
-    const safePath = path.resolve(config.fieldVisitPhotosDir, path.basename(photo.filepath));
-    if (!safePath.startsWith(path.resolve(config.fieldVisitPhotosDir))) {
-      return res.status(403).json({ error: "Invalid path" });
+    let picture;
+    try {
+      picture = await photoFiles.readPhoto(piiCrypto(), photo.id);
+    } catch (e) {
+      if (!(e instanceof photoFiles.PhotoFileError)) throw e;
+      console.error(`[field-visit-photo] the file of photo ${photo.id} can't be read: ${e.reason}`);
+      return e.kind === "missing"
+        ? res.status(404).json({ error: e.message, code: "PHOTO_FILE_MISSING" })
+        : res.status(503).json({ error: e.message, code: "PHOTO_UNREADABLE" });
     }
-    if (!fs.existsSync(safePath)) return res.status(404).json({ error: "Photo file missing" });
-    res.sendFile(safePath);
+    res.type(path.extname(photo.filepath) || ".bin");
+    if (!/^image\//.test(res.get("Content-Type"))) res.type("application/octet-stream");
+    res.set({ "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" });
+    res.send(picture);
   }),
 );
 

@@ -1,30 +1,15 @@
 'use strict';
 
 // Ref 43 (Field Visit Inspections): multer instance for technician-uploaded
-// inspection photos. Separate from middleware/upload.js because the destination
-// (config.fieldVisitPhotosDir), the size ceiling (a single phone photo, not bulk
-// signage content) and the type filter (images only) all differ.
+// inspection photos. Separate from middleware/upload.js because the size ceiling (a
+// single phone photo, not bulk signage content) and the type filter (images only) differ.
+//
+// The upload stays in memory: the picture reaches the disk only encrypted
+// (lib/photo-files.js), and never as a temporary file.
 
 const multer = require('multer');
 const path = require('path');
-const { v4: uuidv4 } = require('uuid');
 const config = require('../config');
-
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, config.fieldVisitPhotosDir);
-  },
-  filename: (req, file, cb) => {
-    // Same UTF-8 recovery as middleware/upload.js (busboy decodes the filename
-    // header as latin1). The stored name is a random uuid + extension, so this
-    // only matters for deriving a sane extension.
-    if (file.originalname) {
-      file.originalname = Buffer.from(file.originalname, 'latin1').toString('utf8');
-    }
-    const ext = path.extname(file.originalname).toLowerCase().slice(0, 10);
-    cb(null, `${uuidv4()}${ext}`);
-  },
-});
 
 const fileFilter = (req, file, cb) => {
   if (file.mimetype && file.mimetype.startsWith('image/')) {
@@ -35,10 +20,16 @@ const fileFilter = (req, file, cb) => {
 };
 
 const fieldVisitUpload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   fileFilter,
-  limits: { fileSize: config.fieldVisitPhotoMaxBytes },
+  limits: { fileSize: config.fieldVisitPhotoMaxBytes, files: 1 },
   defParamCharset: 'utf8',
 });
 
-module.exports = fieldVisitUpload;
+// ".jpg", or "" for a name without a usable extension. The rest of the name isn't kept.
+function extensionOf(file) {
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  return /^\.[a-z0-9]{1,9}$/.test(ext) ? ext : '';
+}
+
+module.exports = { fieldVisitUpload, extensionOf };

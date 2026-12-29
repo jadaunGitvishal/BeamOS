@@ -23,7 +23,7 @@ them, but does not try to answer them.
 
 | Requirement | State |
 |---|---|
-| AES-256 at rest | ✅ **For secrets the app must read back** (TOTP seeds, customer AI keys): AES-256-GCM. ✅ **Verify-only secrets** are one-way hashed instead: passwords (bcrypt); API, SCIM and device tokens and recovery codes (SHA-256). ⚠️ **All other data** (content, telemetry, tickets, proof-of-play, user profiles) is **not** encrypted by the application. It relies on database/disk encryption, which is an infrastructure control. |
+| AES-256 at rest | ✅ **For secrets the app must read back** (TOTP seeds, customer AI keys): AES-256-GCM. ✅ **Verify-only secrets** are one-way hashed instead: passwords (bcrypt); API, SCIM and device tokens and recovery codes (SHA-256). ✅ **Personal data** (names, emails, phone numbers, audit details, field-visit photos and positions): AES-256-GCM with its own keys (§4d). ⚠️ **All other data** (content, telemetry, tickets, proof-of-play) is **not** encrypted by the application. It relies on database/disk encryption, which is an infrastructure control. |
 | TLS 1.2+ in transit | ✅ **Whenever BeamOS terminates TLS itself**, TLS 1.0/1.1 are refused and HSTS is sent. ⚠️ **Plain HTTP remains possible by design** for self-hosted LANs. ✅ **App-to-MySQL TLS is available and verified** (`MYSQL_SSL=verify-ca` / `verify-full`, TLS 1.2+, §3d). ⚠️ It is **off by default**, and a remote DB without it logs a start-up warning. |
 | Keys in a certified KMS/HSM | ⚠️ **BeamOS has no built-in KMS/HSM integration.** It accepts an **externally supplied** key (`DATA_ENCRYPTION_KEY`), which a deployment can load from Key Vault, Secrets Manager or similar at start-up. The key is then held in process memory. That is not HSM-resident or envelope encryption. |
 
@@ -39,14 +39,14 @@ BeamOS stores only Stripe's customer and subscription IDs.
 
 | Category | Where | What exactly | Sensitivity | Application-layer protection at rest |
 |---|---|---|---|---|
-| **User accounts** | `users`, `organization_members`, `workspace_members`, `*_invites` | Email, name, phone (Ref 43), avatar URL, role, plan, Stripe customer/subscription IDs, login provider, SCIM IDs, last login | Personal data | Password: **bcrypt**. TOTP seed: **AES-256-GCM**. Everything else is plaintext. |
+| **User accounts** | `users`, `organization_members`, `workspace_members`, `*_invites` | Email, name, phone (Ref 43), avatar URL, role, plan, Stripe customer/subscription IDs, login provider, SCIM IDs, last login | Personal data | Password: **bcrypt**. TOTP seed: **AES-256-GCM**. Email, name, phone and avatar URL: **AES-256-GCM** (§4d). Everything else is plaintext. |
 | **Authentication secrets** | `users.password_hash`, `users.totp_secret_enc`, `totp_recovery_codes`, `api_tokens`, `scim_tokens`, `devices.device_token` | See §2 | Credentials | All hashed or encrypted (§2) |
 | **Content** | `content`, `playlists*`, `layouts`, `layout_zones`, `widgets`, `kiosk_pages`, `schedules`, `campaigns`, `content_folders` + **files** in `uploads/content/` | Uploaded images and videos, their metadata, playlists, schedules, widget and kiosk definitions | Customer business data | Plaintext (DB and disk) |
 | **Devices** | `devices`, `device_groups*`, `video_walls*`, `device_fingerprints` | Name, IP address, hardware identity (model, serial, MAC, SIM ICCID and provider), install and warranty dates, assignment | Asset data; the IP address is personal-adjacent | Plaintext, except `device_token`, which is SHA-256 hashed |
-| **Device telemetry** | `device_telemetry`, `device_status_log`, `device_events`, `device_usage_daily`, `device_network_usage`, `event_loop_lag`, `player_debug_logs` | Battery, storage, RAM, CPU, Wi-Fi SSID and RSSI, uptime, **GPS lat/long** (Ref 32), status history, data usage | Operational; **location data** | Plaintext |
+| **Device telemetry** | `device_telemetry`, `device_status_log`, `device_events`, `device_usage_daily`, `device_network_usage`, `event_loop_lag`, `player_debug_logs` | Battery, storage, RAM, CPU, Wi-Fi SSID and RSSI, uptime, **GPS lat/long of the display** (Ref 32), status history, data usage, players' error logs with their IP address | Operational; **location data** | Plaintext, except the IP address in `player_debug_logs` (§4d) |
 | **Screenshots** | `screenshots` + **files** in `uploads/screenshots/` | What a screen was displaying | Can show customer content | Plaintext |
 | **Proof-of-play** | `play_logs` | Which content played where and when, for how long | Business/contract data | Plaintext |
-| **Field visits** (Ref 43) | `field_visits`, `field_visit_photos` + **files** in `uploads/field-visit-photos/` | Technician, remarks, device metrics, **geotagged photos** (lat/long, accuracy, place name) | Personal data + **location** | Plaintext |
+| **Field visits** (Ref 43) | `field_visits`, `field_visit_photos` + **files** in `uploads/field-visit-photos/` | Technician, remarks, device metrics, **geotagged photos** (lat/long, accuracy, place name) | Personal data + **location** | Position, accuracy, place name and the photo files: **AES-256-GCM** (§4d). Remarks and metrics are plaintext |
 | **Tickets and SLA** | `tickets`, `ticket_escalations`, `outage_history`, `outage_escalations`, `warranty_alerts`, `alert_configs` | Titles, descriptions, status, outage timeline | Operational | Plaintext |
 | **SIM inventory** (Ref 65) | `sim_inventory` | ICCID, serial, carrier, notes | Asset data | Plaintext |
 | **Audit log** (Ref 17) | `activity_log`, `activity_log_chain` | Who did what, from which IP | Security record | Details and IP address encrypted (§4d); the rest plaintext. **Tamper-evident** SHA-256 hash chain |
@@ -133,15 +133,15 @@ Everything else in the §1 table is stored in plaintext **as far as BeamOS's
 code is concerned**. That includes:
 
 - content files and metadata
-- telemetry and GPS
+- telemetry, and the GPS position of displays
 - screenshots
 - proof-of-play
-- tickets
-- field-visit photos and locations
+- tickets, field-visit remarks and device notes
 - organization names, and who did what and when in the audit log
 - backups (apart from the values that are encrypted in the database)
 
-User names, emails, phone numbers, and the details and IP addresses in the audit log **are**
+User names, emails, phone numbers, the details and IP addresses in the audit log, and the
+photos and positions of field visits **are**
 encrypted (§4d), but some personal data also appears in the places above: see ["Personal data in other places"](#personal-data-in-other-places).
 
 Encrypting these at rest is the job of the layers underneath. Each deployment
@@ -457,7 +457,8 @@ so no plaintext was printed). The results were identical.
 
 ### 4d. Keys for personal data (`PII_*`)
 
-Names, emails and phone numbers are in the database **only encrypted**. The keys are
+Names, emails, phone numbers, and the photos and positions of field visits are stored **only
+encrypted**. The keys are
 required: without them the server and its scripts refuse to start. BeamOS never makes keys
 by itself, and has no default ones. An older database has to be converted once: see
 ["Converting an existing database"](#converting-an-existing-database).
@@ -509,6 +510,23 @@ The list is in [`lib/pii-fields.js`](../server/lib/pii-fields.js):
 | `workspaces` | `billing_contact_email`, `billing_notes` | |
 | `outage_escalations`, `ticket_escalations`, `warranty_alerts` | `recipient_email` | |
 | `activity_log` | `details`, `ip_address` | |
+| `field_visit_photos` | `latitude`, `longitude`, `gps_accuracy_meters`, `place_name` | |
+| `player_debug_logs` | `ip` | |
+
+The picture files of field visits are encrypted too: see
+["Photos of field visits"](#photos-of-field-visits).
+
+**What is not encrypted:**
+
+- free text in tickets and their comments, the remarks of field visits, and device notes
+- organization names, and other names that people type
+- content files (`uploads/content/`) and screenshots
+- the GPS position of a display (`device_telemetry`): it is equipment data
+
+These rely on the encryption of the database and its disk (§2c). More places are listed under
+["Personal data in other places"](#personal-data-in-other-places).
+
+How the values are saved:
 
 - A save writes the encrypted value and its lookup code in one SQL statement. If a value
   can't be encrypted, the save fails. Clearing a value clears both.
@@ -533,6 +551,29 @@ time, which are readable, they can work out the hash for a guessed `details` and
 and compare it. Both have to be guessed exactly and together. That is realistic for entries
 with little unknown text, such as a sign-in by a known email from one of a few IP addresses.
 
+#### Photos of field visits
+
+A picture can show people, and phones write a GPS position into it. The files in
+`uploads/field-visit-photos/` are therefore encrypted ([`lib/photo-files.js`](../server/lib/photo-files.js)):
+
+- **Format:** AES-256-GCM with the same keys. A file is called `<photo ID>.enc` and starts with
+  `beamos-file:v1:<keyId>`. It is bound to its photo ID: files that change places don't open.
+- **Saving:** an upload stays in memory until it is encrypted. It is written under a temporary
+  name, already encrypted, and then renamed. A readable copy is never on the disk, also not
+  after an error.
+- **Viewing:** only through the API, which checks the permission first and then decrypts. No
+  other address reaches the folder. Browsers are told not to store the picture.
+- **Errors:** a missing file gives `404 PHOTO_FILE_MISSING`. A damaged file, one that belongs to
+  another photo, or one whose key is missing gives `503 PHOTO_UNREADABLE`. The log names the
+  photo's ID.
+
+A position or accuracy that can't be read is `null` in the API, never text.
+
+**Place names** ("Gurugram, Haryana, India") come from OpenStreetMap's Nominatim service. For
+that, the technician's position is sent to it, so this is **off by default**. To turn it on, set
+`REVERSE_GEOCODE_ENABLED=true`; `NOMINATIM_URL` can point to a server of your own. Place names
+that were saved before stay.
+
 #### How the values are read
 
 All reads go through [`lib/pii-read.js`](../server/lib/pii-read.js). API responses keep the
@@ -550,12 +591,12 @@ same fields, values and permissions as before.
   compare them. All other searches use the lookup code.
 
 **To check a database**, run `node scripts/verify-pii-copies.js` in `server/`. It decrypts
-every value, works out every lookup code again, changes nothing, and prints counts and row
-IDs only. Exit code 0 means that everything is right.
+every value and photo file, works out every lookup code again, changes nothing, and prints counts,
+row IDs and file IDs only. Photos in the database without any file are a warning. Exit code 0 means that everything is right.
 
 **To repair a value**, enter it again in BeamOS, or take the row's `_enc` and `_lookup`
 columns from a backup made with the same keys. There is no readable value left to make it
-from. An audit entry can only come from a backup: BeamOS never changes one.
+from. A damaged photo file can only come from a backup of the uploads folder. An audit entry can only come from a backup: BeamOS never changes one.
 
 #### Personal data in other places
 
@@ -565,7 +606,7 @@ Encryption covers the columns above. Names, emails or phone numbers can also be 
 |---|---|
 | `organizations.name` | Organizations created before the neutral default name ("Organization 1a2b3c4d") can still be named after the person. They aren't renamed |
 | Free text and names that people type | Tickets and their comments, field-visit notes, names of devices, locations, groups, tokens and content |
-| Content files, field-visit photos | Whatever they show |
+| Content files and screenshots | Whatever they show |
 | Browsers of people who are signed in | Name, email and mobile number. Removed at sign-out, and when the session ends or expires. If the page is closed at that moment: the next time BeamOS is opened there |
 | Session tokens from before this change | The email, until the token expires. New tokens have the user ID and role only |
 | Data-platform export (S3) | Email addresses in files from before this change, and in new files if `DATA_PLATFORM_EXPORT_USER_EMAILS=true` |
@@ -574,6 +615,8 @@ Encryption covers the columns above. Names, emails or phone numbers can also be 
 | Emails, CSV/Excel/PDF exports and scheduled reports that were sent or downloaded | Names and emails |
 | Google, Microsoft, the SCIM identity provider, Stripe, and the email and SMS providers | What a sign-in, a payment or a message needs |
 | Older database backups, dumps, snapshots, MySQL binary logs, replicas | Every readable value, from before the conversion |
+| **Older backups of the uploads folder** (`content-latest/`, `content-<date>/`, `content-monthly-<month>/`, disk snapshots) | **Readable field-visit photos**, from before the conversion |
+| OpenStreetMap, only if `REVERSE_GEOCODE_ENABLED=true` | Where a technician was when a photo was uploaded. Older versions sent this by default |
 | SQLite files from before MySQL (`server/db/*.db` and copies) | Every readable value |
 
 Server logs have row IDs and masked values (`a***@example.com`, `***210`). They have no
@@ -586,12 +629,14 @@ that they are run for.
 
 If the readable columns still exist, **the server refuses to start**, before it changes
 anything, and names the scripts below in this order. It never removes the columns by itself.
+It also refuses while the folder of field-visit photos has readable pictures. The scripts convert
+both, so they need the server's `UPLOADS_DIR` or `DATA_DIR` too, if it is set.
 
 You need MySQL's own `mysqldump`, and free disk space for a backup and for a second copy of
 the largest table. In `server/`, with the same settings as the server, including the three
 `PII_*` settings:
 
-1. **Stop every BeamOS server** that uses this database, and back up the database
+1. **Stop every BeamOS server** that uses this database, and back up the database and the uploads
    ([`backup-restore.md`](backup-restore.md)).
 2. Encrypt, and check:
 
@@ -609,7 +654,8 @@ node scripts/remove-readable-pii.js --apply --database=<name>
 ```
 
 4. Start the server. Sign in, and check some users.
-5. **Delete what still has the readable values**, once you no longer need it: older backups
+5. **Delete what still has the readable values**, once you no longer need it: older backups of
+   the uploads folder (**they still hold readable photos**), older database backups
    and dumps (also the one that step 3 makes), snapshots of the database or its disk, and
    MySQL binary logs. The script doesn't delete any of them. Replicas remove their columns
    when they replay the change, but their own binary logs and backups stay.
@@ -643,6 +689,13 @@ that the old values don't stay in the table's file. The space of the old file is
 to the disk, but not overwritten: encrypt the disk (§2c). If it is interrupted, each table is
 either unchanged or done. Run it again: it continues with the rest.
 
+**The photo files** are encrypted one by one, next to the readable ones, so the disk needs room for
+a second copy of them. A file is always complete or not there: stop the scripts and run them again
+at any time. `remove-readable-pii.js` deletes the readable files last, after every encrypted
+file was checked, and compares each one again directly before. The database backup it makes
+doesn't have them. Pictures whose visit was deleted are kept too, encrypted as
+`<file name>.enc`; they aren't shown anywhere, and you can delete them.
+
 **A large audit log** is handled in small batches, and long steps print their progress every few
 seconds. With 200,000 entries, on a development laptop with MySQL on the same machine:
 
@@ -656,14 +709,32 @@ seconds. With 200,000 entries, on a development laptop with MySQL on the same ma
 | the audit log's tamper check | 4 s |
 
 No step used more than about 125 MB of memory. A database that was converted before the audit
-log was added to the list goes through the same steps again; what is encrypted already stays
-as it is.
+log, or the field visits, were added to the list goes through the same steps again; what is
+encrypted already stays as it is.
 
 An older BeamOS version can't run on the converted database. To go back, restore the backup
 from step 1 or 3.
 
 `scripts/create-platform-admin.js` and `server/scripts/migrate-sqlite-to-mysql.js` save
 encrypted values too, and need the same settings.
+
+#### Checklist for a new live server
+
+1. Make new keys for this server (below). Save them in the secret store **and** in a second
+   secure copy that two named people can reach.
+2. Set `NODE_ENV=production`, the three `PII_*` settings, `DATA_ENCRYPTION_KEY` and `JWT_SECRET`.
+   Every key has its own value.
+3. Turn on disk encryption for the database, the uploads folder and the backups, and
+   `MYSQL_SSL` if MySQL is on another host.
+4. Start the server. The log must say `[pii] keys verified`.
+5. If you bring an older database or uploads folder: convert them first (above).
+6. Run `node scripts/verify-pii-copies.js`. It must end with exit code 0.
+7. Set up the nightly backup of the database **and** the uploads folder. Never put the keys next
+   to it. Restore it once as a test, with the keys from the second copy.
+8. Leave `REVERSE_GEOCODE_ENABLED`, `CONTACT_FORM_TO` and
+   `DATA_PLATFORM_EXPORT_USER_EMAILS` unset, unless you want personal data to go there.
+9. Delete the old readable copies, once they are no longer needed: databases, dumps, uploads
+   backups, SQLite files, logs.
 
 #### Creating the keys
 
@@ -740,7 +811,8 @@ The first start with valid settings ties the database to those keys, so save bot
 
 Keep these rules in every case:
 
-- **Keep an old key until every backup made with it is deleted.** Old backups, snapshots and
+- **Keep an old key until every backup made with it is deleted**, also backups of the uploads
+  folder. Old backups, snapshots and
   MySQL binary logs still need the old encryption key, and a restored old database also needs
   the old lookup key. Store it as safely as the current keys, with a note of the backups that
   need it. Without it, those backups can't be read.
@@ -768,7 +840,8 @@ node scripts/reencrypt-pii.js                             # dry run: values per 
 node scripts/reencrypt-pii.js --apply --database=<name>
 ```
 
-   It can be stopped with Ctrl+C and run again. It doesn't change `updated_at`.
+   It can be stopped with Ctrl+C and run again. It doesn't change `updated_at`. It also moves the
+   photo files, one by one. The backup it makes is of the database only.
 
 5. **Stop every server** and retire the old key. This checks every value again:
 
@@ -776,6 +849,10 @@ node scripts/reencrypt-pii.js --apply --database=<name>
 node scripts/reencrypt-pii.js --retire=2027a              # dry run
 node scripts/reencrypt-pii.js --retire=2027a --apply --database=<name>
 ```
+
+   It refuses while a value or a photo file still uses the key. It also refuses when photos in
+   the database have no file, because a wrong `UPLOADS_DIR` looks the same. If the files really
+   are lost, add `--missing-photos=<number>`.
 
 6. **Before any server starts,** remove the old pair from `PII_ENCRYPTION_KEYS` on every
    server. A server that still has it records the key again when it starts, and step 5 has to
@@ -842,6 +919,7 @@ Restore it from the second copy.
 **Tests.** [`pii-crypto.test.js`](../server/test/pii-crypto.test.js),
 [`pii-key-check.test.js`](../server/test/pii-key-check.test.js),
 [`pii-key-change.test.js`](../server/test/pii-key-change.test.js) (both key changes),
+[`field-visit-photo-files.test.js`](../server/test/field-visit-photo-files.test.js) (photos),
 [`pii-write-paths.test.js`](../server/test/pii-write-paths.test.js),
 [`pii-read-paths.test.js`](../server/test/pii-read-paths.test.js) and
 [`pii-existing-data.test.js`](../server/test/pii-existing-data.test.js) (converting an older

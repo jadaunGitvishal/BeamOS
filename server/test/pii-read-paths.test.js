@@ -11,6 +11,8 @@ process.env.MYSQL_DATABASE = `beamos_test_pii_${crypto.randomBytes(4).toString('
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+process.env.UPLOADS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'pii-uploads-'));
+fs.mkdirSync(path.join(process.env.UPLOADS_DIR, 'field-visit-photos'));
 const https = require('node:https');
 const { execFile } = require('node:child_process');
 const { PassThrough } = require('node:stream');
@@ -160,7 +162,7 @@ before(async () => {
 });
 
 after(async () => {
-  fs.rmSync(tmp, { recursive: true, force: true });
+  for (const dir of [tmp, process.env.UPLOADS_DIR]) fs.rmSync(dir, { recursive: true, force: true });
   if (google) await google.stop?.();
   if (app) await app.stop(); else if (db) await db.close();
   if (server) {
@@ -365,6 +367,18 @@ test('tickets, campaigns, SIMs, field visits and their report', async () => {
   await run("INSERT INTO field_visits (id, device_id, workspace_id, technician_user_id, visit_type, status, created_at, completed_at) VALUES ('fv', ?, ?, ?, 'installation', 'completed', ?, ?)", device, ws, ann.id, lastWeek, lastWeek);
   assert.match((await api('GET', `${base}/field-visits`, boss)).text, /ann@pii\.test/);
   assert.match((await api('GET', `${base}/field-visits/fv`, boss)).text, /ann@pii\.test/);
+  const form = new FormData();
+  form.append('photo', new Blob(['picture'], { type: 'image/jpeg' }), 'p.jpg');
+  const position = { latitude: 28.459497, longitude: 77.026638, gps_accuracy_meters: 12.3456 };
+  for (const [k, v] of Object.entries(position)) form.append(k, String(v));
+  const photo = await fetch(`${app.base}${base}/field-visits/fv/photos`, { method: 'POST', headers: { authorization: `Bearer ${boss.token}` }, body: form });
+  assert.equal(photo.status, 201);
+  const place = piiFields.write('field_visit_photos', { place_name: 'Gurugram, Haryana' });
+  await run(`UPDATE field_visit_photos SET ${place.set}`, ...place.values);
+  const [shown] = (await api('GET', `${base}/field-visits/fv`, boss)).body.photos;
+  assert.deepEqual([shown.latitude, shown.longitude, shown.gps_accuracy_meters, shown.place_name], [...Object.values(position), 'Gurugram, Haryana']);
+  const debug = piiFields.write('player_debug_logs', { ip: '203.0.113.77' });
+  await run(`INSERT INTO player_debug_logs (${debug.columns}) VALUES (${debug.marks})`, ...debug.values);
   const report = (format) => api('GET', `/api/reports/field-operations?period=week&format=${format}`, boss);
   for (const format of ['json', 'csv', 'xlsx', 'pdf']) {
     const r = await report(format);
@@ -484,9 +498,9 @@ test('a damaged or missing value: neutral text, one log line, never saved, a sig
   assert.deepEqual(await readAudit(db, '1 = 1', [], (d) => d.includes(UNAVAILABLE)), []);
 });
 
-test('a full mysqldump has no email, name or phone in these tables', async (t) => {
+test('a full mysqldump has no email, name, phone, position or IP address in these tables', async (t) => {
   const values = [...savedValues].filter((v) => v.length > 2);
-  for (const v of [boss.email, boss.name, boss.phone, ann.email, ann.name, ann.phone, 'mia@pii.test']) assert.ok(values.includes(v), v);
+  for (const v of [boss.email, boss.name, boss.phone, ann.email, ann.name, ann.phone, 'mia@pii.test', '28.459497', '77.026638', '12.3456', 'Gurugram, Haryana', '203.0.113.77']) assert.ok(values.includes(v), v);
   const dump = await dumpText(config);
   // Numbers also without the country code.
   const search = [...values, ...values.filter((v) => /^\+\d{11,}$/.test(v)).map((v) => v.slice(-10))];

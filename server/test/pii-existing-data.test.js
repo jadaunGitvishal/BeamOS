@@ -10,6 +10,10 @@ process.env.MYSQL_DATABASE = `beamos_test_pii_${crypto.randomBytes(4).toString('
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
+const uploads = fs.mkdtempSync(path.join(os.tmpdir(), 'pii-uploads-'));
+process.env.UPLOADS_DIR = uploads;
+const folder = path.join(uploads, 'field-visit-photos');
+fs.mkdirSync(folder);
 const { spawnSync } = require('node:child_process');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -27,8 +31,10 @@ const { FIELDS, copyColumns, copyIndexes, write } = require('../lib/pii-fields')
 const { piiCrypto, createPiiCrypto, parseSettings } = require('../lib/pii-crypto');
 const { readableColumns, encryptExisting, verifyCopies } = require('../lib/pii-copies');
 const { removeReadable, removalSql } = require('../scripts/remove-readable-pii');
+const photoFiles = require('../lib/photo-files');
 const { verifyAndRepairSchema } = require('../lib/schema-check');
 const { checkPiiKeys } = require('../lib/pii-key-check');
+const { openRow } = require('../lib/pii-read');
 const { startServer } = require('./helpers/spawn-server');
 
 const NAME = config.mysqlDatabase;
@@ -47,6 +53,7 @@ const query = async (sql, p = []) => {
   try { return (await c.query(sql, p))[0]; } finally { await c.end(); }
 };
 const run = (sql, ...p) => query(sql, p);
+const addNew = (id) => { const w = write('users', { email: `${id}@pii.test`, name: `Name ${id}` }); return run(`INSERT INTO users (id, ${w.columns}) VALUES (?, ${w.marks})`, id, ...w.values); };
 const row = async (sql, ...p) => (await query(sql, p))[0];
 const addUser = (id, email, phone = null, name = `Name ${id}`) => run('INSERT INTO users (id, email, phone, name, updated_at) VALUES (?, ?, ?, ?, 1000)', id, email, phone, name);
 const script = (name, args = [], env = {}) => {
@@ -77,7 +84,7 @@ after(async () => {
   if (db) await db.close();
   await admin.query(`DROP DATABASE IF EXISTS \`${NAME}\``);
   await admin.end();
-  fs.rmSync(backups, { recursive: true, force: true });
+  for (const dir of [backups, uploads]) fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('a new database has no readable column, and requires the encrypted ones', async () => {
@@ -213,6 +220,99 @@ test('an interrupted removal: the rest is untouched, the server refuses, running
   verified();
   for (const t of PII_TABLES) assert.match(removalSql(t, ['x']), /, ALGORITHM=COPY$/);
   for (const t of ['workspace_invites', 'workspaces', 'organizations', 'users']) await query(`DELETE FROM ${t}`);
+});
+
+test('old field-visit photos: positions and picture files, the whole way', async () => {
+  const PLACE = 'Gurugram, Haryana', IP = '203.0.113.77', LAT = 28.459497, LON = -77.026638;
+  const picture = (name) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from(`Exif ${name}`), crypto.randomBytes(500)]);
+  const files = () => fs.readdirSync(folder).sort();
+  const put = (name, bytes = picture(name)) => { fs.writeFileSync(path.join(folder, name), bytes); return bytes; };
+  const open = (id) => photoFiles.readPhoto(pii, id);
+
+  await makeOldSchema(query, ['field_visit_photos', 'player_debug_logs']);
+  await addNew('int-9');
+  await run("INSERT INTO organizations (id, name, owner_user_id) VALUES ('org', 'O', 'int-9')");
+  await run("INSERT INTO workspaces (id, organization_id, name) VALUES ('ws', 'org', 'W')");
+  await run("INSERT INTO devices (id, workspace_id, name) VALUES ('dev', 'ws', 'D')");
+  await run("INSERT INTO field_visits (id, device_id, workspace_id, visit_type) VALUES ('fv', 'dev', 'ws', 'repair')");
+  const addPhoto = (id, file) => run('INSERT INTO field_visit_photos (id, visit_id, filepath, latitude, longitude, gps_accuracy_meters, place_name) VALUES (?, ?, ?, ?, ?, ?, ?)', id, 'fv', file, LAT, LON, 8.5, PLACE);
+  for (let i = 1; i <= 4; i++) await addPhoto(`ph${i}`, `old${i}.jpg`);
+  await run('INSERT INTO player_debug_logs (device_id, ip) VALUES (?, ?)', 'dev', IP);
+  const old = Object.fromEntries([1, 2, 3, 4].map((i) => [`ph${i}`, put(`old${i}.jpg`)]));
+  old['gone.png'] = put('gone.png');   // its visit was deleted
+  put('.gitkeep', Buffer.alloc(0));
+  const originals = files();
+
+  assert.match((await server(true)).output, /columns field_visit_photos\.latitude, field_visit_photos\.longitude, [^)]*player_debug_logs\.ip\)/);
+  const dry = script('encrypt-existing-pii.js');
+  assert.match(dry.stdout, /field_visit_photos: 4 row\(s\), 4 to encrypt\nplayer_debug_logs: 1 row\(s\), 1 to encrypt\n[^]*Readable photo files: 5, 5 to encrypt\n/);
+  assert.deepEqual(files(), originals);
+
+  // Stopped after two files, then cut off in the middle of the third.
+  const database = require('../db/database');
+  let one = await database.connectOne();
+  let n = 0;
+  assert.deepEqual(await photoFiles.encryptPhotos(one.db, pii, { apply: true, stopped: () => ++n > 2 }), { files: 2, toWrite: 2, written: 2, stopped: true });
+  await one.close();
+  await new Promise((r) => setTimeout(r, 200));   // script() blocks this process: let the connection close first
+  assert.equal(files().length, originals.length + 2);
+  put('ph2.enc.0123456789ab.tmp', Buffer.from('half'));
+  fs.utimesSync(path.join(folder, 'ph2.enc.0123456789ab.tmp'), new Date(0), new Date(0));
+  refused(script('verify-pii-copies.js'), /problem\(s\)/);
+  refused(remove(...APPLY), /missing or wrong/);
+  const applied = script('encrypt-existing-pii.js', ['--apply']);
+  assert.equal(applied.status, 0, applied.stdout + applied.stderr);
+  assert.match(applied.stdout, /Readable photo files: 5, 3 to encrypt, 3 written\n/);
+  assert.deepEqual(files(), [...originals, 'gone.png.enc', 'ph1.enc', 'ph2.enc', 'ph3.enc', 'ph4.enc'].sort());
+  for (const [id, bytes] of Object.entries(old)) assert.ok((await open(id)).equals(bytes), id);
+  for (const f of originals.filter((x) => x !== '.gitkeep')) assert.ok(fs.readFileSync(path.join(folder, f)).equals(old[f.replace(/^old(\d)\.jpg$/, 'ph$1')]), 'the old files are unchanged');
+  assert.match(verified(), /Checked 5 photo file\(s\)\.\n[^]*Still readable, compared and equal: .*5 photo file\(s\)\. Next/);
+
+  // Swapped, damaged, missing: found, nothing is removed, and made again.
+  const at = (id) => path.join(folder, `${id}.enc`);
+  const one1 = fs.readFileSync(at('ph1'));
+  fs.renameSync(at('ph2'), at('ph1'));
+  fs.writeFileSync(at('ph2'), one1);
+  fs.truncateSync(at('ph3'), 100);
+  fs.unlinkSync(at('ph4'));
+  const bad = script('verify-pii-copies.js');
+  refused(bad, /4 problem\(s\)/);
+  assert.match(bad.stdout, /photo files: 3 unreadable\. File IDs: ph1, ph2, ph3\n/);
+  assert.match(bad.stdout, /photo files: 1 missing\. File IDs: ph4\n/);
+  refused(remove(...APPLY), /4 encrypted photo file\(s\) are missing or wrong \(3 unreadable, 1 missing\)/);
+  for (const f of originals) assert.ok(files().includes(f));
+  assert.match(script('encrypt-existing-pii.js', ['--apply']).stdout, /5, 4 to encrypt, 4 written/);
+
+  // The columns first; then the files, stopped in between.
+  one = await database.connectOne();
+  let asked = 0;
+  await assert.rejects(removeReadable(one.db, pii, { backup: async () => {}, log: () => {}, stopped: () => ++asked > 4 }), /photo files that are left/);
+  await one.close();
+  assert.deepEqual(await left(), {});
+  assert.deepEqual(files().filter((f) => /\.(jpg|png)$/.test(f)), ['old2.jpg', 'old3.jpg', 'old4.jpg']);
+  assert.match((await server(true)).output, /the folder field-visit-photos still has 3 readable photo file\(s\)\. Stop every BeamOS server/);
+  assert.match(script('encrypt-existing-pii.js', ['--apply']).stdout, /Readable photo files: 3, 0 to encrypt, 0 written/);
+  assert.match(remove().stdout, /photo files to remove: 3\n[^]*Encrypted photo files that are missing or wrong: 0\n/);
+  const done = remove(...APPLY);
+  assert.equal(done.status, 0, done.stdout + done.stderr);
+  assert.match(done.stdout, /photo files: removed 3\n[^]*Older backups of the uploads folder STILL have readable/);
+  assert.deepEqual(files(), ['.gitkeep', 'gone.png.enc', 'ph1.enc', 'ph2.enc', 'ph3.enc', 'ph4.enc']);
+  for (const [id, bytes] of Object.entries(old)) assert.ok((await open(id)).equals(bytes), id);
+  for (const f of files()) assert.ok(!fs.readFileSync(path.join(folder, f)).includes('Exif'), f);
+  assert.match(remove(...APPLY).stdout, /Nothing to remove/);
+  assert.deepEqual(await shapeOf(query), fresh);
+
+  const photo = openRow('field_visit_photos', await row("SELECT * FROM field_visit_photos WHERE id = 'ph1'"));
+  assert.deepEqual([photo.latitude, photo.longitude, photo.gps_accuracy_meters, photo.place_name], [LAT, LON, 8.5, PLACE]);
+  assert.deepEqual(findInDump(await dumpText(config), [String(LAT), String(LON), PLACE, IP]).found, {});
+  // A photo without any file is a warning.
+  fs.unlinkSync(at('ph4'));
+  assert.match(verified(), /WARNING: 1 photo\(s\) in the database have no file [^]*Row IDs: ph4\n/);
+  // An encrypted value that is no number.
+  await run('UPDATE field_visit_photos SET latitude_enc = ? WHERE id = ?', pii.encrypt('north', 'field_visit_photos.latitude'), 'ph1');
+  assert.match(script('verify-pii-copies.js').stdout, /field_visit_photos\.latitude_enc: 1 unreadable\. Row IDs: ph1\n/);
+  await (async () => { await query('DELETE FROM player_debug_logs'); for (const t of ['field_visits', 'devices', 'workspaces', 'organizations', 'users']) await query(`DELETE FROM ${t}`); })();
+  for (const f of files()) fs.unlinkSync(path.join(folder, f));
 });
 
 test('verify without readable columns: damaged, moved, missing values and wrong codes are found', async () => {

@@ -533,11 +533,11 @@ module.exports = {
 
   // Ref 43: reverse-geocode a field-visit photo's GPS fix into a human place
   // name (lib/reverse-geocode.js), best-effort after upload. Uses OSM Nominatim
-  // (same ecosystem as the "View location" links). REVERSE_GEOCODE_ENABLED=false
-  // disables all outbound calls (airgapped installs). NOMINATIM_URL can point at
+  // (same ecosystem as the "View location" links). OFF by default: it sends where the
+  // technician was to that service. REVERSE_GEOCODE_ENABLED=true turns it on. NOMINATIM_URL can point at
   // a self-hosted instance. Nominatim's usage policy requires an identifying
   // User-Agent and <=1 req/s - both enforced in the lib.
-  reverseGeocodeEnabled: process.env.REVERSE_GEOCODE_ENABLED !== "false",
+  reverseGeocodeEnabled: process.env.REVERSE_GEOCODE_ENABLED === "true",
   nominatimUrl:
     process.env.NOMINATIM_URL || "https://nominatim.openstreetmap.org/reverse",
   nominatimUserAgent:

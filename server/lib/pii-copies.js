@@ -10,7 +10,7 @@
 // Results hold counts and row IDs only, never a value. The audit log can be very large: rows
 // are read in batches, and at most MAX_IDS row IDs are kept per problem.
 
-const { FIELDS, encOf, lookupOf, contextOf } = require('./pii-fields');
+const { FIELDS, encOf, lookupOf, contextOf, numberOf } = require('./pii-fields');
 const { PiiCryptoError } = require('./pii-crypto');
 const { isDuplicateKeyError } = require('./outage-format');
 
@@ -64,6 +64,7 @@ function inspect(pii, table, row, readable) {
         if (!(e instanceof PiiCryptoError)) throw e;
         kind = 'unreadable';
       }
+      if (field.number && !kind && numberOf(value) === null) kind = 'unreadable';
     }
     if (fromReadable) {
       const truth = isBlank(row[column]) ? null : String(row[column]);

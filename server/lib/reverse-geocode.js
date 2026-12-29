@@ -4,6 +4,9 @@
 // human-readable place name ("Gurugram, Haryana, India") via OpenStreetMap's
 // Nominatim (the same OSM ecosystem the "View location" links use).
 //
+// Off unless REVERSE_GEOCODE_ENABLED=true: it tells the service where the technician was.
+// The log never has the coordinates.
+//
 // Best-effort by design: every failure path returns null and is swallowed +
 // logged. The caller (routes/workspaces.js) runs this AFTER responding 201, so
 // it can never block or fail a photo upload.
@@ -54,13 +57,14 @@ async function lookup(lat, lon) {
       headers: { 'User-Agent': userAgent, Accept: 'application/json' },
     });
     if (!resp.ok) {
-      console.warn(`[reverse-geocode] ${lat},${lon} -> HTTP ${resp.status}`);
+      console.warn(`[reverse-geocode] failed: HTTP ${resp.status}`);
       return null;
     }
     const json = await resp.json();
     return formatPlace(json);
   } catch (e) {
-    console.warn(`[reverse-geocode] ${lat},${lon} -> ${e.name === 'AbortError' ? 'timeout' : e.message}`);
+    // Not the message: it can quote the address, which has the coordinates.
+    console.warn(`[reverse-geocode] failed: ${e.name === 'AbortError' ? 'timeout' : e.cause?.code || e.name}`);
     return null;
   } finally {
     clearTimeout(timer);

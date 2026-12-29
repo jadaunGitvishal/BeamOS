@@ -1000,6 +1000,7 @@ async function boot() {
   const { db, initDb } = require("./db/database");
   await initDb();
   await require("./lib/pii-key-check").checkPiiKeys(db, pii);
+  await require("./lib/pii-key-check").refuseReadablePhotos(db);
 
   const googleOAuth = require("./lib/google-oauth");
   if (googleOAuth.partlyConfigured()) {

@@ -1158,7 +1158,7 @@ CREATE TABLE IF NOT EXISTS alert_configs (
 CREATE TABLE IF NOT EXISTS player_debug_logs (
     id                BIGINT AUTO_INCREMENT PRIMARY KEY,
     device_id         VARCHAR(64),
-    ip                VARCHAR(45),
+    ip_enc            VARCHAR(320) CHARACTER SET ascii COLLATE ascii_bin NULL, -- lib/pii-fields.js
     user_agent        VARCHAR(500),
     url               VARCHAR(500),
     error_fingerprint VARCHAR(255),
@@ -1705,27 +1705,28 @@ CREATE TABLE IF NOT EXISTS field_visits (
 CREATE INDEX idx_field_visits_workspace ON field_visits(workspace_id, created_at DESC);
 CREATE INDEX idx_field_visits_device ON field_visits(device_id, created_at DESC);
 
--- One photo attached to a field visit. filepath is the basename of a file in
--- config.fieldVisitPhotosDir (same convention as screenshots.filepath).
+-- One photo attached to a field visit. The picture is an encrypted file named after the
+-- row's id (lib/photo-files.js). filepath is the photo's own file name: its extension says
+-- what kind of picture it is.
 -- latitude / longitude / gps_accuracy_meters are REQUIRED and range-validated by
 -- the upload route (POST .../photos rejects the upload, not just warns, when
 -- they are absent or out of range) - the columns are nullable only so a future
 -- import path isn't boxed in, never because the API accepts a photo without a
--- fix. photo_category is freeform (nullable) - e.g. 'device_front', 'serial_label'.
+-- fix. They and place_name are encrypted (lib/pii-fields.js). photo_category is freeform (nullable) - e.g. 'device_front', 'serial_label'.
 --
 -- place_name: human-readable location reverse-geocoded from lat/long via OSM
 -- Nominatim (lib/reverse-geocode.js) right after upload, best-effort. NULL when
 -- the lookup failed / timed out / is disabled - the photo still saves with its
--- coordinates. Never blocks the upload (see routes/workspaces.js).
+-- coordinates. Off unless REVERSE_GEOCODE_ENABLED=true. Never blocks the upload (see routes/workspaces.js).
 CREATE TABLE IF NOT EXISTS field_visit_photos (
     id                   VARCHAR(64) PRIMARY KEY,
     visit_id             VARCHAR(64) NOT NULL,
     filepath             VARCHAR(500) NOT NULL,
-    latitude             DOUBLE,
-    longitude            DOUBLE,
-    gps_accuracy_meters  DOUBLE,
+    latitude_enc             VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    longitude_enc            VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    gps_accuracy_meters_enc  VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NULL,
     photo_category       VARCHAR(100),
-    place_name           VARCHAR(255),
+    place_name_enc       VARCHAR(1500) CHARACTER SET ascii COLLATE ascii_bin NULL,
     captured_at          BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
     FOREIGN KEY (visit_id) REFERENCES field_visits(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

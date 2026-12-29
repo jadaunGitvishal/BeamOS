@@ -129,6 +129,10 @@ test('backup.sh: a failed dump exits 1 and deletes nothing', { skip: (process.pl
   const backups = path.join(dir, 'backups');
   for (const d of [bin, uploads, backups]) fs.mkdirSync(d);
   fs.writeFileSync(path.join(uploads, 'picture.txt'), 'content');
+  // The encrypted files of field-visit photos (lib/photo-files.js).
+  const photo = Buffer.concat([Buffer.from('beamos-file:v1:k1\n'), require('crypto').randomBytes(200)]);
+  fs.mkdirSync(path.join(uploads, 'field-visit-photos'));
+  fs.writeFileSync(path.join(uploads, 'field-visit-photos', 'ph1.enc'), photo, { mode: 0o600 });
   const old = ['mysql-20200101-030000.sql.gz', 'remote_display-20200101-0300.db'];
   for (const f of old) {
     fs.writeFileSync(path.join(backups, f), 'old');
@@ -166,5 +170,8 @@ test('backup.sh: a failed dump exits 1 and deletes nothing', { skip: (process.pl
   assert.ok(!fs.existsSync(path.join(backups, old[1])));
   assert.ok(oldContent() < 9);
   assert.equal(fs.readFileSync(path.join(backups, 'content-latest', 'picture.txt'), 'utf8'), 'content');
+  const snapshots = fs.readdirSync(backups).filter((f) => /^content-(?!2020010)/.test(f));
+  assert.ok(snapshots.length >= 2, snapshots.join());
+  for (const s of snapshots) assert.ok(fs.readFileSync(path.join(backups, s, 'field-visit-photos', 'ph1.enc')).equals(photo), s);
   assert.ok(!fs.readFileSync(path.join(backups, 'backup.log'), 'utf8').includes(PASSWORD));
 });

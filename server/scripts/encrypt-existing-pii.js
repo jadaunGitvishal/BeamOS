@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Fills the encrypted columns of an older database from its readable ones (docs/encryption.md,
-// section 4d). The readable values are not changed; scripts/remove-readable-pii.js removes them.
+// Fills the encrypted columns of an older database from its readable ones, and makes the
+// encrypted files of readable field-visit photos (docs/encryption.md, section 4d). The readable
+// values and files are not changed; scripts/remove-readable-pii.js removes them.
 //
 //   node scripts/encrypt-existing-pii.js           Dry run: counts only, writes nothing.
 //   node scripts/encrypt-existing-pii.js --apply   Writes what is missing or wrong.
@@ -10,12 +11,13 @@
 // values need correcting by hand.
 //
 // Safe to stop (Ctrl+C) and to run again: rows are locked while they are updated, in small
-// batches, and rows that are right are left alone.
+// batches, and rows and files that are right are left alone. A file is never half-written.
 //
 // Users whose email or mobile number means the same as another user's are listed by ID and
 // never changed. Prints counts and IDs only. Exit code 0: done, nothing is missing.
 
 const { encryptExisting, readableColumns } = require('../lib/pii-copies');
+const { encryptPhotos, listFiles } = require('../lib/photo-files');
 const { loggable } = require('../lib/pii-fields');
 const { progress } = require('../lib/pii-maintenance');
 
@@ -40,8 +42,8 @@ async function main(argv) {
     const { pii, recorded } = await requireVerifiedKeys(db, { orNone: true });
     console.log(`Database: ${config.mysqlDatabase}`);
     console.log(apply ? 'Mode: APPLY\n' : 'Mode: dry run, nothing is written\n');
-    if (!Object.keys(await readableColumns(db)).length) {
-      console.log('There are no readable personal data columns. Nothing to do.');
+    if (!Object.keys(await readableColumns(db)).length && !(await listFiles()).readable.length) {
+      console.log('There are no readable personal data columns or photo files. Nothing to do.');
       return 0;
     }
     if (apply) {
@@ -69,8 +71,10 @@ async function main(argv) {
     console.log(`Emails with non-ASCII characters: ${r.nonAscii}`);
     console.log(`Rows with a value that can't have a lookup code: ${r.noCode.length}`);
     console.log(`Users with the same email or number as another user, skipped: ${r.clashes.size}`);
+    const photos = r.stopped ? r : await encryptPhotos(db, pii, { apply, stopped: () => stop, onProgress: progress(apply ? 'done' : 'looked at') });
+    if (!r.stopped) console.log(`Readable photo files: ${photos.files}, ${photos.toWrite} to encrypt${apply ? `, ${photos.written} written` : ''}`);
     if (apply) listByHand(r);
-    if (r.stopped) {
+    if (photos.stopped) {
       console.log('\nStopped before the end. Run it again to continue.');
       return 130;
     }
