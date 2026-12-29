@@ -29,6 +29,7 @@
 // not, so a dead sweep is visible in the logs.
 
 const { db: defaultDb } = require('../db/database');
+const { loggable } = require('../lib/pii-fields');
 const config = require('../config');
 const { sendEmail: defaultSendEmail } = require('./email');
 const { resolveWorkspaceAdmins } = require('./report-digest');
@@ -153,7 +154,7 @@ async function runWarrantyAlerts(dbh = defaultDb, opts = {}) {
         ` (${candidates} device(s) within ${daysLabel(daysBefore)})`,
     );
   } catch (e) {
-    console.error(`[warranty-alert] tick failed: ${e.stack || e.message}`);
+    console.error(`[warranty-alert] tick failed:`, loggable(e));
   }
 
   return { candidates, sent, skipped, noRecipients };
@@ -162,7 +163,7 @@ async function runWarrantyAlerts(dbh = defaultDb, opts = {}) {
 function startWarrantyAlerts() {
   const interval = config.warrantyAlertIntervalMs;
   const timer = setInterval(() => {
-    runWarrantyAlerts().catch((e) => console.error(`[warranty-alert] tick failed: ${e.stack || e.message}`));
+    runWarrantyAlerts().catch((e) => console.error(`[warranty-alert] tick failed:`, loggable(e)));
   }, interval);
   if (timer.unref) timer.unref();
   console.log(`Warranty alert service started (every ${Math.round(interval / 1000)}s)`);

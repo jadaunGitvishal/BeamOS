@@ -20,6 +20,8 @@
 // Only socket.on is used in the ws layer (verified — no once/off/prependListener), so
 // wrapping socket.on covers the whole handler surface for this connection.
 
+const { loggable } = require('./pii-fields');
+
 function protectSocket(socket, ctxFn) {
   const rawOn = socket.on.bind(socket);
   socket.on = (event, handler) => rawOn(event, (...args) => {
@@ -37,8 +39,9 @@ function protectSocket(socket, ctxFn) {
 
 function bail(socket, event, err, ctxFn) {
   let who = socket.id;
+  const safe = loggable(err);
   try { const c = ctxFn && ctxFn(); if (c) who = `${c} (${socket.id})`; } catch (_) { /* ctx must never re-throw */ }
-  console.error(`[socket:${event}] handler threw for ${who} — disconnecting this socket (server stays up):\n${(err && err.stack) || err}`);
+  console.error(`[socket:${event}] handler threw for ${who} — disconnecting this socket (server stays up):\n${(safe && safe.stack) || safe}`);
   try { socket.emit('server:error', { event, error: 'internal error, please reconnect' }); } catch (_) { /* */ }
   // nextTick disconnect so the error notice flushes before the transport closes
   // (same pattern as the reconnect-throttle throttled-disconnect).

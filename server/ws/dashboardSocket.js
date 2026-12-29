@@ -134,7 +134,7 @@ module.exports = function setupDashboardSocket(io) {
         return;
       }
       if (!SOCKET_COMMANDS.includes(type)) {
-        console.warn(`[dashboard-socket] refused unsupported command from user ${socket.userId} for device ${device_id}: ${JSON.stringify(type)}`);
+        console.warn(`[dashboard-socket] refused unsupported command from user ${socket.userId} for device ${device_id}`);
         if (typeof ack === 'function') ack({ delivered: false, reason: 'unsupported_command' });
         return;
       }

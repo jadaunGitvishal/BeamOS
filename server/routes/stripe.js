@@ -1,4 +1,5 @@
 const express = require('express');
+const { logReason } = require('../lib/pii-fields');
 const router = express.Router();
 const { db } = require('../db/database');
 const { requireAuth, isPlatformRole } = require('../middleware/auth');
@@ -88,7 +89,7 @@ router.post('/checkout', requireAuth, resolveTenancy, requireBillingOwner, async
 
     res.json({ url: session.url, type: 'checkout' });
   } catch (err) {
-    console.error('Stripe checkout error:', err.message);
+    console.error('Stripe checkout error:', logReason(err));
     res.status(500).json({ error: 'Failed to create checkout session' });
   }
 }));
@@ -107,7 +108,7 @@ router.post('/portal', requireAuth, resolveTenancy, requireBillingOwner, asyncHa
     });
     res.json({ url: session.url });
   } catch (err) {
-    console.error('Stripe portal error:', err.message);
+    console.error('Stripe portal error:', logReason(err));
     res.status(500).json({ error: 'Failed to create portal session' });
   }
 }));
@@ -191,7 +192,7 @@ router.post('/webhook', express.raw({ type: 'application/json' }), asyncHandler(
       }
     }
   } catch (err) {
-    console.error('Webhook processing error:', err.message);
+    console.error('Webhook processing error:', logReason(err));
   }
 
   res.json({ received: true });

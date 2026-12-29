@@ -3,7 +3,7 @@
 // every other view until they set a new password. Reuses the same PUT /api/auth/me
 // path as the Settings change-password form; on success the server clears
 // must_change_password, we refresh the cached user, and return to the app.
-import { api } from '../api.js';
+import { api, saveUser } from '../api.js';
 import { t } from '../i18n.js';
 import { showToast } from '../components/toast.js';
 
@@ -62,7 +62,7 @@ export async function render(container) {
       // is reflected, then return to the app.
       try {
         const fresh = await api.getMe();
-        localStorage.setItem('user', JSON.stringify(fresh));
+        saveUser(fresh);
       } catch { /* fall through; reload re-fetches */ }
       showToast(t('forcepw.success'), 'success');
       window.location.hash = '#/';

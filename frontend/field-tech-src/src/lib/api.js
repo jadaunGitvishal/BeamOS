@@ -58,6 +58,7 @@ export function setSession(token, user, mode = "technician") {
 // Replace just the token (e.g. after POST /api/auth/switch-workspace mints a
 // fresh JWT with the new current_workspace_id baked in), keeping the stored user.
 export function setToken(token) {
+  if (!getToken()) return; // signed out in the meantime
   try {
     localStorage.setItem(TOKEN_KEY, token);
   } catch {
@@ -72,6 +73,18 @@ export function clearSession() {
     localStorage.removeItem(MODE_KEY);
   } catch {
     /* ignore */
+  }
+}
+
+// True when there is no session any more: signed out in another tab, or expired.
+export function sessionOver() {
+  const token = getToken();
+  if (!token) return true;
+  try {
+    const { exp } = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    return exp * 1000 <= Date.now();
+  } catch {
+    return false; // not readable here: the server decides
   }
 }
 

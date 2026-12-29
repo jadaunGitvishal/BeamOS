@@ -1,4 +1,5 @@
 const { v4: uuidv4 } = require('uuid');
+const { loggable } = require('../lib/pii-fields');
 const path = require('path');
 const fs = require('fs');
 const { db, pruneTelemetry, pruneScreenshots } = require('../db/database');
@@ -866,7 +867,7 @@ module.exports = function setupDeviceSocket(io) {
           timestamp: Date.now()
         });
       } catch (err) {
-        console.error('Screenshot save error:', err);
+        console.error('Screenshot save error:', loggable(err));
       }
 
       // Ref 36: if the periodic preview sweep asked for this shot, persist it (file +

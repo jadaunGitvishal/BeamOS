@@ -44,6 +44,8 @@
 // it as its own (see canLinkAccount).
 
 const express = require('express');
+const { loggable } = require('../lib/pii-fields');
+const { pathForLog } = require('../lib/mask');
 const crypto = require('crypto');
 const config = require('../config');
 const { db } = require('../db/database');
@@ -796,7 +798,7 @@ router.use((err, req, res, _next) => {
   if (err && err.expose && err.name === 'PiiValueError') return scimError(res, 400, err.message, 'invalidValue');
   if (err && err.type === 'entity.parse.failed') return scimError(res, 400, 'Request body is not valid JSON', 'invalidSyntax');
   if (err && err.type === 'entity.too.large') return scimError(res, 413, 'Request body too large');
-  console.error(`[scim] ${req.method} ${req.originalUrl}:`, err);
+  console.error(`[scim] ${req.method} ${pathForLog(req)}:`, loggable(err));
   return scimError(res, 500, 'Internal server error');
 });
 

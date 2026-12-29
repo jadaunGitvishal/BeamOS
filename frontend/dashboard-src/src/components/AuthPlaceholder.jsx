@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { clearSession } from "../lib/api";
 
 // No separate Dashboard login anymore - this IS BeamOS now, so "signed out"
 // means "no valid BeamOS session", and the only sign-in page is BeamOS's own
@@ -8,8 +9,7 @@ import { useEffect } from "react";
 // clear the stale token, then send the browser to the login screen).
 export default function AuthPlaceholder() {
   useEffect(() => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
+    clearSession();
     // The main app's sign-in page (/app). "/" is the public landing page, which shows
     // neither the sign-in form nor why the session ended.
     window.location.href = "/app#/login";

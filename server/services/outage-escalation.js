@@ -28,6 +28,7 @@
 // one-line tick summary, healthy or not, so a dead sweep is visible in the logs.
 
 const { db: defaultDb } = require('../db/database');
+const { loggable } = require('../lib/pii-fields');
 const config = require('../config');
 const appSettings = require('../lib/app-settings');
 const { detectOutages } = require('../lib/outage-detection');
@@ -85,7 +86,7 @@ async function runOutageEscalations(dbh = defaultDb, opts = {}) {
         );
       }
     } catch (e) {
-      console.error(`[sla-breach-ticket] tick failed: ${e.stack || e.message}`);
+      console.error(`[sla-breach-ticket] tick failed:`, loggable(e));
     }
 
     const live = outages.filter((o) => o.outage_end == null && o.workspace_id != null);
@@ -172,7 +173,7 @@ async function runOutageEscalations(dbh = defaultDb, opts = {}) {
         ` (${breaching} of ${ongoing} ongoing outage(s) past the ${thresholdHours}h threshold)`,
     );
   } catch (e) {
-    console.error(`[outage-escalation] tick failed: ${e.stack || e.message}`);
+    console.error(`[outage-escalation] tick failed:`, loggable(e));
   }
 
   return { ongoing, breaching, sent, skipped, noRecipients, autoTickets };
@@ -182,7 +183,7 @@ function startOutageEscalations() {
   const interval = config.outageEscalationIntervalMs;
   const timer = setInterval(() => {
     runOutageEscalations().catch((e) =>
-      console.error(`[outage-escalation] tick failed: ${e.stack || e.message}`),
+      console.error(`[outage-escalation] tick failed:`, loggable(e)),
     );
   }, interval);
   if (timer.unref) timer.unref();

@@ -20,6 +20,7 @@
 // notify) is skipped. All dates are UTC.
 
 const { db: defaultDb } = require('../db/database');
+const { loggable } = require('../lib/pii-fields');
 const defaultEmail = require('./email');
 const config = require('../config');
 const { getPendingInstallations } = require('../lib/pending-installations');
@@ -291,7 +292,7 @@ async function runPendingInstallationReports(db = defaultDb, email = defaultEmai
   try {
     result = await runPendingInstallationReport(db, email, now);
   } catch (e) {
-    console.error(`[pending-installation-report] run failed: ${e.stack || e.message}`);
+    console.error(`[pending-installation-report] run failed:`, loggable(e));
     result = { ran: false, today: null, sent: 0, error: e.message };
   }
   const part = result.error
@@ -307,7 +308,7 @@ function startPendingInstallationReport() {
   const interval = config.pendingInstallationReportIntervalMs;
   setInterval(() => {
     runPendingInstallationReports().catch((e) =>
-      console.error(`[pending-installation-report] tick failed: ${e.stack || e.message}`),
+      console.error(`[pending-installation-report] tick failed:`, loggable(e)),
     );
   }, interval);
   console.log(

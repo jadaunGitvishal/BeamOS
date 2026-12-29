@@ -1,4 +1,5 @@
 const { db } = require('../db/database');
+const { logReason } = require('../lib/pii-fields');
 const config = require('../config');
 const proxyaddr = require('proxy-addr');
 const { trustedProxies } = require('../config/cloudflareIps');
@@ -135,7 +136,7 @@ async function auditInTx(tx, { userId = null, action, details = null, deviceId =
     // A deadlock victim is rethrown as-is so the caller's db.retryOnDeadlock retries the
     // whole transaction (change + audit); everything else means the audit is unavailable.
     if (e && e.code === 'ER_LOCK_DEADLOCK') throw e;
-    console.error(`[audit] in-transaction write failed: action=${action} actor=${userId ?? 'none'}: ${e.message}`);
+    console.error(`[audit] in-transaction write failed: action=${action} actor=${userId ?? 'none'}: ${logReason(e)}`);
     throw new AuditUnavailableError(e);
   }
 }
@@ -195,7 +196,7 @@ async function writeActivity(userId, action, details = null, deviceId = null, ip
     await (db.retryOnDeadlock ? db.retryOnDeadlock(append) : append());
     return true;
   } catch (e) {
-    console.error('Activity log error:', e.message);
+    console.error('Activity log error:', logReason(e));
     return false;
   }
 }

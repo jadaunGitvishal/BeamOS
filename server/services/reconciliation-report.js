@@ -19,6 +19,7 @@
 // All dates are UTC.
 
 const { db: defaultDb } = require('../db/database');
+const { loggable } = require('../lib/pii-fields');
 const defaultEmail = require('./email');
 const config = require('../config');
 const { getReconciliation } = require('../lib/reconciliation');
@@ -245,7 +246,7 @@ async function runReconciliationReports(db = defaultDb, email = defaultEmail, op
   try {
     result = await runReconciliationReport(db, email, now);
   } catch (e) {
-    console.error(`[reconciliation-report] run failed: ${e.stack || e.message}`);
+    console.error(`[reconciliation-report] run failed:`, loggable(e));
     result = { ran: false, today: null, sent: 0, error: e.message };
   }
   const part = result.error
@@ -261,7 +262,7 @@ function startReconciliationReport() {
   const interval = config.reconciliationReportIntervalMs;
   setInterval(() => {
     runReconciliationReports().catch((e) =>
-      console.error(`[reconciliation-report] tick failed: ${e.stack || e.message}`),
+      console.error(`[reconciliation-report] tick failed:`, loggable(e)),
     );
   }, interval);
   console.log(`Reconciliation report service started (every ${Math.round(interval / 1000)}s)`);

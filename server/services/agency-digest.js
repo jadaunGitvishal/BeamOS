@@ -8,6 +8,7 @@
 // cycle instead of silently dropping.
 
 const { db: defaultDb } = require('../db/database');
+const { logReason } = require('../lib/pii-fields');
 const defaultEmail = require('./email');
 const { pick, open, recipients } = require('../lib/pii-read');
 
@@ -81,7 +82,7 @@ async function flushAgencyDigests(db = defaultDb, email = defaultEmail) {
         for (const id of g.ids.split(',')) await stamp.run(now, id);
       })();
     } catch (e) {
-      console.warn('agency digest: send failed, will retry next cycle:', e.message);
+      console.warn('agency digest: send failed, will retry next cycle:', logReason(e));
     }
   }
 }

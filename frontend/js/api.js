@@ -5,11 +5,37 @@ function getAuthHeaders() {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+// Removes the session and the saved user details (name, email, number) from this browser.
+export function clearSession() {
+  localStorage.removeItem('token');
+  localStorage.removeItem('user');
+}
+
+// Saves the user details for the open session. An answer that arrives after sign-out is dropped.
+export function saveUser(user) {
+  if (localStorage.getItem('token')) localStorage.setItem('user', JSON.stringify(user));
+}
+
+// When the session ends, in milliseconds. null: unknown, the server decides.
+export function sessionEndsAt() {
+  try {
+    const claims = localStorage.getItem('token').split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(atob(claims)).exp * 1000 || null;
+  } catch {
+    return null;
+  }
+}
+
+// At page load: a session that ended while the page was closed leaves nothing behind.
+export function clearEndedSession() {
+  const end = sessionEndsAt();
+  if (!localStorage.getItem('token') || (end && end <= Date.now())) clearSession();
+}
+
 // Signs out and returns to the sign-in page. `message` (optional) is shown there, e.g.
 // why the session ended (views/login.js reads it from sessionStorage).
 export function signOut(message = null, code = null) {
-  localStorage.removeItem('token');
-  localStorage.removeItem('user');
+  clearSession();
   // With a time: the sign-in page may render more than once (the hash change, then the
   // reload), so it shows the reason for a minute instead of removing it on first read.
   if (message) sessionStorage.setItem('signout_reason', JSON.stringify({ message, code, at: Date.now() }));

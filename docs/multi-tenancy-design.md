@@ -521,7 +521,7 @@ Pairing target is always the workspace they're in. No selector shown. Their sess
 On a fresh self-hosted install (`SELF_HOSTED=true`, empty database):
 
 1. First registrant becomes `users.role = 'platform_admin'`.
-2. Same registrant becomes the `org_owner` of an auto-created organization named `<name>'s organization`.
+2. Same registrant becomes the `org_owner` of an auto-created organization with a neutral name (`Organization 1a2b3c4d`, from its ID).
 3. Same registrant becomes `workspace_admin` of an auto-created workspace named `Default`.
 4. `plans.id = 'enterprise'` is force-assigned to the org with `max_devices = 999999`. No Stripe lookup.
 

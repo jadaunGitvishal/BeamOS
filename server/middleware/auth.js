@@ -26,8 +26,7 @@ const clientIp = (req) => require('../services/activity').getClientIp(req);
 //   the session it continues and a two-factor reset (sessions_valid_after) still ends it.
 function generateToken(user, currentWorkspaceId, { authMethod = null, sid = null, exp = null, issuedAtMs = null } = {}) {
   const claims = {
-    id: user.id,
-    email: user.email,
+    id: user.id, // no email or name: anyone who has the token can read its claims
     role: user.role,
     current_workspace_id: currentWorkspaceId || null,
     sid: sid || crypto.randomBytes(16).toString('hex'),

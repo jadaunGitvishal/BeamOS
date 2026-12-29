@@ -25,6 +25,7 @@
 // data source, no shared detector pass to reuse.
 
 const config = require('../config');
+const { loggable } = require('../lib/pii-fields');
 const { db: defaultDb } = require('../db/database');
 const { ticketResponseStatus } = require('../lib/ticket-sla');
 const { sendEmail: defaultSendEmail } = require('./email');
@@ -137,7 +138,7 @@ async function runTicketEscalations(dbh = defaultDb, opts = {}) {
         ` (${breaching} of ${open} open ticket(s) breached)`,
     );
   } catch (e) {
-    console.error(`[ticket-escalation] tick failed: ${e.stack || e.message}`);
+    console.error(`[ticket-escalation] tick failed:`, loggable(e));
   }
 
   return { open, breaching, sent, skipped, noRecipients };
@@ -147,7 +148,7 @@ function startTicketEscalations() {
   const interval = config.ticketEscalationIntervalMs;
   const timer = setInterval(() => {
     runTicketEscalations().catch((e) =>
-      console.error(`[ticket-escalation] tick failed: ${e.stack || e.message}`),
+      console.error(`[ticket-escalation] tick failed:`, loggable(e)),
     );
   }, interval);
   if (timer.unref) timer.unref();

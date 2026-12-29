@@ -1,4 +1,5 @@
 const express = require('express');
+const { loggable } = require('../lib/pii-fields');
 const router = express.Router();
 const path = require('path');
 const fs = require('fs');
@@ -194,7 +195,7 @@ router.post('/', checkStorageLimit, upload.single('file'), async (req, res) => {
     const content = await ingestUploadedFile({ file: req.file, userId: req.user.id, workspaceId: req.workspaceId });
     res.status(201).json(content);
   } catch (err) {
-    console.error('Upload error:', err);
+    console.error('Upload error:', loggable(err));
     res.status(500).json({ error: 'Upload failed' });
   }
 });
@@ -226,7 +227,7 @@ router.post('/remote', checkRemoteUrl, asyncHandler(async (req, res) => {
     const content = await db.prepare('SELECT * FROM content WHERE id = ?').get(id);
     res.status(201).json(content);
   } catch (err) {
-    console.error('Remote URL add error:', err);
+    console.error('Remote URL add error:', loggable(err));
     res.status(500).json({ error: 'Failed to add remote URL' });
   }
 }));
@@ -277,7 +278,7 @@ router.post('/youtube', async (req, res) => {
     const content = await db.prepare('SELECT * FROM content WHERE id = ?').get(id);
     res.status(201).json(content);
   } catch (err) {
-    console.error('YouTube add error:', err);
+    console.error('YouTube add error:', loggable(err));
     res.status(500).json({ error: 'Failed to add YouTube video' });
   }
 });

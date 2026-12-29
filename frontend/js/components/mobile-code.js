@@ -3,6 +3,7 @@
 //   in Settings          POST /api/auth/phone/send-code, /api/auth/phone/verify - the
 //                        user proves that the number on their account is theirs, which is
 //                        needed before it can be used to sign in with a code.
+import { saveUser } from "../api.js";
 import { showToast } from "./toast.js";
 import { t } from "../i18n.js";
 import { esc } from "../utils.js";
@@ -71,7 +72,7 @@ export async function renderPhoneVerification(el, user) {
   const verified = () => {
     let stored = {};
     try { stored = JSON.parse(localStorage.getItem("user") || "{}"); } catch { /* keep going */ }
-    localStorage.setItem("user", JSON.stringify({ ...stored, phone_verified: true }));
+    saveUser({ ...stored, phone_verified: true });
     document.getElementById("phoneReminder")?.remove();
     el.innerHTML = status(true);
     showToast(t("otp.toast_verified"), "success");

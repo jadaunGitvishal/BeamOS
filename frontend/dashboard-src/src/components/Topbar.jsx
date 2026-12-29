@@ -12,13 +12,14 @@ import { periodWindow, isoDateOnly } from "../lib/format";
 // same fetch -> blob -> synthetic-<a>-click pattern as DevicesView's export
 // (a bare link can't carry the Bearer token). `start` is date-only because
 // the server's SLA rollup appends a UTC time to it.
-async function downloadOverview(format, period) {
+async function downloadOverview(format, period, markUnauthenticated) {
   const token = localStorage.getItem("token");
   const start = isoDateOnly(periodWindow(period).start);
   const resp = await fetch(
     `/api/dashboard/overview/export?format=${format}&start=${encodeURIComponent(start)}`,
     { headers: token ? { Authorization: `Bearer ${token}` } : {} },
   );
+  if (resp.status === 401) return markUnauthenticated();
   if (!resp.ok) return;
   const blob = await resp.blob();
   const url = window.URL.createObjectURL(blob);
@@ -39,7 +40,7 @@ async function downloadOverview(format, period) {
 export default function Topbar() {
   const location = useLocation();
   const { period } = usePeriod();
-  const { me } = useSession();
+  const { me, markUnauthenticated } = useSession();
   const onOverview = location.pathname === "/" || location.pathname === "/overview";
   // Ref 7: the server needs both for GET /api/dashboard/overview/export.
   const canExport = can(me, "reports.view") && can(me, "data.export");
@@ -75,7 +76,7 @@ export default function Topbar() {
                     role="menuitem"
                     onClick={() => {
                       setExportOpen(false);
-                      downloadOverview(format, period);
+                      downloadOverview(format, period, markUnauthenticated);
                     }}
                   >
                     {format.toUpperCase()}

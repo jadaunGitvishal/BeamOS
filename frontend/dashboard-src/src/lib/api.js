@@ -18,13 +18,30 @@ export function getAuthHeaders() {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+// Removes the session and the saved user details (written by the main app).
+export function clearSession() {
+  localStorage.removeItem("token");
+  localStorage.removeItem("user");
+}
+
+// True when there is no session any more: signed out in another tab, or expired.
+export function sessionOver() {
+  const token = localStorage.getItem("token");
+  if (!token) return true;
+  try {
+    const { exp } = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    return exp * 1000 <= Date.now();
+  } catch {
+    return false; // not readable here: the server decides
+  }
+}
+
 // A 401: clears the stored session and returns the error to throw. When the session
 // was refused because the organization requires Microsoft sign-in (SSO_REQUIRED), the
 // server's message is kept for the sign-in page (frontend/js/views/login.js).
 export async function unauthenticated(resp) {
   const body = await resp.json().catch(() => ({}));
-  localStorage.removeItem("token");
-  localStorage.removeItem("user");
+  clearSession();
   if (body && body.code === "SSO_REQUIRED" && body.error) {
     // Same format as frontend/js/api.js signOut: { message, at }.
     sessionStorage.setItem("signout_reason", JSON.stringify({ message: body.error, at: Date.now() }));

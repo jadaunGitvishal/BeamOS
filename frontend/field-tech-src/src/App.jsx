@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import LoginScreen from "./screens/LoginScreen.jsx";
 import VisitFlow from "./screens/VisitFlow.jsx";
 import ReportFlow from "./screens/ReportFlow.jsx";
-import { getToken, getMe, getStoredMode, clearSession } from "./lib/api.js";
+import { getMe, getStoredMode, clearSession, sessionOver } from "./lib/api.js";
 
 // authState: "loading" | "in" | "out"
 // mode: "technician" | "management" - which screens to show, decided by the SERVER
@@ -25,7 +25,8 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      if (!getToken()) {
+      if (sessionOver()) {
+        clearSession();
         setAuthState("out");
         return;
       }
@@ -45,6 +46,15 @@ export default function App() {
       cancelled = true;
     };
   }, []);
+
+  // A page left open: clear the browser once the session is over.
+  useEffect(() => {
+    if (authState !== "in") return;
+    const timer = setInterval(() => {
+      if (sessionOver()) signOut();
+    }, 60000);
+    return () => clearInterval(timer);
+  }, [authState]);
 
   function signOut() {
     clearSession();

@@ -1,4 +1,5 @@
 const express = require('express');
+const { loggable } = require('../lib/pii-fields');
 const router = express.Router();
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
@@ -583,7 +584,7 @@ router.post('/:id/items', requirePlaylistWrite('playlists.edit'), async (req, re
 
     res.status(201).json(item);
   } catch (err) {
-    console.error('Failed to add playlist item:', err);
+    console.error('Failed to add playlist item:', loggable(err));
     res.status(500).json({ error: 'Failed to add item' });
   }
 });

@@ -11,6 +11,8 @@ const fs = require("fs");
 const config = require("./config");
 const VERSION = require("./version");
 const { asyncHandler } = require("./lib/async-handler");
+const { loggable } = require("./lib/pii-fields");
+const { pathForLog } = require("./lib/mask");
 
 // #114: last-resort crash safety net. A constraint violation (e.g. an FK write) inside
 // a socket.io handler with no local try/catch propagates to uncaughtException; Node's
@@ -32,8 +34,9 @@ async function logFatalAndExit(kind, err) {
       err instanceof Error
         ? err
         : new Error("Non-error thrown: " + require("util").inspect(err));
+    const safe = loggable(e);
     process.stderr.write(
-      `\n[FATAL ${kind}] ${new Date().toISOString()}\n${e.stack || e.message}\n`,
+      `\n[FATAL ${kind}] ${new Date().toISOString()}\n${safe.stack || safe.message || safe}\n`,
     );
   } catch (_) {
     /* the death handler must never throw */
@@ -250,6 +253,14 @@ app.use("/scim/v2", require("./routes/scim"));
 // 12mb so AI-designed signs with embedded generated images (base64 data URLs)
 // can be published. #41 follow-up: upload generated images to the content store
 // and reference by URL instead of embedding, to keep widget configs small.
+// The public contact form, off unless CONTACT_FORM_TO is set. Answered here, before the body
+// is parsed: a refused request is not read. The page asks GET whether to show the form.
+app.get("/api/contact", (req, res) => res.json({ enabled: !!config.contactFormTo }));
+app.use("/api/contact", (req, res, next) => {
+  if (config.contactFormTo) return next();
+  res.status(404).json({ error: "The contact form is off." });
+});
+
 app.use(express.json({ limit: "12mb" }));
 const { sanitizeBody } = require("./middleware/sanitize");
 app.use(sanitizeBody);
@@ -1260,7 +1271,7 @@ async function boot() {
   // promise from route handlers/middleware to next(err), which lands here instead of
   // Express's default HTML error page or an uncaught-exception crash.
   app.use((err, req, res, next) => {
-    console.error(`[error] ${req.method} ${req.originalUrl}:`, require("./lib/pii-fields").loggable(err));
+    console.error(`[error] ${req.method} ${pathForLog(req)}:`, loggable(err));
     if (res.headersSent) return next(err);
     // An exposed error may carry a machine-readable code (e.g. AUDIT_UNAVAILABLE).
     const body = { error: err.expose ? err.message : "Internal server error" };
@@ -1312,6 +1323,6 @@ async function boot() {
 
 console.log(`[boot] modules loaded in ${Math.round(performance.now())}ms`);
 boot().catch((err) => {
-  console.error("[boot] fatal error during startup:", err);
+  console.error("[boot] fatal error during startup:", loggable(err));
   process.exit(1);
 });

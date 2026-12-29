@@ -48,9 +48,20 @@ the values are read in [`server/config.js`](../server/config.js)
 | `DATA_PLATFORM_S3_ENDPOINT` | — | Only for non-AWS stores. When set, path-style addressing is used, which MinIO requires |
 | `DATA_PLATFORM_S3_ACCESS_KEY_ID` / `..._SECRET_ACCESS_KEY` | — | Leave both unset on AWS to use the SDK's default credential chain (e.g. an EC2/ECS instance role) |
 | `DATA_PLATFORM_EXPORT_INTERVAL_MIN` | `60` | Minutes between sweeps |
+| `DATA_PLATFORM_EXPORT_USER_EMAILS` | off | Exactly `true` adds `created_by_email` to `tickets` and `sim_inventory` |
 
 The BeamOS side needs only `s3:PutObject` on `arn:aws:s3:::<bucket>/<prefix>*`.
 It never reads, lists or deletes anything.
+
+### Change of format: no email addresses by default
+
+Rows in `tickets` and `sim_inventory` no longer have the field `created_by_email`. The field
+`created_by`, with the user's ID, stays. The other domains never had an email address.
+
+- To keep the field, set `DATA_PLATFORM_EXPORT_USER_EMAILS=true` and restart.
+- Otherwise, a table or model that reads `created_by_email` gets no value (or an error, if the
+  column is required) for files written after the update. Use `created_by` instead.
+- Files that are already in the bucket don't change: remove the addresses there if needed.
 
 ### Object key layout
 
@@ -171,11 +182,13 @@ automatically:
   | `sla` | `workspace_id`, `device_id`, `device_name`, `sla_outage_started_at`, `sla_outage_ended_at`, `sla_outage_duration_seconds`, `sla_outage_cause` |
   | `proof_of_play` | `workspace_id`, `device_id`, `device_name`, `pop_content_name`, `pop_started_at`, `pop_ended_at`, `pop_duration_sec`, `pop_completed`, `pop_trigger_type` |
 
-- **`tickets`** uses exactly the shape `GET /api/workspaces/:id/tickets` and
+- **`tickets`** uses the shape `GET /api/workspaces/:id/tickets` and
   the Ref 73 `GET /api/tickets` return: `TICKET_SELECT` + `ticketRow` in
   [`server/lib/ticket-query.js`](../server/lib/ticket-query.js). That includes
-  the computed `response_status`, `sla_due_at` and `sla_target_hours`.
-- **`sim_inventory`** uses exactly the shape `GET /api/sim-inventory` returns:
+  the computed `response_status`, `sla_due_at` and `sla_target_hours`. The one
+  difference: no `created_by_email`, unless it is turned on (§1).
+- **`sim_inventory`** uses the shape `GET /api/sim-inventory` returns, with the
+  same difference:
   `SIM_SELECT` + `simRow` in [`server/lib/sim-query.js`](../server/lib/sim-query.js).
 
 ## 4. Snowflake

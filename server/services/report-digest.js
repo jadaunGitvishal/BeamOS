@@ -23,6 +23,7 @@
 // sendEmail (with the attachments option). All dates are UTC.
 
 const { db: defaultDb } = require('../db/database');
+const { loggable } = require('../lib/pii-fields');
 const defaultEmail = require('./email');
 const config = require('../config');
 const { getProofOfPlaySummary } = require('../lib/proof-of-play');
@@ -314,7 +315,7 @@ async function runReportDigests(db = defaultDb, email = defaultEmail, opts = {})
   try {
     daily = await runDailyDigests(db, email, now);
   } catch (e) {
-    console.error(`[report-digest] daily run failed: ${e.stack || e.message}`);
+    console.error(`[report-digest] daily run failed:`, loggable(e));
     daily = { ran: false, target: null, sent: 0, error: e.message };
   }
 
@@ -322,7 +323,7 @@ async function runReportDigests(db = defaultDb, email = defaultEmail, opts = {})
   try {
     monthly = await runMonthlyRollups(db, email, now);
   } catch (e) {
-    console.error(`[report-digest] monthly run failed: ${e.stack || e.message}`);
+    console.error(`[report-digest] monthly run failed:`, loggable(e));
     monthly = { ran: false, target: null, sent: 0, error: e.message };
   }
 
@@ -336,7 +337,7 @@ async function runReportDigests(db = defaultDb, email = defaultEmail, opts = {})
   try {
     regional = await regionalReport.runRegionalReports(db, email, { now });
   } catch (e) {
-    console.error(`[report-digest] regional runtime reports failed: ${e.stack || e.message}`);
+    console.error(`[report-digest] regional runtime reports failed:`, loggable(e));
     regional = { error: e.message };
   }
 
@@ -348,7 +349,7 @@ function startReportDigests() {
   setInterval(() => {
     // runReportDigests never throws; keep the guard as a backstop and log the full stack
     // (not just the message) if it somehow ever does.
-    runReportDigests().catch((e) => console.error(`[report-digest] tick failed: ${e.stack || e.message}`));
+    runReportDigests().catch((e) => console.error(`[report-digest] tick failed:`, loggable(e)));
   }, interval);
   console.log(`Report digest service started (every ${Math.round(interval / 1000)}s)`);
 }

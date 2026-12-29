@@ -1574,8 +1574,8 @@ Manage screens, content, and schedules across every location — all in one plac
     </div> -->
 
     <!-- Enterprise contact form modal. Opened by the Enterprise / Custom card's
-       Contact Us button. Submits to POST /api/contact/enterprise which sends
-       the inquiry via Microsoft Graph to dan@bytetinker.net. -->
+       Contact Us button, which is only there when the server has CONTACT_FORM_TO.
+       Submits to POST /api/contact/enterprise, which emails the inquiry. -->
     <div class="modal-overlay" id="contactModal" style="display: none">
       <div
         class="modal"
@@ -1825,9 +1825,13 @@ Manage screens, content, and schedules across every location — all in one plac
       // replace it on the public marketing page with a hardcoded Contact Us
       // card. Other consumers of /api/subscription/plans (billing.js,
       // settings.js, admin.js) get the full list as before.
+      const contactFormOn = fetch("/api/contact")
+        .then((r) => r.json())
+        .then((c) => c.enabled === true)
+        .catch(() => false);
       fetch("/api/subscription/plans")
         .then((r) => r.json())
-        .then((plans) => {
+        .then(async (plans) => {
           const grid = document.getElementById("pricingGrid");
           const publicPlans = plans.filter(
             (p) => p.active && p.name !== "enterprise",
@@ -1866,7 +1870,7 @@ Manage screens, content, and schedules across every location — all in one plac
             <li>Custom hosting options</li>
             <li>Priority support</li>
           </ul>
-          <button type="button" class="btn btn-primary" style="width:100%;justify-content:center" onclick="openContactModal()">Contact Us</button>
+          ${(await contactFormOn) ? `<button type="button" class="btn btn-primary" style="width:100%;justify-content:center" onclick="openContactModal()">Contact Us</button>` : ""}
         </div>
       `;
           grid.innerHTML = planCardsHtml + enterpriseCardHtml;
@@ -1946,12 +1950,12 @@ Manage screens, content, and schedules across every location — all in one plac
             status.className = "contact-status-error";
             status.textContent =
               err.error ||
-              "Sorry, something went wrong. Try emailing dan@bytetinker.net directly.";
+              "Sorry, something went wrong. Please try again later.";
           }
         } catch (e) {
           status.className = "contact-status-error";
           status.textContent =
-            "Network error. Try emailing dan@bytetinker.net directly.";
+            "Network error. Please try again.";
         } finally {
           btn.disabled = false;
         }

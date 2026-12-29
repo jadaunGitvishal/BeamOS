@@ -119,10 +119,8 @@ async function ensureDefaultOrgForUser(user, { allowCreate = true, tx = null, ip
   // No memberships -> mint a fresh org and Default workspace owned by user.
   const orgId = uuidv4();
   const wsId = uuidv4();
-  const orgName =
-    user.name && user.name.trim() && !isUnavailable(user.name)
-      ? `${user.name}'s organization`
-      : `${user.email}'s organization`;
+  // Never named after the person: an organization's name is saved readable.
+  const orgName = `Organization ${orgId.slice(0, 8)}`;
   // db.transaction()'s callback gets a transaction-scoped handle (tx) - statements
   // must be prepared from it, not the outer db, to actually participate in the transaction.
   const mint = async (t) => {
@@ -804,7 +802,7 @@ async function sendLoginCode(req, res) {
   });
   if (r.retryAfter) return otpWait(res, r.retryAfter);
   // Not awaited: how long a delivery takes, or its failure, would tell that the number exists.
-  r.sent.catch((err) => console.error(`[otp] sending to ${maskPhone(parsed.phone)} failed: ${err.message}`));
+  r.sent.catch((err) => console.error(`[otp] sending to ${maskPhone(parsed.phone)} failed: ${piiFields.logReason(err)}`));
   res.json(otpSent(r.requestId));
 }
 
@@ -866,7 +864,7 @@ router.post("/phone/send-code", requireAuth, asyncHandler(async (req, res) => {
   try {
     await r.sent;
   } catch (err) {
-    console.error(`[otp] sending to ${maskPhone(user.phone)} failed: ${err.message}`);
+    console.error(`[otp] sending to ${maskPhone(user.phone)} failed: ${piiFields.logReason(err)}`);
     return res.status(502).json({ code: "OTP_SEND_FAILED", error: "The code could not be sent. Please try again later." });
   }
   res.json(otpSent(r.requestId));
@@ -1363,7 +1361,7 @@ router.post("/microsoft", async (req, res) => {
       try {
         await entraRoleSync.syncEntraRoles(db, user.id, verifiedClaims?.roles, { ip: getClientIp(req) });
       } catch (err) {
-        console.error(`[entra-role-sync] sync failed for user ${user.id}: ${err.message}`);
+        console.error(`[entra-role-sync] sync failed for user ${user.id}: ${piiFields.logReason(err)}`);
         return res.status(503).json(ROLE_SYNC_FAILED);
       }
     }
