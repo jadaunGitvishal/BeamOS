@@ -9,9 +9,9 @@
 //   node scripts/reencrypt-pii.js --retire=<keyId> --apply --database=<name>
 //       [--backup-dir=<folder>]   default: BACKUP_DIR, else backups/ next to server/
 //
-// Re-encrypting is safe while servers run, when all of them have both keys. Each row is
-// locked while it is changed, and only the encrypted values change, not updated_at. Stop it
-// (Ctrl+C) and run it again at any time: it continues with what is left.
+// Re-encrypting is safe while servers run, when all of them have both keys. Rows are locked
+// while they are changed, in small batches. Only the encrypted values change, not updated_at.
+// Stop it (Ctrl+C) and run it again at any time: it continues with what is left.
 //
 // Retiring needs every server stopped. It checks every value, and refuses while one still
 // uses the key. Then the database no longer asks for that key when a server starts.
@@ -21,8 +21,8 @@
 
 const { FIELDS, encOf, contextOf } = require('../lib/pii-fields');
 const { PiiCryptoError, keyIdOf } = require('../lib/pii-crypto');
-const { batches, verifyCopies } = require('../lib/pii-copies');
-const { Stop, parseArgs, otherConnections, requireAlone, requireRight, locked, withDatabase, runScript } = require('../lib/pii-maintenance');
+const { MAX_IDS, batches, updateRows, verifyCopies } = require('../lib/pii-copies');
+const { Stop, parseArgs, otherConnections, requireAlone, progress, requireRight, locked, withDatabase, runScript } = require('../lib/pii-maintenance');
 
 const USAGE = 'node scripts/reencrypt-pii.js [--retire=<keyId>] [--apply --database=<name> [--backup-dir=<folder>]]';
 const encColumns = (table) => Object.keys(FIELDS[table]).map(encOf);
@@ -62,28 +62,31 @@ function moved(pii, table, row) {
   return { set, bad };
 }
 
-// One short transaction per row, so that a running server's own save is never lost.
-// stopped(): checked before every row. Returns { written, bad: ["table id"], stopped }.
-async function reencrypt(db, pii, { batchSize = 200, stopped = () => false, onTable = () => {} } = {}) {
-  const result = { written: 0, bad: [], stopped: false };
+// One short transaction per batch, with its rows locked, so that a running server's own save
+// is never lost. stopped(): checked before every batch.
+// Returns { rows: written, badCount, bad: ["table id"] (at most MAX_IDS), stopped }.
+async function reencrypt(db, pii, { batchSize = 200, stopped = () => false, onProgress = () => {}, onTable = () => {} } = {}) {
+  const result = { rows: 0, badCount: 0, bad: [], stopped: false };
   for (const table of Object.keys(FIELDS)) {
-    const columns = encColumns(table), before = result.written;
+    const columns = encColumns(table), before = result.rows;
+    const isActive = (row) => columns.every((c) => row[c] === null || keyIdOf(row[c]) === pii.activeKeyId);
+    let seen = 0;
     for await (const rows of batches(db, table, columns, batchSize)) {
-      for (const { id, ...seen } of rows) {
-        if (stopped()) return { ...result, stopped: true };
-        if (columns.every((c) => seen[c] === null || keyIdOf(seen[c]) === pii.activeKeyId)) continue;
-        const { set, bad } = await db.retryOnDeadlock(() => db.transaction(async (tx) => {
-          const row = await tx.prepare(`SELECT ${columns.join(', ')} FROM ${table} WHERE id = ? FOR UPDATE`).get(id);
-          if (!row) return { set: {}, bad: false };
-          const now = moved(pii, table, row), names = Object.keys(now.set);
-          if (names.length) await tx.prepare(`UPDATE ${table} SET ${names.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`).run(...Object.values(now.set), id);
-          return now;
-        })());
-        result.written += Object.keys(set).length;
-        if (bad) result.bad.push(`${table} ${id}`);
+      if (stopped()) return { ...result, stopped: true };
+      const ids = rows.filter((r) => !isActive(r)).map((r) => r.id);
+      if (ids.length) {
+        const bad = new Set();   // a set: after a deadlock the batch runs again
+        result.rows += await updateRows(db, table, columns, ids, (row) => {
+          const now = moved(pii, table, row);
+          if (now.bad) bad.add(`${table} ${row.id}`);
+          return now.set;
+        });
+        result.badCount += bad.size;
+        result.bad.push(...[...bad].slice(0, MAX_IDS - result.bad.length));
       }
+      onProgress(table, seen += rows.length);
     }
-    onTable(table, result.written - before);
+    onTable(table, result.rows - before);
   }
   return result;
 }
@@ -102,7 +105,7 @@ async function retire(db, pii, keyId, { backup, log = console.log }) {
   log('Checking every encrypted value...');
   await locked(db, [...Object.keys(FIELDS), 'pii_key_checks'], async () => {
     await requireAlone(db);
-    requireRight(await verifyCopies(db, pii));
+    requireRight(await verifyCopies(db, pii, { onProgress: progress('checked', log) }));
     const left = (await countByKey(db)).get(keyId) || 0;
     if (left) throw new Stop(`${left} value(s) still use the key "${keyId}". Run "node scripts/reencrypt-pii.js --apply --database=<name>" first`);
     await requireRetirable(db, pii, keyId);
@@ -146,14 +149,14 @@ Keep the old key in a safe place until every backup made with it is deleted, als
       return 0;
     }
     await backup();
-    const r = await reencrypt(pool, pii, { stopped, onTable: (table, n) => console.log(`  ${table}: ${n} value(s) encrypted again`) });
+    const r = await reencrypt(pool, pii, { stopped, onProgress: progress('done'), onTable: (table, n) => console.log(`  ${table}: ${n} row(s) encrypted again`) });
     if (r.stopped) {
-      console.log(`\nStopped after ${r.written} value(s). Run it again to continue.`);
+      console.log(`\nStopped after ${r.rows} row(s). Run it again to continue.`);
       return 130;
     }
     const after = await countByKey(db);
     console.log(`\nEncrypted values per key ID now:\n${show(after, pii.activeKeyId)}`);
-    if (r.bad.length) throw new Stop(`${r.bad.length} row(s) have a value that can't be read. They were not changed: ${r.bad.join(', ')}. See docs/encryption.md, section 4d, "To repair a value"`);
+    if (r.badCount) throw new Stop(`${r.badCount} row(s) have a value that can't be read. They were not changed: ${r.bad.join(', ')}${r.badCount > r.bad.length ? ` and ${r.badCount - r.bad.length} more` : ''}. See docs/encryption.md, section 4d, "To repair a value"`);
     if ([...after.keys()].some((id) => id !== pii.activeKeyId)) {
       throw new Stop('new values were saved with another key while this ran: a server still has the old PII_ACTIVE_KEY_ID. Change it on every server, restart them, then run this again');
     }

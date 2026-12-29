@@ -8,7 +8,7 @@
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { insertUser } = require('./helpers/pii-rows');
+const { insertUser, readAudit } = require('./helpers/pii-rows');
 const https = require('node:https');
 const crypto = require('node:crypto');
 const { PassThrough } = require('node:stream');
@@ -184,7 +184,7 @@ const addWsMember = (wsId, userId, role = 'workspace_viewer') =>
 const addOrgMember = (orgId, userId, role) =>
   app.db.prepare('INSERT INTO organization_members (organization_id, user_id, role) VALUES (?, ?, ?)').run(orgId, userId, role);
 const refusedAudit = (userId) =>
-  app.db.prepare("SELECT details FROM activity_log WHERE action = 'auth:session_refused' AND user_id = ? ORDER BY id").all(userId);
+  readAudit(app.db, "action = 'auth:session_refused' AND user_id = ?", [userId]);
 const SSO_REQUIRED_401 = { code: 'SSO_REQUIRED', error: 'Your organization requires Microsoft sign-in. Sign in with Microsoft to continue.' };
 
 // owner: org_owner of the organization under test (O, workspace W).

@@ -8,7 +8,8 @@
 // Read-only. Prints counts and row IDs only. Exit code 0: every value is there and right.
 // 1: something is missing, different or unreadable, or the check couldn't run.
 
-const { verifyCopies } = require('../lib/pii-copies');
+const { MAX_IDS, verifyCopies } = require('../lib/pii-copies');
+const { progress } = require('../lib/pii-maintenance');
 const { loggable } = require('../lib/pii-fields');
 
 const LABELS = { missing: 'missing', different: 'different', unreadable: 'unreadable', no_code: "missing (the value can't have a lookup code)" };
@@ -18,11 +19,14 @@ async function main() {
   const { db } = require('../db/database');
   try {
     const { pii } = await require('../lib/pii-key-check').requireVerifiedKeys(db);
-    const r = await verifyCopies(db, pii);
+    const r = await verifyCopies(db, pii, { onProgress: progress('checked') });
     console.log(`Database: ${config.mysqlDatabase}`);
     console.log(`Checked ${r.rows} row(s) with ${r.values} value(s).`);
     for (const [column, kinds] of Object.entries(r.problems)) {
-      for (const [kind, ids] of Object.entries(kinds)) console.log(`${column}: ${ids.length} ${LABELS[kind]}. Row IDs: ${ids.join(', ')}`);
+      for (const [kind, ids] of Object.entries(kinds)) {
+        const n = r.counts[column][kind];
+        console.log(`${column}: ${n} ${LABELS[kind]}. Row IDs: ${ids.join(', ')}${n > MAX_IDS ? ` and ${n - MAX_IDS} more` : ''}`);
+      }
     }
     if (r.bad) {
       console.error(`FAILED: ${r.bad} problem(s).`);

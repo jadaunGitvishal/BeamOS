@@ -10,6 +10,7 @@
 // existed is refused the moment a cap it already exceeds is set - no backfill,
 // no per-token action. Token age is simulated by back-dating created_at.
 
+const { readAudit } = require('./helpers/pii-rows');
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -189,10 +190,10 @@ const patchPolicy = (user, orgId, body) => j('PATCH', policyPath(orgId), { token
 // logActivity is fire-and-forget from the route (it can land after the response) -
 // poll briefly (50ms steps, ~2s) until at least `n` rows exist; callers then assert
 // the exact rows. Same pattern as otp-login.test.js.
-async function waitForRows(sql, params, n) {
+async function waitForAudit(sql, params, n) {
   let rows = [];
   for (let i = 0; i < 40; i++) {
-    rows = await app.db.prepare(sql).all(...params);
+    rows = await readAudit(app.db, sql, params);
     if (rows.length >= n) return rows;
     await new Promise((r) => setTimeout(r, 50));
   }
@@ -226,7 +227,7 @@ test('endpoint: org_owner reads the default (null) and sets a cap; the retroacti
   assert.deepEqual(cleared.body, { organization_id: owner.orgId, max_token_lifetime_days: null });
   assert.equal((await useApiToken(tok.token)).status, 200);
 
-  const logged = await waitForRows("SELECT details FROM activity_log WHERE user_id = ? AND action = 'org_token_lifetime_changed' ORDER BY id", [owner.id], 2);
+  const logged = await waitForAudit("user_id = ? AND action = 'org_token_lifetime_changed'", [owner.id], 2);
   assert.deepEqual(logged.map((r) => r.details.split(', max_token_lifetime_days: ')[1]), ['none -> 30', '30 -> none']);
 });
 

@@ -12,6 +12,7 @@
 // io.of('/device').adapter.rooms + .to(room).emit, so a recording fake is set as the
 // app's 'io' (exactly what server.js does with the real one via app.set('io', io)).
 
+const { readAudit } = require('./helpers/pii-rows');
 const { testPhone } = require('./helpers/test-phone');
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
@@ -257,7 +258,7 @@ test('clear_cache: viewer 403; device and group deliver it and write the audit l
   assert.deepEqual(emitted.map((e) => [e.room, e.data.type]), [[deviceId, 'clear_cache'], [deviceId, 'clear_cache']]);
 
   // Written after the response (fire-and-forget).
-  const audited = () => db.prepare("SELECT action FROM activity_log WHERE workspace_id = ? AND details LIKE '%type: clear_cache%' ORDER BY action").all(wsA);
+  const audited = () => readAudit(db, 'workspace_id = ?', [wsA], (d) => d.includes('type: clear_cache'));
   for (let i = 0; i < 100 && (await audited()).length < 2; i++) await new Promise((r) => setTimeout(r, 50));
-  assert.deepEqual((await audited()).map((x) => x.action), ['device_command_sent', 'device_group_command_sent']);
+  assert.deepEqual((await audited()).map((x) => x.action).sort(), ['device_command_sent', 'device_group_command_sent']);
 });

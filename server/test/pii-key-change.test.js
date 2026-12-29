@@ -30,6 +30,7 @@ const { assertSafeTestDb } = require('../lib/test-db-guard');
 const { FIELDS, write } = require('../lib/pii-fields');
 const { createPiiCrypto, parseSettings, keyIdOf } = require('../lib/pii-crypto');
 const { verifyCopies } = require('../lib/pii-copies');
+const { verifyChain } = require('../lib/activity-chain');
 const { countByKey, reencrypt, retire } = require('../scripts/reencrypt-pii');
 const { changeLookupKey } = require('../scripts/change-pii-lookup-key');
 const { backupTo } = require('../lib/pii-maintenance');
@@ -57,6 +58,9 @@ const handle = { prepare: (sql) => ({ run: (...p) => query(sql, p), all: (...p) 
 const TABLES = [...Object.keys(FIELDS), 'pii_key_checks'];
 const everything = async () => Object.fromEntries(await Promise.all(TABLES.map(async (t) => [t, await query(`SELECT * FROM ${t} ORDER BY 1, 2`)])));
 const counts = async () => Object.fromEntries(await countByKey(handle));
+const auditValues = async () => Number((await query('SELECT COUNT(details_enc) + COUNT(ip_address_enc) AS n FROM activity_log'))[0].n);
+// The audit log has these entries, and its tamper check passes with the keys of env.
+const chainValid = async (env) => { const r = await verifyChain(handle, { pii: make(env) }); assert.deepEqual([r.failures, r.checked > 0], [[], true]); };
 const recorded = async () => (await query("SELECT key_id FROM pii_key_checks WHERE purpose = 'encryption' ORDER BY key_id")).map((r) => r.key_id);
 
 const output = (text) => { for (const s of [K1, K2, LK1, LK2, DATA, 'pii.test', 'Name ', '98765']) assert.ok(!text.includes(s), 'prints a key or a value'); return text; };
@@ -129,18 +133,22 @@ test('two backups directly after each other; an existing file is never overwritt
 });
 
 // ann: email, name, phone, picture. 20 users: email, name. The workspace, invite, escalation.
+// Every sign-in adds audit entries: total() counts them too.
 const PERSONAL = 4 + 20 * 2 + 2 + 1 + 1;
+const total = async () => PERSONAL + await auditValues();
 test('a full encryption key change: add, activate, re-encrypt with a server running, retire, start without it', async () => {
   // Not before a server has started with the new key.
   await refused(move(BOTH), /has not recorded these PII keys yet: start the server with them first/);
   await withServer(ADDED);
   assert.deepEqual(await recorded(), ['k1', 'k2']);
-  assert.match(await ok(move(ADDED)), /k1 \(active\): 48 value\(s\)\n\nTo encrypt again with "k1": 0\n/);
+  assert.ok(await auditValues() > 0);
+  await chainValid(OLD);
+  assert.match(await ok(move(ADDED)), new RegExp(`k1 \\(active\\): ${await total()} value\\(s\\)\\n\\nTo encrypt again with "k1": 0\\n`));
 
   const srv = await server(BOTH);
   try {
-    const before = await everything();
-    assert.match(await ok(move(BOTH)), new RegExp(`k1: ${PERSONAL} value\\(s\\)\\n\\nTo encrypt again with "k2": ${PERSONAL}\\n`));
+    const before = await everything(), n = await total();
+    assert.match(await ok(move(BOTH)), new RegExp(`k1: ${n} value\\(s\\)\\n\\nTo encrypt again with "k2": ${n}\\n`));
     for (const db of [[], ['--database='], [`--database=${NAME.toUpperCase()}`], ['--database=beamos']]) await refused(move(BOTH, '--apply', ...db), /needs the exact name of the database/);
     await refused(move(BOTH, '--aply'), /Usage/);
     await refused(move({ ...BOTH, PATH: '', Path: '' }, ...APPLY), /mysqldump/);
@@ -148,12 +156,13 @@ test('a full encryption key change: add, activate, re-encrypt with a server runn
     assert.equal(backupCount(), 0);
 
     const done = await ok(move(BOTH, ...APPLY));
-    assert.match(done, new RegExp(`Backup: .*mysql-pre-pii-reencrypt-[^]*per key ID now:\\n  k2 \\(active\\): ${PERSONAL} value\\(s\\)\\n`));
+    assert.match(done, new RegExp(`Backup: .*mysql-pre-pii-reencrypt-[^]*per key ID now:\\n  k2 \\(active\\): ${n} value\\(s\\)\\n`));
     assert.equal(backupCount(), 1);
     // Only the encrypted values are different.
     const now = await everything(), plain = (rows) => rows.map((r) => Object.fromEntries(Object.entries(r).filter(([c]) => !c.endsWith('_enc'))));
     for (const t of TABLES) assert.deepEqual(plain(now[t]), plain(before[t]), t);
     assert.ok(now.users.every((u) => keyIdOf(u.email_enc) === 'k2' && u.updated_at === 1000));
+    await chainValid(NEW);
     assert.match(await ok(move(BOTH, ...APPLY)), /Nothing to do/);
     assert.equal(backupCount(), 1, 'no backup when there is nothing to do');
     await signIn(srv);
@@ -196,7 +205,8 @@ test('a full encryption key change: add, activate, re-encrypt with a server runn
 
   await withServer(NEW);
   assert.deepEqual(await recorded(), ['k2']);
-  assert.match(await ok(script('verify-pii-copies.js', NEW)), new RegExp(`with ${PERSONAL} value\\(s\\)\\.\\nOK`));
+  await chainValid(NEW);
+  assert.match(await ok(script('verify-pii-copies.js', NEW)), new RegExp(`with ${await total()} value\\(s\\)\\.\\nOK`));
 });
 
 test('stopped re-encryption continues; a save during the run is kept', async () => {
@@ -205,11 +215,12 @@ test('stopped re-encryption continues; a save during the run is kept', async () 
   await withServer(back, async () => {});
   const { db } = database;
   let checked = 0;
-  const part = await reencrypt(db, make(back), { batchSize: 4, stopped: () => ++checked > 9 });
-  assert.deepEqual([part.stopped, part.written > 0], [true, true]);
+  const part = await reencrypt(db, make(back), { batchSize: 4, stopped: () => ++checked > 3 });
+  assert.deepEqual([part.stopped, part.rows], [true, 12]);
   const mixed = await counts();
-  assert.deepEqual([mixed.k1, mixed.k1 + mixed.k2], [part.written, PERSONAL]);
+  assert.deepEqual([mixed.k1, mixed.k1 + mixed.k2], [4 + 11 * 2, await total()]);
   assert.equal((await verifyCopies(db, make(back))).bad, 0);
+  await chainValid(back);
 
   // The script has read the batch and waits for this row; the save uses the other key, like a
   // server that hasn't got the new PII_ACTIVE_KEY_ID yet.
@@ -222,7 +233,7 @@ test('stopped re-encryption continues; a save during the run is kept', async () 
     await tx.prepare(`UPDATE users SET ${w.set} WHERE id = 'u15'`).run(...w.values);
   })();
   assert.deepEqual((({ bad, stopped }) => ({ bad, stopped }))(await work), { bad: [], stopped: false });
-  assert.deepEqual(await counts(), { k1: PERSONAL });
+  assert.deepEqual(await counts(), { k1: await total() });
   const [u15] = await query("SELECT * FROM users WHERE id = 'u15'");
   assert.deepEqual([make(OLD).decrypt(u15.email_enc, 'users.email'), make(OLD).decrypt(u15.name_enc, 'users.name'), u15.email_lookup], ['changed@pii.test', 'Name changed', make(OLD).lookup('changed@pii.test', 'email')]);
 
@@ -292,6 +303,7 @@ test('a lookup key change: refusals, a failure that changes nothing, the change,
   for (const t of Object.keys(FIELDS)) assert.deepEqual(rest(now[t]), rest(before[t]), t);
   assert.ok(now.users.every((u, i) => u.email_lookup !== codes(before.users)[i][0]));
   assert.match(await ok(script('verify-pii-copies.js', NEW2)), /\nOK/);
+  await chainValid(NEW2);
   assert.match(await ok(lookup(WITH, ...APPLY)), /already uses the new lookup key\. Nothing to do/);
 
   await wontStart(NEW, advice);

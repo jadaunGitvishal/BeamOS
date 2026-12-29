@@ -206,7 +206,9 @@ async function getActivity(options = {}) {
   // lib/user-deletion.js), so a row whose user no longer exists is labelled
   // 'Deleted user'; user_email is then NULL (no users row). Rows with no user
   // (system events) and rows for existing users are unchanged.
-  let sql = `SELECT al.*,
+  let sql = `SELECT al.id, al.user_id, al.device_id, al.workspace_id, al.organization_id, al.acting_user_id,
+      al.was_acting_as, al.action, ${pick('activity_log', 'al', ['details', 'ip_address'])},
+      al.created_at, al.prev_hash, al.entry_hash,
       ${pick('users', 'u', [['name', 'user_name'], ['email', 'user_email']])},
       (u.id IS NULL) AS user_gone
     FROM activity_log al LEFT JOIN users u ON al.user_id = u.id WHERE 1=1`;

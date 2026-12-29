@@ -12,7 +12,7 @@
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { insertUser } = require('./helpers/pii-rows');
+const { insertUser, readAudit } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const { db } = require('../db/database');
 const { logActivity, auditOrWarn } = require('../services/activity');
@@ -39,9 +39,7 @@ after(async () => {
   }
 });
 
-const rowsSince = (since) => db.prepare(
-  'SELECT id, user_id, action, details, workspace_id, organization_id FROM activity_log WHERE id > ? AND action LIKE ? ORDER BY id',
-).all(since, `${P}:%`);
+const rowsSince = (since) => readAudit(db, 'id > ? AND action LIKE ?', [since, `${P}:%`]);
 
 // Runs fn with console.error captured; returns the captured lines.
 async function captureErrors(fn) {

@@ -49,7 +49,7 @@ BeamOS stores only Stripe's customer and subscription IDs.
 | **Field visits** (Ref 43) | `field_visits`, `field_visit_photos` + **files** in `uploads/field-visit-photos/` | Technician, remarks, device metrics, **geotagged photos** (lat/long, accuracy, place name) | Personal data + **location** | Plaintext |
 | **Tickets and SLA** | `tickets`, `ticket_escalations`, `outage_history`, `outage_escalations`, `warranty_alerts`, `alert_configs` | Titles, descriptions, status, outage timeline | Operational | Plaintext |
 | **SIM inventory** (Ref 65) | `sim_inventory` | ICCID, serial, carrier, notes | Asset data | Plaintext |
-| **Audit log** (Ref 17) | `activity_log`, `activity_log_chain` | Who did what, from which IP | Security record | Plaintext, **tamper-evident** SHA-256 hash chain (integrity, not confidentiality) |
+| **Audit log** (Ref 17) | `activity_log`, `activity_log_chain` | Who did what, from which IP | Security record | Details and IP address encrypted (§4d); the rest plaintext. **Tamper-evident** SHA-256 hash chain |
 | **Branding and AI settings** | `white_labels`, `ai_settings` | Brand name, colours, logo, custom CSS, domain; AI endpoint + **customer API keys** | API keys are credentials | API keys: **AES-256-GCM**; the rest is plaintext |
 | **Organisation / tenancy** | `organizations`, `workspaces`, `regions`, `teams*`, `plans`, `app_settings` | Structure, plan, token-lifetime policy (Ref 34), a few operational settings | Low | Plaintext |
 | **Database backups** | `server/db/backups/*.sql` (gitignored); `<BACKUP_DIR>/mysql-*.sql.gz` | `mysqldump` snapshots taken before schema migrations and by the migration scripts; nightly dumps by `scripts/backup.sh` ([backup-restore.md](backup-restore.md)) | **Everything above**, including hashes and the encrypted fields | Plaintext SQL. Encrypted fields stay encrypted inside. Treat these files as a full copy of the database. |
@@ -138,11 +138,11 @@ code is concerned**. That includes:
 - proof-of-play
 - tickets
 - field-visit photos and locations
-- the audit log, and organization names
+- organization names, and who did what and when in the audit log
 - backups (apart from the values that are encrypted in the database)
 
-User names, emails and phone numbers **are** encrypted (§4d), but some also appear in the
-places above: see ["Personal data in other places"](#personal-data-in-other-places).
+User names, emails, phone numbers, and the details and IP addresses in the audit log **are**
+encrypted (§4d), but some personal data also appears in the places above: see ["Personal data in other places"](#personal-data-in-other-places).
 
 Encrypting these at rest is the job of the layers underneath. Each deployment
 has to enable them:
@@ -508,6 +508,7 @@ The list is in [`lib/pii-fields.js`](../server/lib/pii-fields.js):
 | `workspace_invites`, `team_invites` | `email` | `email` |
 | `workspaces` | `billing_contact_email`, `billing_notes` | |
 | `outage_escalations`, `ticket_escalations`, `warranty_alerts` | `recipient_email` | |
+| `activity_log` | `details`, `ip_address` | |
 
 - A save writes the encrypted value and its lookup code in one SQL statement. If a value
   can't be encrypted, the save fails. Clearing a value clears both.
@@ -520,6 +521,18 @@ The list is in [`lib/pii-fields.js`](../server/lib/pii-fields.js):
 
 The encrypted columns are never part of an API response or an export.
 
+**The audit log's tamper check** ([`audit-logging.md`](audit-logging.md#tamper-evidence)) works
+as before: `entry_hash` is made from the original text, so encrypting old entries or changing
+a key never changes a hash. An entry that can't be decrypted is reported as `unreadable`, with
+its row ID. A change that must be audited still fails when its entry can't be saved, and that
+includes an entry that can't be encrypted.
+
+**A limit:** `entry_hash` is not secret, and needs no key. Someone with the database can't read
+an entry from it, but can test a guess: with the previous hash, the user, the action and the
+time, which are readable, they can work out the hash for a guessed `details` and `ip_address`
+and compare it. Both have to be guessed exactly and together. That is realistic for entries
+with little unknown text, such as a sign-in by a known email from one of a few IP addresses.
+
 #### How the values are read
 
 All reads go through [`lib/pii-read.js`](../server/lib/pii-read.js). API responses keep the
@@ -531,6 +544,7 @@ same fields, values and permissions as before.
 - **A sign-in that needs the value fails** with `503 PII_UNAVAILABLE`. A session that is
   already open goes on.
 - `[unavailable]` is never saved: a form that sends it back gets `400 PII_UNAVAILABLE_TEXT`.
+  (Only the audit log takes any text, so that nobody can keep an entry out of it that way.)
   The audit log names such a user by ID. No email is sent to it.
 - The SCIM filter on `displayName` decrypts the names of the organization's members to
   compare them. All other searches use the lookup code.
@@ -541,7 +555,7 @@ IDs only. Exit code 0 means that everything is right.
 
 **To repair a value**, enter it again in BeamOS, or take the row's `_enc` and `_lookup`
 columns from a backup made with the same keys. There is no readable value left to make it
-from.
+from. An audit entry can only come from a backup: BeamOS never changes one.
 
 #### Personal data in other places
 
@@ -549,7 +563,6 @@ Encryption covers the columns above. Names, emails or phone numbers can also be 
 
 | Where | What |
 |---|---|
-| `activity_log.details` | Emails of users who were invited, added, changed or signed in; masked phone numbers |
 | `organizations.name` | A new account's organization is named after the person |
 | Free text and names that people type | Tickets and their comments, field-visit notes, names of devices, locations, groups, tokens and content |
 | Content files, field-visit photos | Whatever they show |
@@ -622,6 +635,22 @@ It then locks one table at a time, checks it again, and rebuilds it into a new f
 that the old values don't stay in the table's file. The space of the old file is given back
 to the disk, but not overwritten: encrypt the disk (§2c). If it is interrupted, each table is
 either unchanged or done. Run it again: it continues with the rest.
+
+**A large audit log** is handled in small batches, and long steps print their progress every few
+seconds. With 200,000 entries, on a development laptop with MySQL on the same machine:
+
+| Step | Time |
+|---|---|
+| `encrypt-existing-pii.js --apply` | 50 s |
+| `verify-pii-copies.js` | 4 s |
+| `remove-readable-pii.js --apply`, with its backup | 25 s |
+| `reencrypt-pii.js --apply`, with its backup | 61 s |
+| `reencrypt-pii.js --retire`, with its backup | 18 s |
+| the audit log's tamper check | 4 s |
+
+No step used more than about 125 MB of memory. A database that was converted before the audit
+log was added to the list goes through the same steps again; what is encrypted already stays
+as it is.
 
 An older BeamOS version can't run on the converted database. To go back, restore the backup
 from step 1 or 3.

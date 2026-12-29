@@ -29,7 +29,7 @@ const failHook = require('./helpers/fail-audit-in-tx'); // before services/activ
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { insertUser } = require('./helpers/pii-rows');
+const { insertUser, readAudit } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const config = require('../config');
 const email = require('../services/email');
@@ -127,9 +127,7 @@ async function call(method, path, token, body) {
   try { json = JSON.parse(text); } catch { /* not JSON */ }
   return { status: r.status, json, text };
 }
-const rowsSince = (since) => app.db.prepare(
-  'SELECT id, user_id, action, details, workspace_id, organization_id FROM activity_log WHERE id > ? ORDER BY id',
-).all(since);
+const rowsSince = (since) => readAudit(app.db, 'id > ?', [since]);
 const rowsOf = async (since, action) => (await rowsSince(since)).filter((r) => r.action === action);
 async function oneRow(since, action) {
   const rows = await rowsOf(since, action);

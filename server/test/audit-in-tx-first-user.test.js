@@ -89,7 +89,8 @@ test('8 concurrent first registrations on an empty install -> exactly ONE platfo
     assert.equal(results.filter((r) => r.body.user.role === 'platform_admin').length, 1, 'one response says platform_admin');
 
     // Every account audited once, and the row's role matches the account's.
-    const [rows] = await conn.query("SELECT user_id, details FROM activity_log WHERE action = 'user_registered'");
+    const [stored] = await conn.query("SELECT * FROM activity_log WHERE action = 'user_registered'");
+    const rows = stored.map((r) => openRow('activity_log', r));
     assert.equal(rows.length, 8);
     const users = (await conn.query('SELECT * FROM users'))[0].map((u) => openRow('users', u));
     for (const u of users) {

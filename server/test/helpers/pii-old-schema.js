@@ -13,11 +13,12 @@ const READABLE = {
   outage_escalations: 'ADD COLUMN recipient_email VARCHAR(500) NOT NULL',
   ticket_escalations: 'ADD COLUMN recipient_email VARCHAR(500) NOT NULL',
   warranty_alerts: 'ADD COLUMN recipient_email VARCHAR(500) NOT NULL',
+  activity_log: 'ADD COLUMN details TEXT, ADD COLUMN ip_address VARCHAR(45)',
 };
 
-// exec(sql): the tables must be empty.
-async function makeOldSchema(exec) {
-  for (const table of Object.keys(FIELDS)) {
+// exec(sql): the tables must be empty. tables: only these.
+async function makeOldSchema(exec, tables = Object.keys(FIELDS)) {
+  for (const table of tables) {
     await exec(`ALTER TABLE ${table} ${copyColumns(table).map((c) => `DROP COLUMN ${c.column}`).join(', ')}, ${READABLE[table]}`);
   }
 }

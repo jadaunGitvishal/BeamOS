@@ -12,7 +12,7 @@
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { insertUser, usersWhereEmail, emailCode } = require('./helpers/pii-rows');
+const { insertUser, usersWhereEmail, emailCode, readAudit } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
 
@@ -39,9 +39,9 @@ const addWsMember = (wsId, userId, role) =>
 const count = async (sql, ...params) => Number((await db.prepare(sql).get(...params)).c);
 
 // logActivity is fire-and-forget from the routes - poll briefly for the audit row.
-async function waitForRow(sql, ...params) {
+async function waitForAudit(action, details) {
   for (let i = 0; i < 40; i++) {
-    const row = await db.prepare(sql).get(...params);
+    const [row] = await readAudit(db, 'action = ?', [action], details);
     if (row) return row;
     await new Promise((r) => setTimeout(r, 50));
   }
@@ -157,7 +157,7 @@ test('platform_admin can create a user (201); response omits password/hash; memb
   // HOSTED: excluded from welcome + activation-nudge lifecycle.
   assert.ok(row.welcome_email_sent_at && row.activation_nudge_sent_at, 'lifecycle sentinels stamped');
   // Audit row written, never the password.
-  const audit = await waitForRow("SELECT * FROM activity_log WHERE action = 'admin_create_user' AND details LIKE ?", `%${email('created')}%`);
+  const audit = await waitForAudit('admin_create_user', (d) => d.includes(email('created')));
   assert.ok(audit && audit.details.includes(email('created')));
   assert.ok(!/TempPass123/.test(audit.details), 'audit must not contain the password');
 });
@@ -356,7 +356,7 @@ test('platform_admin creates an org + Default workspace, owned by them (201)', a
   assert.equal((await db.prepare('SELECT role FROM organization_members WHERE organization_id = ? AND user_id = ?').get(body.id, adminUser.id)).role, 'org_owner');
   assert.equal((await db.prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?').get(body.workspace_id, adminUser.id)).role, 'workspace_admin');
   // audited
-  assert.ok(await waitForRow("SELECT 1 FROM activity_log WHERE action = 'admin_create_org' AND details = ?", `org: ${name}`), 'org creation audited');
+  assert.ok(await waitForAudit('admin_create_org', `org: ${name}`), 'org creation audited');
 });
 
 test('create org: empty name is rejected (400), nothing created', async () => {
@@ -392,7 +392,7 @@ test('platform_admin deletes an org (200): org + workspace + members removed', a
   // the real FKs cascade the member tables too
   assert.equal(await count('SELECT COUNT(*) AS c FROM organization_members WHERE organization_id = ?', ORG_DEL), 0);
   assert.equal(await count('SELECT COUNT(*) AS c FROM workspace_members WHERE workspace_id = ?', WS_DEL), 0);
-  assert.ok(await waitForRow("SELECT 1 FROM activity_log WHERE action = 'admin_delete_org' AND details LIKE ?", `%(${ORG_DEL})`), 'audited');
+  assert.ok(await waitForAudit('admin_delete_org', (d) => d.endsWith(`(${ORG_DEL})`)), 'audited');
 });
 
 test('delete org: 404 unknown; 403 for non-admin + operator (no delete)', async () => {

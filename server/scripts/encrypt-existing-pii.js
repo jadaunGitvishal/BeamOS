@@ -9,14 +9,15 @@
 // and records the keys, both as a starting server does. Nothing is recorded while some
 // values need correcting by hand.
 //
-// Safe to stop (Ctrl+C) and to run again: each row is locked while it is updated, and rows
-// that are right are left alone.
+// Safe to stop (Ctrl+C) and to run again: rows are locked while they are updated, in small
+// batches, and rows that are right are left alone.
 //
 // Users whose email or mobile number means the same as another user's are listed by ID and
 // never changed. Prints counts and IDs only. Exit code 0: done, nothing is missing.
 
 const { encryptExisting, readableColumns } = require('../lib/pii-copies');
 const { loggable } = require('../lib/pii-fields');
+const { progress } = require('../lib/pii-maintenance');
 
 function listByHand({ clashes, noCode }) {
   if (noCode.length) console.log(`\nNo lookup code (not a valid email or number): ${noCode.join(', ')}`);
@@ -46,7 +47,7 @@ async function main(argv) {
     if (apply) {
       await initDb({ preparing: true });
       if (!recorded) {
-        const { clashes, noCode } = await encryptExisting(db, pii, { stopped: () => stop });
+        const { clashes, noCode } = await encryptExisting(db, pii, { stopped: () => stop, onProgress: progress('looked at') });
         if (clashes.size || noCode.length) {
           listByHand({ clashes, noCode });
           console.error('\nFAILED: correct these in the database first. No data was changed, and the keys are not recorded.');
@@ -59,7 +60,7 @@ async function main(argv) {
     const r = await encryptExisting(db, pii, {
       apply,
       stopped: () => stop,
-      onBatch: (table, t) => { if (apply) console.log(`  ${table}: ${t.rows} row(s) checked, ${t.written} written`); },
+      onProgress: progress(apply ? 'done' : 'looked at'),
     });
     for (const [table, t] of Object.entries(r.tables)) {
       console.log(`${table}: ${t.rows} row(s), ${t.toWrite} to encrypt${apply ? `, ${t.written} written` : ''}`);

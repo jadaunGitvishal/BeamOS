@@ -6,6 +6,7 @@
 // (helpers/inprocess-app.js) and deleted in after(). Claim values carry the run
 // tag, because syncEntraRoles loads the mappings of EVERY org in the shared DB.
 
+const { readAudit } = require('./helpers/pii-rows');
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -158,7 +159,7 @@ async function memberships(userId = subject.id) {
   ].sort();
 }
 const auditRows = (userId = subject.id) =>
-  app.db.prepare("SELECT id, details FROM activity_log WHERE action = 'entra_role_sync' AND user_id = ? ORDER BY id").all(userId);
+  readAudit(app.db, "action = 'entra_role_sync' AND user_id = ?", [userId]);
 
 test.before(async () => {
   await initDb();

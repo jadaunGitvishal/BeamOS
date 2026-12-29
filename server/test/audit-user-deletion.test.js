@@ -10,6 +10,7 @@
 // Real HTTP against the REAL MySQL database (in-process app,
 // helpers/inprocess-app.js), after the real initDb() - which runs the FK repair.
 
+const { readAudit } = require('./helpers/pii-rows');
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -50,13 +51,15 @@ async function registerUser(prefix) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const maxId = async () => Number((await app.db.prepare('SELECT COALESCE(MAX(id), 0) AS m FROM activity_log').get()).m);
-const row = (id) => app.db.prepare('SELECT id, user_id, acting_user_id, workspace_id, organization_id, action, details FROM activity_log WHERE id = ?').get(id);
+const row = (id) => readAudit(app.db, 'id = ?', [id]).then((r) => r[0]);
 
 // Audit writes are fire-and-forget after the response: poll for the row.
-async function waitForRow(sql, ...params) {
+const waitForRow = (sql, ...params) => waitFor(() => app.db.prepare(sql).get(...params));
+const waitForDetails = (userId, details) => waitFor(async () => (await readAudit(app.db, 'user_id = ?', [userId], details))[0]);
+async function waitFor(find) {
   const deadline = Date.now() + 8000;
   for (;;) {
-    const r = await app.db.prepare(sql).get(...params);
+    const r = await find();
     if (r || Date.now() > deadline) return r;
     await sleep(50);
   }
@@ -99,7 +102,7 @@ test('deleting a user keeps user_id / acting_user_id on their audit rows; chain 
   // A mutation (activityLogger) ...
   const p = await req('POST', '/api/playlists', { token: victim.token, body: { name: `victim-pl-${TAG}` } });
   assert.equal(p.status, 201, p.text);
-  victimRows.mutation = (await waitForRow("SELECT id FROM activity_log WHERE user_id = ? AND details = ?", victim.id, `name: victim-pl-${TAG}`)).id;
+  victimRows.mutation = (await waitForDetails(victim.id, `name: victim-pl-${TAG}`)).id;
   // ... an EXPORT ...
   const e = await req('GET', '/api/activity/export?format=csv', { token: victim.token });
   assert.equal(e.status, 200);
@@ -110,7 +113,7 @@ test('deleting a user keeps user_id / acting_user_id on their audit rows; chain 
   // A row for a user who is NOT deleted.
   const b = await req('POST', '/api/playlists', { token: bystander.token, body: { name: `bystander-pl-${TAG}` } });
   assert.equal(b.status, 201, b.text);
-  victimRows.bystander = (await waitForRow("SELECT id FROM activity_log WHERE user_id = ? AND details = ?", bystander.id, `name: bystander-pl-${TAG}`)).id;
+  victimRows.bystander = (await waitForDetails(bystander.id, `name: bystander-pl-${TAG}`)).id;
 
   // Delete through the real admin route.
   const d = await req('DELETE', `/api/auth/users/${victim.id}`, { token: admin.token });
@@ -169,11 +172,11 @@ test('org and workspace deletion still null workspace_id / organization_id; chai
 
   const p1 = await req('POST', '/api/playlists', { token: orgUser.token, body: { name: `org-pl-${TAG}` } });
   assert.equal(p1.status, 201, p1.text);
-  const orgWsRow = (await waitForRow('SELECT id FROM activity_log WHERE user_id = ? AND details = ?', orgUser.id, `name: org-pl-${TAG}`)).id;
+  const orgWsRow = (await waitForDetails(orgUser.id, `name: org-pl-${TAG}`)).id;
   const orgRow = (await appendEntry(app.db, { user_id: orgUser.id, organization_id: orgUser.orgId, action: `test:org_scoped ${TAG}` })).id;
   const p2 = await req('POST', '/api/playlists', { token: wsUser.token, body: { name: `ws-pl-${TAG}` } });
   assert.equal(p2.status, 201, p2.text);
-  const wsRow = (await waitForRow('SELECT id FROM activity_log WHERE user_id = ? AND details = ?', wsUser.id, `name: ws-pl-${TAG}`)).id;
+  const wsRow = (await waitForDetails(wsUser.id, `name: ws-pl-${TAG}`)).id;
 
   assert.equal((await row(orgWsRow)).workspace_id, orgUser.workspaceId);
   assert.equal((await row(orgRow)).organization_id, orgUser.orgId);

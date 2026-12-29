@@ -8,6 +8,7 @@
 // graph.microsoft.com only) are faked; id_tokens are self-signed with a `roles`
 // claim. Also covers manual takeover through the real member routes.
 
+const { readAudit } = require('./helpers/pii-rows');
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -128,7 +129,7 @@ async function memberships(userId) {
   ].sort();
 }
 const syncAudit = (userId) =>
-  app.db.prepare("SELECT details FROM activity_log WHERE action = 'entra_role_sync' AND user_id = ? ORDER BY id").all(userId);
+  readAudit(app.db, "action = 'entra_role_sync' AND user_id = ?", [userId]);
 const setSsoOnly = (orgId, on) => app.db.prepare('UPDATE organizations SET sso_only = ? WHERE id = ?').run(on ? 1 : 0, orgId);
 
 let owner, platAdmin, O, W1, W2;

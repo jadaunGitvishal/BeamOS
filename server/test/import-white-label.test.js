@@ -12,7 +12,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { insertUser } = require('./helpers/pii-rows');
+const { insertUser, readAudit } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const { db } = require('../db/database');
 const { generateToken } = require('../middleware/auth');
@@ -52,7 +52,7 @@ const importAs = (u, whiteLabel, extra = {}) => call('POST', '/api/status/import
   ...extra,
 });
 const branding = () => db.prepare('SELECT brand_name, primary_color, custom_domain, custom_css, hide_branding FROM white_labels WHERE workspace_id = ?').get(wsId);
-const auditRows = async () => db.prepare("SELECT user_id, details FROM activity_log WHERE action = 'white_label:updated' AND workspace_id = ? ORDER BY id").all(wsId);
+const auditRows = () => readAudit(db, "action = 'white_label:updated' AND workspace_id = ?", [wsId]);
 
 // The state a platform admin left: custom domain + CSS set, brand 'Orig'.
 async function resetBranding() {

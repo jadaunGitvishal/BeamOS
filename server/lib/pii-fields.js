@@ -23,6 +23,7 @@ const UNAVAILABLE = '[unavailable]';
 const EMAIL = 'VARCHAR(1500)';   // 255 characters -> 1434
 // max: the longest value, in characters (maxBytes: in bytes). MySQL can't check it.
 // required: every row has a value (NOT NULL).
+// verbatim: saved whatever it is, also the text shown for an unreadable value (audit entries).
 // silent: shown as no value when it can't be read (a picture's address isn't shown as text).
 const FIELDS = {
   users: {
@@ -41,6 +42,11 @@ const FIELDS = {
   outage_escalations: { recipient_email: { enc: 'VARCHAR(2800)', max: 500, required: true } },
   ticket_escalations: { recipient_email: { enc: 'VARCHAR(2800)', max: 500, required: true } },
   warranty_alerts: { recipient_email: { enc: 'VARCHAR(2800)', max: 500, required: true } },
+  // entry_hash is made from the original text of both (lib/activity-chain.js).
+  activity_log: {
+    details: { enc: 'MEDIUMTEXT', maxBytes: 65535, verbatim: true },   // -> 87,454
+    ip_address: { enc: 'VARCHAR(320)', max: 45, verbatim: true },   // -> 314
+  },
 };
 
 const encOf = (column) => `${column}_enc`;
@@ -84,7 +90,7 @@ class PiiValueError extends Error {
 }
 function requireSavable(column, field, value) {
   if (typeof value !== 'string') return;
-  if (value.trim() === UNAVAILABLE) {
+  if (!field.verbatim && value.trim() === UNAVAILABLE) {
     throw new PiiValueError('PII_UNAVAILABLE_TEXT', `"${UNAVAILABLE}" is shown for a value that can't be read. Enter the real value to save it.`);
   }
   const { max, maxBytes } = field;
@@ -134,4 +140,4 @@ function loggable(err) {
   return `database error ${err.code || err.errno || 'unknown'}${at ? `\n${at}` : ''}`;
 }
 
-module.exports = { UNAVAILABLE, FIELDS, encOf, lookupOf, contextOf, copyColumns, copyIndexes, write, withoutCopies, loggable };
+module.exports = { UNAVAILABLE, FIELDS, asText, encOf, lookupOf, contextOf, copyColumns, copyIndexes, write, withoutCopies, loggable };

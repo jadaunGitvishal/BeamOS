@@ -19,7 +19,7 @@
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { insertUser, insertRow, usersWhereEmail, userById } = require('./helpers/pii-rows');
+const { insertUser, insertRow, usersWhereEmail, userById, readAudit } = require('./helpers/pii-rows');
 const https = require('node:https');
 const crypto = require('node:crypto');
 const { PassThrough } = require('node:stream');
@@ -108,9 +108,7 @@ async function call(method, path, token, body) {
   return { status: r.status, json, text };
 }
 
-const rowsSince = (since) => app.db.prepare(
-  'SELECT id, user_id, action, details, workspace_id, organization_id FROM activity_log WHERE id > ? ORDER BY id',
-).all(since);
+const rowsSince = (since) => readAudit(app.db, 'id > ?', [since]);
 
 // Exactly one `action` row since `since`, read right now (no wait).
 async function oneRow(since, action) {

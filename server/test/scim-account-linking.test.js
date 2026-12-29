@@ -18,7 +18,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { insertUser, userById } = require('./helpers/pii-rows');
+const { insertUser, userById, readAudit } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const { initDb, db } = require('../db/database');
 const { hashToken } = require('../middleware/apiToken');
@@ -224,8 +224,8 @@ test('shared account: PATCH and PUT active:false remove it from this org (org + 
     assert.equal(await isOrgMember(y.orgId, u), true, `${verb}: other org untouched`);
     assert.equal((await account(u)).deactivated_at, null, `${verb}: account still active`);
     assert.equal((await scim('GET', `/Users/${u.id}`)).status, 404, verb);
-    const audit = await db.prepare("SELECT COUNT(*) AS n FROM activity_log WHERE action = 'scim:membership_removed' AND details LIKE ?").get(`${u.email} (%`);
-    assert.equal(Number(audit.n), 1, `${verb}: audit row`);
+    const audit = await readAudit(db, "action = 'scim:membership_removed'", [], (d) => d.startsWith(`${u.email} (`));
+    assert.equal(audit.length, 1, `${verb}: audit row`);
   }
 });
 

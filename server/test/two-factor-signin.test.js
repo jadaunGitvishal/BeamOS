@@ -19,7 +19,7 @@
 const failAudit = require('./helpers/fail-audit-in-tx');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { insertUser, userById } = require('./helpers/pii-rows');
+const { insertUser, userById, readAudit } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -171,7 +171,7 @@ test('a sign-in through the code step is audited, with no number', async () => {
   const v = await verify(await passwordStep(u.email), codeAt(u.secret));
   assert.equal(v.status, 200, v.text);
   await waitForAuditRows(app.db, { sinceId: since, userId: u.id, actions: ['auth:login_success'] });
-  const rows = await app.db.prepare("SELECT details FROM activity_log WHERE id > ? AND user_id = ? AND action = 'auth:login_success'").all(since, u.id);
+  const rows = await readAudit(app.db, "id > ? AND user_id = ? AND action = 'auth:login_success'", [since, u.id]);
   assert.ok(rows.some((r) => r.details === u.email), JSON.stringify(rows));
   const digits = u.phone.replace(/\D/g, '');
   for (const r of rows) assert.ok(!String(r.details).replace(/\D/g, '').includes(digits.slice(-7)), 'no number in the audit row');
@@ -606,7 +606,7 @@ test('platform admin reset: two-factor off, codes gone, every session ended, aud
 
   // The audit row: who, whom, no secret.
   const rows = await waitForAuditRows(app.db, { sinceId: since, userId: admin.id, actions: ['admin_totp_reset'] });
-  const audit = await row('SELECT details FROM activity_log WHERE id = ?', rows[0].id);
+  const [audit] = await readAudit(app.db, 'id = ?', [rows[0].id]);
   assert.equal(audit.details, `target: ${u.email}, was_enabled: true, sessions ended, via: admin`);
   assert.ok(!audit.details.includes(u.secret));
 
@@ -721,7 +721,7 @@ test('reset script: by email, audited, ends sessions, prints no secret', async (
   assert.equal(await unusedCodes(u.id), 0);
   assert.deepEqual((await call('GET', '/api/auth/me', { token: session })).body, SESSION_ENDED);
   const rows = await waitForAuditRows(app.db, { sinceId: since, actions: ['admin_totp_reset'] });
-  const audit = await row('SELECT user_id, details FROM activity_log WHERE id = ?', rows[rows.length - 1].id);
+  const [audit] = await readAudit(app.db, 'id = ?', [rows[rows.length - 1].id]);
   assert.equal(audit.user_id, null, 'no signed-in actor');
   assert.equal(audit.details, `target: ${u.email}, was_enabled: true, sessions ended, via: script`);
 

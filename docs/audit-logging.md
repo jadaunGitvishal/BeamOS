@@ -19,6 +19,9 @@ but never fails the request.
 
 Each row records `user_id`, `workspace_id`, `device_id`, `ip_address` (the real
 client IP, see `getClientIp()`), `action`, `details` and `created_at`.
+`details` and `ip_address` are stored only encrypted
+([encryption.md §4d](encryption.md#4d-keys-for-personal-data-pii_)); the audit view and every
+export show the original text.
 
 `action` always uses the **route pattern**, never the concrete URL. For example,
 the action is `/api/workspaces/:id/members/export` and not
@@ -142,6 +145,14 @@ before it. `GET /api/activity/verify-integrity` (optionally with
 `?start_id=&end_id=`) walks the chain and reports altered, unlinked or missing
 rows. See `lib/activity-chain.js` for the exact serialization.
 
+The hash is made from the **original text** of `details` and `ip_address`, not from what is
+stored. Encrypting an older log, re-encrypting it or retiring a key changes no hash. An entry
+whose `details` or `ip_address` can't be decrypted (damaged, moved from another column, or its
+key is missing) is reported as **`unreadable`** with its row ID, because its content can't be
+checked. Its link to the entries around it still is. The audit view shows `[unavailable]` for
+it. `entry_hash` itself is not secret: see the limit in
+[encryption.md §4d](encryption.md#what-is-encrypted).
+
 ## Retention pruning
 
 `DELETE /api/activity/prune` is manual and limited to the elevated admin roles,
@@ -199,7 +210,8 @@ Verification reports the new failure type `checkpoint_mismatch` when:
 
 The other kinds of tampering show up as the existing failure types:
 
-- Editing an `audit:pruned` entry's `details` gives `content_altered`.
+- Editing an `audit:pruned` entry's `details` gives `content_altered`, or `unreadable` when
+  they can't be decrypted any more.
 - Deleting further rows from the start gives `broken_link` and
   `count_mismatch`.
 
@@ -272,6 +284,11 @@ These are documented here and not fixed.
    (`[backup] mysqldump exited …`).
 
 ## Tests
+
+[`server/test/pii-audit-log.test.js`](../server/test/pii-audit-log.test.js) covers the
+encrypted columns: an old log converted with the same hashes, changed, moved and damaged
+entries, many entries at the same time, failed sign-ins, every export format, pruning, and a
+search of a full mysqldump.
 
 [`server/test/audit-data-access.test.js`](../server/test/audit-data-access.test.js)
 uses the real app in-process against real MySQL. It covers:

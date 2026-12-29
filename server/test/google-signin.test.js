@@ -10,7 +10,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { insertUser, userById, userByEmail, usersWhereEmail } = require('./helpers/pii-rows');
+const { insertUser, userById, userByEmail, usersWhereEmail, readAudit } = require('./helpers/pii-rows');
 const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -206,7 +206,7 @@ test('an access token is refused, without asking Google about it; the refusal is
   await assertRefused(token, u.email);
   assert.deepEqual(outgoing, []);
   await waitForAuditRows(app.db, { sinceId, actions: ['auth:login_failed'] });
-  const rows = await app.db.prepare("SELECT details FROM activity_log WHERE id > ? AND action = 'auth:login_failed'").all(sinceId);
+  const rows = await readAudit(app.db, "id > ? AND action = 'auth:login_failed'", [sinceId]);
   assert.ok(rows.some((x) => x.details === '(google sign-in) - ID token rejected'));
   assert.ok(!rows.some((x) => x.details.includes(token)));
 });
@@ -448,7 +448,7 @@ test('the flow applies the account rules: two-factor, deactivated, SSO-only, for
   const done = await post('/api/auth/totp/verify', { mfa_token: r.body.mfa_token, code: authenticator.generate(two.secret) });
   assert.equal(done.status, 200, done.text);
   await waitForAuditRows(app.db, { sinceId, userId: two.id, actions: ['auth:login_success'] });
-  const audit = await row("SELECT details FROM activity_log WHERE id > ? AND user_id = ? AND action = 'auth:login_success'", sinceId, two.id);
+  const [audit] = await readAudit(app.db, "id > ? AND user_id = ? AND action = 'auth:login_success'", [sinceId, two.id]);
   assert.equal(audit.details, `${two.email} (signed in with Google)`);
 
   const gone = await seed('f-gone');
@@ -513,7 +513,7 @@ test('a password account connects Google after confirming the password, then use
   const sinceId = await maxAuditId(app.db);
   const r = await connect(b, g, { current_password: PASSWORD });
   assert.deepEqual(r.body, { google_connected: true });
-  const audit = await row("SELECT details FROM activity_log WHERE id > ? AND user_id = ? AND action = 'account_linked_google'", sinceId, u.id);
+  const [audit] = await readAudit(app.db, "id > ? AND user_id = ? AND action = 'account_linked_google'", [sinceId, u.id]);
   assert.equal(audit.details, `${u.email}, Google account: ${g.email}`);
   assert.equal((await userRow(u.id)).auth_provider, 'local');
 

@@ -73,13 +73,20 @@ async function checkPiiKeys(db, pii = require('./pii-crypto').piiCrypto(), { pre
   console.log(`[pii] keys verified: ${pii.keyIds.join(', ')} (active: ${pii.activeKeyId})`);
 }
 
+// Throws when a recorded key is missing or wrong. Nothing recorded is fine. Read-only.
+// Returns the recorded rows.
+async function requireRecordedKeys(db, pii = require('./pii-crypto').piiCrypto()) {
+  const table = await db.prepare("SELECT 1 AS hit FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'pii_key_checks'").get();
+  const rows = table ? await db.prepare('SELECT purpose, key_id, check_value FROM pii_key_checks').all() : [];
+  verify(pii, rows);
+  return rows;
+}
+
 // For scripts that work on existing data: the keys are the ones already recorded here.
 // With { orNone }, nothing recorded yet is fine too. Read-only.
 // Returns { pii, recorded }.
 async function requireVerifiedKeys(db, { pii = require('./pii-crypto').piiCrypto(), orNone = false } = {}) {
-  const table = await db.prepare("SELECT 1 AS hit FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'pii_key_checks'").get();
-  const rows = table ? await db.prepare('SELECT purpose, key_id, check_value FROM pii_key_checks').all() : [];
-  verify(pii, rows);
+  const rows = await requireRecordedKeys(db, pii);
   if (!rows.length && orNone) return { pii, recorded: false };
   const has = (purpose, keyId) => rows.some((r) => r.purpose === purpose && r.key_id === keyId);
   if (!has('encryption', pii.activeKeyId) || !has('lookup', '')) {
@@ -88,4 +95,4 @@ async function requireVerifiedKeys(db, { pii = require('./pii-crypto').piiCrypto
   return { pii, recorded: true };
 }
 
-module.exports = { refuseReadableColumns, checkPiiKeys, requireVerifiedKeys };
+module.exports = { refuseReadableColumns, checkPiiKeys, requireRecordedKeys, requireVerifiedKeys };

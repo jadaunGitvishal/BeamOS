@@ -21,7 +21,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { insertUser } = require('./helpers/pii-rows');
+const { insertUser, readAudit } = require('./helpers/pii-rows');
 const sharp = require('sharp');
 const jsQR = require('jsqr');
 const { db } = require('../db/database');
@@ -222,7 +222,7 @@ test('regenerate: two concurrent regenerates of one code -> one 201, one 409, ex
   assert.deepEqual(rows.filter((r) => r.status === 'unused').map((r) => r.id), [results.find((r) => r.status === 201).body.id], 'one live code');
   assert.equal(rows.find((r) => r.id === oldRow.id).status, 'replaced');
   assert.equal(rows.length, 2);
-  const audited = await app.db.prepare("SELECT details FROM activity_log WHERE action = 'registration_code_regenerated' AND details LIKE ?").all(`%, from: ${oldRow.id}`);
+  const audited = await readAudit(app.db, "action = 'registration_code_regenerated'", [], (d) => d.endsWith(`, from: ${oldRow.id}`));
   assert.equal(audited.length, 1, 'exactly one registration_code_regenerated row names the old code');
 });
 

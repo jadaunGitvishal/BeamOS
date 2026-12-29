@@ -15,6 +15,11 @@
 //
 //      [ prev_hash, user_id, action, details, ip_address, created_at ]
 //
+//  details and ip_address are stored only encrypted (lib/pii-fields.js), but the
+//  hash is always made from their ORIGINAL text. So converting, re-encrypting or
+//  retiring a key never changes a hash. A value that can't be decrypted can't be
+//  checked: verifyChain() reports the row as 'unreadable'.
+//
 //  A JSON array is used so field boundaries are unambiguous and null is
 //  distinct from the empty string.
 //
@@ -63,6 +68,9 @@
 // ============================================================================
 
 const crypto = require('crypto');
+const { asText, encOf, contextOf, write } = require('./pii-fields');
+const { piiCrypto, PiiCryptoError } = require('./pii-crypto');
+const { readableColumns } = require('./pii-copies');
 
 // The prev_hash of the very first row ever. Fixed and permanent.
 const GENESIS_PREV_HASH = '0'.repeat(64);
@@ -79,10 +87,26 @@ function computeEntryHash({ prev_hash, user_id, action, details, ip_address, cre
   return crypto.createHash('sha256').update(payload, 'utf8').digest('hex');
 }
 
-const INSERT_SQL = `INSERT INTO activity_log
-  (user_id, device_id, action, details, ip_address, workspace_id, organization_id,
-   acting_user_id, was_acting_as, created_at, prev_hash, entry_hash)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+// How to read the original details and ip_address: { select, read }. While an older database
+// is being converted, its readable columns are still there, and they are the original.
+//   read(row) -> { details, ip_address, unreadable: [columns that can't be decrypted] }
+async function contentReader(db, pii = piiCrypto()) {
+  const readable = (await readableColumns(db)).activity_log || [];
+  const columns = ['details', 'ip_address'];
+  const read = (row) => {
+    const out = { unreadable: [] };
+    for (const c of columns) {
+      try {
+        out[c] = readable.includes(c) ? row[c] : pii.decrypt(row[encOf(c)], contextOf('activity_log', c));
+      } catch (e) {
+        if (!(e instanceof PiiCryptoError)) throw e;
+        out.unreadable.push(c);
+      }
+    }
+    return out;
+  };
+  return { select: columns.map((c) => (readable.includes(c) ? c : encOf(c))).join(', '), read, encrypted: readable.length < columns.length };
+}
 
 // Append one audit row, chained. Concurrency-safe (see the header). `db` is the
 // wrapper from db/database.js. Returns { id, entry_hash, prev_hash }.
@@ -103,8 +127,6 @@ async function appendInTx(tx, fields = {}) {
     user_id = null,
     device_id = null,
     action,
-    details = null,
-    ip_address = null,
     workspace_id = null,
     organization_id = null,
     acting_user_id = null,
@@ -113,6 +135,10 @@ async function appendInTx(tx, fields = {}) {
   } = fields;
 
   if (!action) throw new Error('appendEntry: action is required');
+  // The hash is over exactly the text that is saved.
+  const details = asText(fields.details), ip_address = asText(fields.ip_address);
+  // A value that can't be encrypted throws here: no entry, and no change that needs one.
+  const personal = write('activity_log', { details, ip_address });
 
   // (1) Take the exclusive lock: an UPDATE of chain row 1 serializes every
   // concurrent append here (see the header). Doubles as the "chain last
@@ -127,9 +153,14 @@ async function appendInTx(tx, fields = {}) {
   const prev_hash = head.last_hash;
   const entry_hash = computeEntryHash({ prev_hash, user_id, action, details, ip_address, created_at });
 
-  const res = await tx.prepare(INSERT_SQL).run(
-    user_id, device_id, action, details, ip_address, workspace_id, organization_id,
-    acting_user_id, was_acting_as ? 1 : 0, created_at, prev_hash, entry_hash,
+  const res = await tx.prepare(
+    `INSERT INTO activity_log
+       (user_id, device_id, action, workspace_id, organization_id, acting_user_id, was_acting_as,
+        created_at, prev_hash, entry_hash, ${personal.columns})
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${personal.marks})`,
+  ).run(
+    user_id, device_id, action, workspace_id, organization_id, acting_user_id, was_acting_as ? 1 : 0,
+    created_at, prev_hash, entry_hash, ...personal.values,
   );
 
   await tx
@@ -229,6 +260,9 @@ async function pruneChain(db, { cutoffEpoch, now = Math.floor(Date.now() / 1000)
 // included, so the re-asserted count is surviving chained rows + pruned_count, and
 // an empty surviving chain starts from the prune checkpoint's anchor_hash rather
 // than genesis. Never pruned (pruned_count 0, anchor NULL) = exactly as before.
+//
+// A row whose details or ip_address can't be decrypted gets no hash: it stays
+// 'unchained', and verifyChain() reports it. With wrong keys nothing is hashed at all.
 async function backfillChain(db) {
   await db.exec("INSERT IGNORE INTO activity_log_chain (id, last_hash, entry_count) VALUES (1, REPEAT('0', 64), 0)");
 
@@ -260,28 +294,33 @@ async function backfillChain(db) {
   let chainedCount = await db.prepare('SELECT COUNT(*) AS n FROM activity_log WHERE entry_hash IS NOT NULL').get();
   chainedCount = chainedCount ? Number(chainedCount.n) : 0;
 
+  const content = await contentReader(db);
+  if (content.encrypted) await require('./pii-key-check').requireRecordedKeys(db);
   const upd = db.prepare('UPDATE activity_log SET prev_hash = ?, entry_hash = ? WHERE id = ?');
   const BATCH = 500;
   let filled = 0;
+  const skipped = [];
   for (;;) {
     const rows = await db
       .prepare(
-        'SELECT id, user_id, action, details, ip_address, created_at FROM activity_log WHERE id > ? AND entry_hash IS NULL ORDER BY id ASC LIMIT ?',
+        `SELECT id, user_id, action, ${content.select}, created_at FROM activity_log WHERE id > ? AND entry_hash IS NULL ORDER BY id ASC LIMIT ?`,
       )
       .all(lastId, BATCH);
     if (!rows.length) break;
     for (const r of rows) {
+      lastId = Number(r.id);
+      const { details, ip_address, unreadable } = content.read(r);
+      if (unreadable.length) { skipped.push(lastId); continue; }
       const entry_hash = computeEntryHash({
         prev_hash: prev,
         user_id: r.user_id,
         action: r.action,
-        details: r.details,
-        ip_address: r.ip_address,
+        details,
+        ip_address,
         created_at: r.created_at,
       });
       await upd.run(prev, entry_hash, r.id);
       prev = entry_hash;
-      lastId = Number(r.id);
       filled++;
     }
   }
@@ -290,20 +329,21 @@ async function backfillChain(db) {
     .prepare('UPDATE activity_log_chain SET last_hash = ?, entry_count = ?, updated_at = ? WHERE id = 1')
     .run(prev, chainedCount + filled + checkpoint.pruned_count, Math.floor(Date.now() / 1000));
 
+  if (skipped.length) console.error(`[activity-chain] ${skipped.length} activity_log row(s) can't be decrypted and got no hash. First row IDs: ${skipped.slice(0, 20).join(', ')}`);
   console.log(`[activity-chain] backfilled ${filled} pre-existing activity_log row(s) into the hash chain`);
   return { backfilled: filled };
 }
 
 // Walk the chain (optionally a [startId, endId] id range) and check, for every
 // entry:
-//   1. entry_hash == a fresh recomputation of its stored content  -> content intact
+//   1. entry_hash == a fresh recomputation of its original content -> content intact
 //   2. prev_hash  == the ACTUAL preceding row's entry_hash        -> nothing deleted/reordered before it
 // Plus, for a full-chain check, that the newest row matches activity_log_chain
 // (catches tail truncation) and that the row count matches.
 //
 // Returns:
 //   { ok, checked, range:{start_id,end_id}, chain_head:{...}, failures:[ {id, type, detail} ] }
-// failure types: 'unchained' | 'content_altered' | 'broken_link' | 'head_mismatch' | 'count_mismatch'
+// failure types: 'unchained' | 'content_altered' | 'unreadable' | 'broken_link' | 'head_mismatch' | 'count_mismatch'
 //                | 'checkpoint_mismatch'
 //
 // After a retention prune (pruneChain) the chain starts at the checkpoint: the
@@ -334,6 +374,7 @@ async function verifyChain(db, opts = {}) {
     }
   }
 
+  const content = await contentReader(db, opts.pii);
   const failures = [];
   let checked = 0;
   let lastSeen = null; // { id, entry_hash }
@@ -341,7 +382,7 @@ async function verifyChain(db, opts = {}) {
   const BATCH = 1000;
 
   for (;;) {
-    let sql = 'SELECT id, user_id, action, details, ip_address, created_at, prev_hash, entry_hash FROM activity_log WHERE id > ?';
+    let sql = `SELECT id, user_id, action, ${content.select}, created_at, prev_hash, entry_hash FROM activity_log WHERE id > ?`;
     const params = [cursor];
     if (endId != null) { sql += ' AND id <= ?'; params.push(endId); }
     sql += ' ORDER BY id ASC LIMIT ?';
@@ -362,6 +403,8 @@ async function verifyChain(db, opts = {}) {
       }
       checked++;
       cursor = Number(r.id);
+      const { details, ip_address, unreadable } = content.read(r);
+      if (unreadable.length) failures.push(unreadableFailure(cursor, unreadable));
 
       if (r.entry_hash == null || r.prev_hash == null) {
         failures.push({ id: Number(r.id), type: 'unchained', detail: 'row has no prev_hash/entry_hash (never chained, or columns cleared)' });
@@ -381,16 +424,16 @@ async function verifyChain(db, opts = {}) {
         });
       }
 
-      // (1) content check — recompute from stored content + stored prev_hash.
-      const recomputed = computeEntryHash({
+      // (1) content check — recompute from the original content + stored prev_hash.
+      const recomputed = unreadable.length ? null : computeEntryHash({
         prev_hash: r.prev_hash,
         user_id: r.user_id,
         action: r.action,
-        details: r.details,
-        ip_address: r.ip_address,
+        details,
+        ip_address,
         created_at: r.created_at,
       });
-      if (recomputed !== r.entry_hash) {
+      if (recomputed !== null && recomputed !== r.entry_hash) {
         failures.push({
           id: Number(r.id),
           type: 'content_altered',
@@ -438,7 +481,8 @@ async function verifyChain(db, opts = {}) {
   }
 
   if (fullChain || usesChainStart) {
-    const mismatches = await checkCheckpoint(db, checkpoint);
+    const mismatches = (await checkCheckpoint(db, checkpoint, content))
+      .filter((m) => !failures.some((f) => f.type === 'unreadable' && f.type === m.type && f.id === m.id)); // reported above
     if (mismatches.length) {
       result.ok = false;
       result.failures.push(...mismatches);
@@ -474,9 +518,9 @@ async function readCheckpoint(db) {
 // The checkpoint and the newest audit:pruned entry must tell the same story: each
 // prune writes both in one transaction, so a disagreement means one was edited or
 // the entry was deleted. Returns checkpoint_mismatch failures (empty when they agree).
-async function checkCheckpoint(db, checkpoint) {
+async function checkCheckpoint(db, checkpoint, content) {
   const latest = await db
-    .prepare('SELECT id, details FROM activity_log WHERE action = ? ORDER BY id DESC LIMIT 1')
+    .prepare(`SELECT id, ${content.select} FROM activity_log WHERE action = ? ORDER BY id DESC LIMIT 1`)
     .get(PRUNED_ACTION);
   const isSet = checkpoint.anchor_id != null || checkpoint.anchor_hash != null || checkpoint.pruned_count > 0;
   const fail = (id, detail) => [{ id, type: 'checkpoint_mismatch', detail }];
@@ -487,8 +531,10 @@ async function checkCheckpoint(db, checkpoint) {
   const id = Number(latest.id);
   if (!isSet) return fail(id, `${PRUNED_ACTION} entry ${id} exists but the prune checkpoint on activity_log_chain is empty — the checkpoint was cleared`);
 
+  const { details, unreadable } = content.read(latest);
+  if (unreadable.includes('details')) return [unreadableFailure(id, unreadable)];
   let d = null;
-  try { d = JSON.parse(latest.details); } catch (_) { /* reported below */ }
+  try { d = JSON.parse(details); } catch (_) { /* reported below */ }
   if (!d || typeof d !== 'object') return fail(id, `${PRUNED_ACTION} entry ${id} has unreadable details`);
   const diffs = [];
   if (Number(d.anchor_id) !== checkpoint.anchor_id) diffs.push(`anchor_id ${d.anchor_id} vs ${checkpoint.anchor_id}`);
@@ -498,6 +544,9 @@ async function checkCheckpoint(db, checkpoint) {
     ? fail(id, `the newest ${PRUNED_ACTION} entry (${id}) disagrees with the prune checkpoint: ${diffs.join('; ')} (entry vs checkpoint)`)
     : [];
 }
+
+// The value may be damaged, moved from another column, or encrypted with another key.
+const unreadableFailure = (id, columns) => ({ id, type: 'unreadable', detail: `${columns.join(' and ')} can't be decrypted — the content of this entry can't be checked` });
 
 function short(h) {
   return typeof h === 'string' ? h.slice(0, 12) + '…' : String(h);

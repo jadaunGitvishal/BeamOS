@@ -7,12 +7,14 @@
 //
 // While a readable column exists, it is the truth: an encrypted value that is missing,
 // different or unreadable is made again from it. A column that is gone is never touched.
-// Results hold counts and row IDs only, never a value.
+// Results hold counts and row IDs only, never a value. The audit log can be very large: rows
+// are read in batches, and at most MAX_IDS row IDs are kept per problem.
 
 const { FIELDS, encOf, lookupOf, contextOf } = require('./pii-fields');
 const { PiiCryptoError } = require('./pii-crypto');
 const { isDuplicateKeyError } = require('./outage-format');
 
+const MAX_IDS = 100;
 const isBlank = (v) => v === null || v === undefined;
 
 // { table: Set of its columns }, for the tables with personal data that exist.
@@ -121,10 +123,12 @@ async function clashingUsers(db, pii, readable, size) {
 }
 
 // Tables without readable columns are left alone (they are converted already).
-// apply: false counts what would be written; true writes it, one short transaction per row
-// with the row locked, so a running server's own save is never overwritten with older data.
-// stopped(): checked before every row. Running again continues with what is left.
-async function encryptExisting(db, pii, { apply = false, batchSize = 200, stopped = () => false, onBatch = () => {} } = {}) {
+// apply: false counts what would be written; true writes it with the rows locked, so a
+// running server's own save is never overwritten with older data. A batch of rows is one
+// short transaction; users are changed one by one, because one of them can clash.
+// stopped(): checked before every batch, and before every user. Running again continues with
+// what is left. onProgress(table, rows): after every batch.
+async function encryptExisting(db, pii, { apply = false, batchSize = 200, stopped = () => false, onProgress = () => {} } = {}) {
   const readable = await readableColumns(db), there = await tableColumns(db);
   const result = {
     tables: {}, outerSpaces: 0, nonAscii: 0, noCode: [], written: 0, stopped: false,
@@ -133,12 +137,19 @@ async function encryptExisting(db, pii, { apply = false, batchSize = 200, stoppe
   for (const [table, columns] of Object.entries(readable)) {
     const t = result.tables[table] = { rows: 0, toWrite: 0, written: 0 };
     const select = selectOf(table, there[table]);
+    const emails = columns.filter((c) => FIELDS[table][c].lookup === 'email');
     for await (const rows of batches(db, table, select, batchSize)) {
+      if (stopped()) { result.stopped = true; return result; }
+      if (table !== 'users') {
+        const written = apply ? await fixRows(db, pii, table, select, columns, rows.map((r) => r.id)) : 0;
+        t.written += written;
+        result.written += written;
+      }
       for (const row of rows) {
-        if (stopped()) { result.stopped = true; return result; }
+        if (table === 'users' && stopped()) { result.stopped = true; return result; }
         t.rows++;
-        for (const column of columns) {
-          if (FIELDS[table][column].lookup !== 'email' || isBlank(row[column])) continue;
+        for (const column of emails) {
+          if (isBlank(row[column])) continue;
           if (row[column] !== row[column].trim()) result.outerSpaces++;
           if (/[^\x00-\x7f]/.test(row[column])) result.nonAscii++;
         }
@@ -146,54 +157,69 @@ async function encryptExisting(db, pii, { apply = false, batchSize = 200, stoppe
         if (problems.some((p) => p.kind === 'no_code')) result.noCode.push(`${table} ${row.id}`);
         if (!Object.keys(set).length || (table === 'users' && result.clashes.has(row.id))) continue;
         t.toWrite++;
-        if (!apply) continue;
+        if (!apply || table !== 'users') continue;
         try {
-          if (await fixRow(db, pii, table, select, columns, row.id)) { t.written++; result.written++; }
+          const written = await fixRows(db, pii, table, select, columns, [row.id]);
+          t.written += written;
+          result.written += written;
         } catch (e) {
           // Someone saved the same email or number while this ran.
-          if (table !== 'users' || !isDuplicateKeyError(e)) throw e;
+          if (!isDuplicateKeyError(e)) throw e;
           result.clashes.add(row.id);
         }
       }
-      onBatch(table, t);
+      onProgress(table, t.rows);
     }
   }
   return result;
 }
 
-// updated_at isn't touched: nothing about the row's data has changed.
-const fixRow = (db, pii, table, select, readable, id) => db.retryOnDeadlock(() => db.transaction(async (tx) => {
-  const row = await tx.prepare(`SELECT ${select.join(', ')} FROM ${table} WHERE id = ? FOR UPDATE`).get(id);
-  if (!row) return false;
-  const names = Object.entries(inspect(pii, table, row, readable).set);
-  if (!names.length) return false;
-  await tx.prepare(`UPDATE ${table} SET ${names.map(([c]) => `${c} = ?`).join(', ')} WHERE id = ?`).run(...names.map(([, v]) => v), id);
-  return true;
+// One transaction: change(row) -> the columns to write ({} = none) for each of these rows, with
+// the rows locked. Returns the number of rows written. updated_at isn't touched: nothing
+// about the data has changed.
+const updateRows = (db, table, select, ids, change) => db.retryOnDeadlock(() => db.transaction(async (tx) => {
+  const rows = await tx.prepare(`SELECT id, ${select.join(', ')} FROM ${table} WHERE id IN (${ids.map(() => '?').join(', ')}) FOR UPDATE`).all(...ids);
+  let written = 0;
+  for (const row of rows) {
+    const set = Object.entries(change(row));
+    if (!set.length) continue;
+    await tx.prepare(`UPDATE ${table} SET ${set.map(([c]) => `${c} = ?`).join(', ')} WHERE id = ?`).run(...set.map(([, v]) => v), row.id);
+    written++;
+  }
+  return written;
 })());
+const fixRows = (db, pii, table, select, readable, ids) => updateRows(db, table, select, ids, (row) => inspect(pii, table, row, readable).set);
 
 // Decrypts every value and works out every lookup code again from it. While a readable
 // column exists, the values are also compared with it. tables: only these.
-// problems: { "table.column": { missing: [ids], different, unreadable, no_code } }
-async function verifyCopies(db, pii, { batchSize = 500, tables = Object.keys(FIELDS) } = {}) {
-  const result = { rows: 0, values: 0, bad: 0, problems: {}, readable: await readableColumns(db) };
+// onProgress(table, rows): after every batch.
+// problems: { "table.column": { missing: [ids], different, unreadable, no_code } }, at most
+// MAX_IDS each. counts: the same with the full numbers.
+async function verifyCopies(db, pii, { batchSize = 500, tables = Object.keys(FIELDS), onProgress = () => {} } = {}) {
+  const result = { rows: 0, values: 0, bad: 0, problems: {}, counts: {}, readable: await readableColumns(db) };
   const there = await tableColumns(db);
   for (const table of tables) {
     if (!there[table]) throw new Error(`the table ${table} is missing`);
     const readable = result.readable[table] || [];
+    let done = 0;
     for await (const rows of batches(db, table, selectOf(table, there[table]), batchSize)) {
       for (const row of rows) {
         const { problems, values } = inspect(pii, table, row, readable);
         result.rows++;
         result.values += values;
         for (const { column, kind } of problems) {
-          const at = result.problems[contextOf(table, column)] ||= {};
-          (at[kind] ||= []).push(row.id);
+          const at = contextOf(table, column);
+          const ids = (result.problems[at] ||= {})[kind] ||= [];
+          if (ids.length < MAX_IDS) ids.push(row.id);
+          const counts = result.counts[at] ||= {};
+          counts[kind] = (counts[kind] || 0) + 1;
           result.bad++;
         }
       }
+      onProgress(table, done += rows.length);
     }
   }
   return result;
 }
 
-module.exports = { batches, readableColumns, encryptExisting, verifyCopies };
+module.exports = { MAX_IDS, batches, updateRows, readableColumns, encryptExisting, verifyCopies };

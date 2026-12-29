@@ -13,6 +13,7 @@
 // whereas server.js mounts it after. This file therefore excludes /api/status
 // from `only` and mounts it after the logger itself, mirroring server.js.
 
+const { readAudit } = require('./helpers/pii-rows');
 const { testPhone } = require('./helpers/test-phone');
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -62,10 +63,7 @@ const maxId = async () => Number((await app.db.prepare('SELECT COALESCE(MAX(id),
 
 async function rowsSince(marker) {
   const ids = [owner.id, outsider.id, admin.id];
-  return app.db
-    .prepare(`SELECT id, user_id, device_id, workspace_id, action, details, ip_address FROM activity_log
-              WHERE id > ? AND user_id IN (?, ?, ?) ORDER BY id`)
-    .all(marker, ...ids);
+  return readAudit(app.db, 'id > ? AND user_id IN (?, ?, ?)', [marker, ...ids]);
 }
 
 // Audit writes are fire-and-forget after the response, so poll until at least
