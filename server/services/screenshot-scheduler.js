@@ -3,6 +3,7 @@ const fs = require('fs');
 const { db } = require('../db/database');
 const config = require('../config');
 const heartbeat = require('./heartbeat');
+const { removeScreenshotFiles } = require('../lib/stored-files');
 
 // Ref 36: periodic live screen preview.
 //
@@ -65,13 +66,7 @@ async function persistScreenshotIfPending(deviceId, imageB64) {
   if (!pendingCaptures.has(deviceId)) return false;
   pendingCaptures.delete(deviceId);
   try {
-    const filename = `${deviceId}_${Date.now()}.jpg`;
-    fs.writeFileSync(
-      path.join(config.screenshotsDir, filename),
-      Buffer.from(imageB64, 'base64'),
-    );
-    await db.prepare('INSERT INTO screenshots (device_id, filepath) VALUES (?, ?)').run(deviceId, filename);
-    await pruneOldPreviews(deviceId);
+    await saveScreenshot(deviceId, imageB64);
     return true;
   } catch (e) {
     console.error(`[screenshot-scheduler] failed to persist screenshot for ${deviceId}: ${e.message}`);
@@ -79,42 +74,38 @@ async function persistScreenshotIfPending(deviceId, imageB64) {
   }
 }
 
-// Keep only the newest screenshotPreviewRetention rows per device (and delete the
-// backing files for the ones we drop). Same nested-subquery shape as
-// database.js's pruneScreenshots so MySQL accepts the LIMIT-in-subquery.
+// Adds one screenshot: its own file and its own row. Older ones keep theirs until the
+// retention below removes them.
+async function saveScreenshot(deviceId, imageB64) {
+  const filename = `${deviceId}_${Date.now()}.jpg`;
+  await fs.promises.writeFile(path.join(config.screenshotsDir, filename), Buffer.from(imageB64, 'base64'));
+  try {
+    await db.prepare('INSERT INTO screenshots (device_id, filepath) VALUES (?, ?)').run(deviceId, filename);
+  } catch (e) {
+    await removeScreenshotFiles(db, [filename]); // the display was deleted in the meantime
+    throw e;
+  }
+  await pruneOldPreviews(deviceId);
+}
+
+// Keep only the newest screenshotPreviewRetention rows per device, and delete the
+// files of the ones we drop once no row uses them.
 async function pruneOldPreviews(deviceId) {
   const keep = config.screenshotPreviewRetention;
   if (!keep || keep < 1) return;
-  const stale = await db
-    .prepare(
-      `SELECT id, filepath FROM screenshots
-       WHERE device_id = ? AND id NOT IN (
-         SELECT id FROM (SELECT id FROM screenshots WHERE device_id = ? ORDER BY captured_at DESC LIMIT ?) x
-       )`,
-    )
-    .all(deviceId, deviceId, keep);
+  const rows = await db
+    .prepare('SELECT id, filepath FROM screenshots WHERE device_id = ? ORDER BY captured_at DESC, id DESC')
+    .all(deviceId);
+  const stale = rows.slice(keep);
   if (!stale.length) return;
-  for (const row of stale) {
-    const p = path.join(config.screenshotsDir, path.basename(row.filepath));
-    try {
-      if (fs.existsSync(p)) fs.unlinkSync(p);
-    } catch (_) {
-      /* file already gone */
-    }
-  }
-  await db
-    .prepare(
-      `DELETE FROM screenshots
-       WHERE device_id = ? AND id NOT IN (
-         SELECT id FROM (SELECT id FROM screenshots WHERE device_id = ? ORDER BY captured_at DESC LIMIT ?) x
-       )`,
-    )
-    .run(deviceId, deviceId, keep);
+  await db.prepare(`DELETE FROM screenshots WHERE id IN (${stale.map(() => '?').join(',')})`).run(...stale.map((r) => r.id));
+  await removeScreenshotFiles(db, [...new Set(stale.map((r) => r.filepath))]);
 }
 
 module.exports = {
   startScreenshotScheduler,
   persistScreenshotIfPending,
+  saveScreenshot,
   // exposed for tests
   _pendingCaptures: pendingCaptures,
   _sweep: sweep,

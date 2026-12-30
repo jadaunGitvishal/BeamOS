@@ -1146,9 +1146,9 @@ CREATE TABLE IF NOT EXISTS alert_configs (
 -- player captures errors into window.__debugLog client-side and POSTs them
 -- to /api/player-debug. This table stores those reports. Submitter is
 -- unauthenticated by design - the player may not have paired yet when an
--- error fires. device_id is nullable for unpaired players (and intentionally
--- has no FK here, matching the original SQLite schema, since reports must
--- survive a device being deleted/re-paired).
+-- error fires. device_id is nullable for unpaired players and has no FK, so a
+-- report about an unknown display is still stored. Deleting a display removes its
+-- reports (lib/user-deletion.js).
 --
 -- Capped at 10,000 rows with FIFO eviction on insert (route-side, no sweep).
 -- error_fingerprint is a client-computed hash of (error message + first stack

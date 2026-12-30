@@ -117,6 +117,17 @@ test('sweep persists a screenshots row per cycle; on-demand stays relay-only', a
   });
   assert.ok(gotReady, 'on-demand dashboard:request-screenshot -> dashboard:screenshot-ready still works');
   try { dash.close(); } catch { /* */ }
+
+  // --- going offline adds one more screenshot; the older ones keep their file and time ---
+  const list = () => db.prepare('SELECT id, filepath, captured_at FROM screenshots WHERE device_id = ? ORDER BY id').all(dev.id);
+  const before = await list();
+  deviceSock.close();
+  let now = before;
+  for (let i = 0; i < 100 && (now.length === before.length || now.length === rows.length); i++) { await sleep(200); now = await list(); }
+  assert.deepEqual(now.slice(0, before.length), before);
+  assert.ok(now.length > before.length, 'the last screenshot has its own row');
+  assert.equal(new Set(now.map((r) => r.filepath)).size, now.length, 'every row has its own file');
+  for (const r of now) assert.ok(fs.existsSync(path.join(srv.dataDir, 'uploads', 'screenshots', r.filepath)), r.filepath);
 });
 
 test('persistScreenshotIfPending is a no-op when the device has no pending sweep request', async () => {

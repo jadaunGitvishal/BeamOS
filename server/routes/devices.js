@@ -5,6 +5,7 @@ const { PLATFORM_ROLES, ELEVATED_ROLES, isPlatformStaff } = require('../middlewa
 // Phase 2.2a: workspace-aware access. accessContext returns { workspaceRole, actingAs }
 // or null based on the caller's reach into a specific workspace.
 const { accessContext } = require('../lib/tenancy');
+const { deleteDevice } = require('../lib/user-deletion');
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
 const { stripDeviceSecrets } = require('../lib/device-sanitize');
 const { layoutZones, orphanCountsByDevice } = require('../lib/zone-validate');
@@ -61,8 +62,7 @@ router.get('/', asyncHandler(async (req, res) => {
     ) t ON d.id = t.device_id
     LEFT JOIN (
       SELECT sc.* FROM screenshots sc
-      INNER JOIN (SELECT device_id, MAX(captured_at) as max_at FROM screenshots GROUP BY device_id) latest
-      ON sc.device_id = latest.device_id AND sc.captured_at = latest.max_at
+      INNER JOIN (SELECT MAX(id) AS id FROM screenshots GROUP BY device_id) latest ON sc.id = latest.id
     ) s ON d.id = s.device_id
     WHERE d.workspace_id = ?
     ORDER BY d.sort_order ASC, d.created_at ASC
@@ -391,12 +391,7 @@ router.delete('/:id', asyncHandler(async (req, res) => {
   const device = await checkDeviceOwnership(req, res, 'devices.delete');
   if (!device) return;
 
-  // Clean up related data (playlist is NOT deleted — may be shared with other devices)
-  await db.prepare('DELETE FROM schedules WHERE device_id = ?').run(req.params.id);
-  await db.prepare('DELETE FROM screenshots WHERE device_id = ?').run(req.params.id);
-  await db.prepare('DELETE FROM device_telemetry WHERE device_id = ?').run(req.params.id);
-  await db.prepare('DELETE FROM video_wall_devices WHERE device_id = ?').run(req.params.id);
-  await db.prepare('DELETE FROM devices WHERE id = ?').run(req.params.id);
+  await deleteDevice(db, req.params.id);
 
   // Notify dashboard in real-time. Phase 2.3: scope to the device's
   // (now-deleted but still-known) workspace room. `device.workspace_id`
