@@ -484,12 +484,13 @@ export async function render(container) {
         let data;
         if (isZip) {
           // For ZIP, show basic info and skip preview parsing
-          data = { format: "BeamOS-export-v1", _isZip: true };
+          data = { _isZip: true };
           statusEl.innerHTML = `${t("settings.import.zip_detected", { name: esc(file.name), size: (file.size / 1048576).toFixed(1) })}<br><br><button class="btn btn-primary btn-sm" id="confirmImportBtn">${t("settings.import.confirm")}</button> <button class="btn btn-secondary btn-sm" id="cancelImportBtn">${t("common.cancel")}</button>`;
         } else {
           const text = await file.text();
           data = JSON.parse(text);
-          if (!data.format || !data.format.startsWith("BeamOS-export")) {
+          // The same rule as POST /api/status/import.
+          if (!String(data?.format || "").startsWith("screentinker-export")) {
             statusEl.style.color = "var(--danger)";
             statusEl.textContent = t("settings.import.invalid_file");
             return;
@@ -562,22 +563,27 @@ export async function render(container) {
                 .filter(([k, v]) => v > 0 && k !== "files_restored")
                 .map(([k, v]) => `${v} ${k}`)
                 .join(", ");
-              statusEl.style.color = "var(--success)";
-              let html = t("settings.import.complete", { imported });
+              const missing = result.not_imported || [];
+              statusEl.style.color = missing.length ? "var(--warning)" : "var(--success)";
+              let html = missing.length
+                ? `<strong>${t("settings.import.incomplete", { imported: esc(imported) })}</strong><br>${t("settings.import.not_imported")}<br>` +
+                  missing.map((m) => `&bull; ${esc(m.what)}: ${esc(m.count)} (${esc(m.reason)})`).join("<br>")
+                : t("settings.import.complete", { imported: esc(imported) });
               if (result.device_pairings?.length) {
                 html +=
                   `<br><br><strong>${t("settings.import.pairing_codes_title")}</strong><br><table style="margin-top:8px;font-size:12px;border-collapse:collapse">` +
                   result.device_pairings
                     .map(
                       (d) =>
-                        `<tr><td style="padding:4px 12px 4px 0">${d.name}</td><td style="font-family:monospace;font-weight:700;font-size:14px;letter-spacing:2px">${d.pairing_code}</td></tr>`,
+                        `<tr><td style="padding:4px 12px 4px 0">${esc(d.name)}</td><td style="font-family:monospace;font-weight:700;font-size:14px;letter-spacing:2px">${esc(d.pairing_code)}</td></tr>`,
                     )
                     .join("") +
                   `</table><br>${t("settings.import.pairing_codes_hint")}`;
               }
-              html += `<br><br>${(result.notes || []).map((n) => "&bull; " + n).join("<br>")}`;
+              html += `<br><br>${(result.notes || []).map((n) => "&bull; " + esc(n)).join("<br>")}`;
               statusEl.innerHTML = html;
-              showToast(t("settings.toast.import_success"), "success");
+              if (missing.length) showToast(t("settings.toast.import_incomplete"), "error");
+              else showToast(t("settings.toast.import_success"), "success");
             } else {
               statusEl.style.color = "var(--danger)";
               statusEl.textContent =

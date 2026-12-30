@@ -669,7 +669,7 @@ router.delete('/:id/items/:itemId', requirePlaylistWrite('playlists.edit'), asyn
   res.json({ success: true });
 }));
 
-// #105 duplicate: append a copy of an item (same content/widget + zone + duration)
+// #105 duplicate: append a copy of an item (same content/widget + zone + duration + mute)
 // plus its schedule rows (new ids). One transaction so a half-copied item can't exist.
 router.post('/:id/items/:itemId/duplicate', requirePlaylistWrite('playlists.edit'), asyncHandler(async (req, res) => {
   const item = await db.prepare('SELECT * FROM playlist_items WHERE id = ? AND playlist_id = ?')
@@ -680,9 +680,9 @@ router.post('/:id/items/:itemId/duplicate', requirePlaylistWrite('playlists.edit
     const max = await tx.prepare('SELECT MAX(sort_order) as m FROM playlist_items WHERE playlist_id = ?').get(req.params.id);
     const order = (max.m || 0) + 1;
     const result = await tx.prepare(`
-      INSERT INTO playlist_items (playlist_id, content_id, widget_id, zone_id, sort_order, duration_sec)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(req.params.id, item.content_id, item.widget_id, item.zone_id, order, item.duration_sec);
+      INSERT INTO playlist_items (playlist_id, content_id, widget_id, zone_id, sort_order, duration_sec, muted)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(req.params.id, item.content_id, item.widget_id, item.zone_id, order, item.duration_sec, item.muted);
     const newId = result.lastInsertRowid;
     const scheds = await tx.prepare('SELECT active_days, start_time, end_time, start_date, end_date, sort_order FROM playlist_item_schedules WHERE playlist_item_id = ?').all(req.params.itemId);
     const insSched = tx.prepare('INSERT INTO playlist_item_schedules (id, playlist_item_id, active_days, start_time, end_time, start_date, end_date, sort_order) VALUES (?,?,?,?,?,?,?,?)');

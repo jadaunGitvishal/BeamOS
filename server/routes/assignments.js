@@ -320,6 +320,12 @@ router.post('/device/:deviceId/copy-to/:targetDeviceId', asyncHandler(async (req
   const sourceItems = await db.prepare('SELECT * FROM playlist_items WHERE playlist_id = ? ORDER BY sort_order')
     .all(sourceDevice.playlist_id);
   if (!sourceItems.length) return res.status(404).json({ error: 'Source playlist is empty' });
+  // Read before `replace` below: both displays can use the same playlist, and an item's
+  // time blocks are deleted with it.
+  const blocks = new Map();
+  for (const a of sourceItems) {
+    blocks.set(a.id, await db.prepare('SELECT active_days, start_time, end_time, start_date, end_date, sort_order FROM playlist_item_schedules WHERE playlist_item_id = ?').all(a.id));
+  }
 
   const target = await db.prepare('SELECT id, user_id FROM devices WHERE id = ?').get(req.params.targetDeviceId);
   if (!target) return res.status(404).json({ error: 'Target device not found' });
@@ -335,10 +341,14 @@ router.post('/device/:deviceId/copy-to/:targetDeviceId', asyncHandler(async (req
   const maxOrder = maxRow.m || 0;
 
   const transaction = db.transaction(async (tx) => {
-    const stmt = tx.prepare('INSERT INTO playlist_items (playlist_id, content_id, widget_id, zone_id, sort_order, duration_sec) VALUES (?, ?, ?, ?, ?, ?)');
+    const stmt = tx.prepare('INSERT INTO playlist_items (playlist_id, content_id, widget_id, zone_id, sort_order, duration_sec, muted) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    const addBlock = tx.prepare('INSERT INTO playlist_item_schedules (id, playlist_item_id, active_days, start_time, end_time, start_date, end_date, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
     for (let i = 0; i < sourceItems.length; i++) {
       const a = sourceItems[i];
-      await stmt.run(targetPlaylistId, a.content_id, a.widget_id, a.zone_id || null, maxOrder + i + 1, a.duration_sec);
+      const added = await stmt.run(targetPlaylistId, a.content_id, a.widget_id, a.zone_id || null, maxOrder + i + 1, a.duration_sec, a.muted);
+      for (const b of blocks.get(a.id)) {
+        await addBlock.run(uuidv4(), added.lastInsertRowid, b.active_days, b.start_time, b.end_time, b.start_date, b.end_date, b.sort_order);
+      }
     }
   });
   await transaction();
