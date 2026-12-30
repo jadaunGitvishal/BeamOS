@@ -350,7 +350,7 @@ router.post('/:id/command', requireScope('full'), asyncHandler(async (req, res) 
   const audit = async (delivered, queued) => {
     const audited = auditOrWarn({
       userId: req.user.id, action: 'device_command_sent', details: `type: ${type}, delivered: ${delivered}, queued: ${queued}`,
-      target: device.id, deviceId: device.id, ipAddress: getClientIp(req), workspaceId: device.workspace_id,
+      target: device.id, deviceId: device.id, ipAddress: getClientIp(req), workspaceId: device.workspace_id, actingAs: req.actingAs,
     });
     if (LOCKDOWN_COMMANDS.includes(type)) await audited;
   };
@@ -391,7 +391,7 @@ router.put('/:id/render-mode', requireScope('full'), asyncHandler(async (req, re
   await db.prepare('UPDATE devices SET render_mode = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?').run(mode, device.id);
   await auditOrWarn({
     userId: req.user.id, action: 'device_render_mode_changed', details: `render_mode: ${was} -> ${mode}`,
-    target: device.id, deviceId: device.id, ipAddress: getClientIp(req), workspaceId: device.workspace_id,
+    target: device.id, deviceId: device.id, ipAddress: getClientIp(req), workspaceId: device.workspace_id, actingAs: req.actingAs,
   });
   // Online screen: push the payload now (it restarts its player screen once to apply the
   // mode). Offline: it gets the payload on its next register.

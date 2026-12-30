@@ -23,6 +23,20 @@ client IP, see `getClientIp()`), `action`, `details` and `created_at`.
 ([encryption.md §4d](encryption.md#4d-keys-for-personal-data-pii_)); the audit view and every
 export show the original text.
 
+- `device_id` is the ID of an existing display, or `NULL`. The ID of any other item a
+  request is about (its `:id`) is in `details`, for example `playlist_id: …`; so is the ID
+  of a display that was just deleted. A command to a group has no single display: its row
+  names the group.
+- `organization_id` is the workspace's organization. Without a workspace it is the
+  organization named in an `/api/organizations` route, else `NULL`.
+- `was_acting_as` is `1`, and `acting_user_id` is the signed-in user, when that user reached
+  the workspace as an organization owner / admin or platform staff and not as its member
+  (`req.actingAs`). Otherwise they are `0` and `NULL`. Routes that don't work in a current
+  workspace (`/api/workspaces`, `/api/organizations`, `/api/admin`) never set it.
+
+Rows written before these rules (version3, December 2026) were not changed: there,
+`device_id` can hold the ID of another item, and the other columns can be empty.
+
 `action` always uses the **route pattern**, never the concrete URL. For example,
 the action is `/api/workspaces/:id/members/export` and not
 `/api/workspaces/84ec…/members/export`. Ids and query strings therefore never
@@ -79,9 +93,8 @@ The other fields:
   token's owner. For an Entra service principal it is the admin who registered
   it. In both cases, that is the user the request runs as (`req.user`).
 - `workspace_id` is the request's resolved workspace (`req.workspaceId`).
-- `device_id` is set only when the route has an explicit `:deviceId`
-  parameter. Otherwise it is `null`. A generic `:id` (an organization,
-  workspace or resource id) is deliberately not copied.
+- `device_id` is set only when the route names a display (`:deviceId`, or `:id` under
+  `devices`). Otherwise it is `null`.
 
 A refused export, such as a `403` because the caller isn't a member of the
 workspace, produces only the existing `ACCESS_DENIED` entry. It never also
@@ -289,6 +302,9 @@ These are documented here and not fixed.
 encrypted columns: an old log converted with the same hashes, changed, moved and damaged
 entries, many entries at the same time, failed sign-ins, every export format, pruning, and a
 search of a full mysqldump.
+
+[`server/test/activity-log-columns.test.js`](../server/test/activity-log-columns.test.js)
+covers `device_id`, `organization_id` and the acting-as columns.
 
 [`server/test/audit-data-access.test.js`](../server/test/audit-data-access.test.js)
 uses the real app in-process against real MySQL. It covers:

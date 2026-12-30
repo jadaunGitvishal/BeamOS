@@ -357,7 +357,7 @@ router.post('/:id/command', requireScope('full'), requireGroupWrite('devices.con
   // fire-and-forget otherwise (auditOrWarn never rejects).
   const audited = auditOrWarn({
     userId: req.user.id, action: 'device_group_command_sent', details: `group: ${req.group.id}, type: ${type}, sent: ${sent}/${devices.length}`,
-    target: req.group.id, ipAddress: getClientIp(req), workspaceId: req.group.workspace_id,
+    target: req.group.id, ipAddress: getClientIp(req), workspaceId: req.group.workspace_id, actingAs: req.actingAs,
   });
   if (LOCKDOWN_COMMANDS.includes(type)) await audited;
   res.json({ success: true, sent, offline, total: devices.length, results });

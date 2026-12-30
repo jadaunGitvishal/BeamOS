@@ -1246,6 +1246,7 @@ async function boot() {
         updated,
       );
 
+      req.auditDeviceId = device.id; // the request carries the pairing code, not the ID
       res.json(updated);
     }),
   );

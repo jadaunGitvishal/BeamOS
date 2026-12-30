@@ -52,7 +52,8 @@ function getSocketClientIp(socket) {
 // in pendingWrites until it settles; graceful shutdown waits for them via drainActivity
 // before closing the pool, instead of losing recent rows on every restart.
 //
-// Arguments: (userId, action, details, deviceId, ipAddress, workspaceId, organizationId).
+// Arguments: (userId, action, details, deviceId, ipAddress, workspaceId, organizationId,
+// actingAs, routeOrganizationId) - see rowFields for how the last ones are used.
 // Resolves true when the row was written, false when it wasn't (the error is logged);
 // never rejects.
 const pendingWrites = new Set();
@@ -76,8 +77,8 @@ function logActivity(...args) {
 // the actor and the target - ids only, never details or secrets. The change itself is
 // not undone. `target` is whatever identifies the changed object (user / token / device
 // id). Resolves to logActivity's true/false.
-async function auditOrWarn({ userId = null, action, details = null, target = null, deviceId = null, ipAddress = null, workspaceId = null, organizationId = null }) {
-  const ok = await logActivity(userId, action, details, deviceId, ipAddress, workspaceId, organizationId);
+async function auditOrWarn({ userId = null, action, details = null, target = null, deviceId = null, ipAddress = null, workspaceId = null, organizationId = null, actingAs = false }) {
+  const ok = await logActivity(userId, action, details, deviceId, ipAddress, workspaceId, organizationId, actingAs);
   if (!ok) console.error(`[audit] NOT AUDITED: action=${action} actor=${userId ?? 'none'} target=${target ?? 'none'}`);
   return ok;
 }
@@ -116,22 +117,9 @@ class AuditUnavailableError extends Error {
 //  Not tracked by pendingWrites / drainActivity: the write finishes with the
 //  transaction (if the pool closes mid-transaction, both are rolled back).
 // ============================================================================
-async function auditInTx(tx, { userId = null, action, details = null, deviceId = null, ipAddress = null, workspaceId = null, organizationId = null } = {}) {
+async function auditInTx(tx, { userId = null, action, details = null, deviceId = null, ipAddress = null, workspaceId = null, organizationId = null, actingAs = false } = {}) {
   try {
-    let ws = workspaceId || null;
-    if (!ws && deviceId) {
-      const d = await tx.prepare('SELECT workspace_id FROM devices WHERE id = ?').get(deviceId);
-      ws = d?.workspace_id || null;
-    }
-    return await appendInTx(tx, {
-      user_id: userId || null,
-      device_id: deviceId || null,
-      action,
-      details: details || null,
-      ip_address: ipAddress || null,
-      workspace_id: ws,
-      organization_id: organizationId || null,
-    });
+    return await appendInTx(tx, await rowFields(tx, { userId, action, details, deviceId, ipAddress, workspaceId, organizationId, actingAs }));
   } catch (e) {
     // A deadlock victim is rethrown as-is so the caller's db.retryOnDeadlock retries the
     // whole transaction (change + audit); everything else means the audit is unavailable.
@@ -168,31 +156,55 @@ async function drainActivity(timeoutMs = 10000) {
   return { drained: writesWritten - written0 + failed, failed, timedOut: remaining > 0, remaining };
 }
 
+// The columns of one new row, worked out from what the caller knows. `h` is db, or the
+// caller's transaction.
+//   - device_id holds the ID of an existing display and nothing else. Any other ID given as
+//     deviceId (a display that was just deleted, a wrong ID) goes into details.
+//   - workspace_id: the caller's, else the display's.
+//   - organization_id: the caller's, else the workspace's, else the one named in the route
+//     (routeOrganizationId, only if it exists: the column is a foreign key).
+//   - was_acting_as / acting_user_id: actingAs is req.actingAs - the user reached the
+//     workspace as organization owner / admin or platform staff, not as its member.
+// Of these only details is in the entry hash, so it is final before the row is chained.
+async function rowFields(h, { userId, action, details, deviceId, ipAddress, workspaceId, organizationId, actingAs, routeOrganizationId = null }) {
+  let ws = workspaceId || null;
+  let device = null;
+  let text = details || null;
+  if (deviceId) {
+    device = await h.prepare('SELECT id, workspace_id FROM devices WHERE id = ?').get(deviceId);
+    if (!device) text = [text, `device_id: ${String(deviceId).slice(0, 200)}`].filter(Boolean).join(', ');
+    else if (!ws) ws = device.workspace_id || null;
+  }
+  let org = organizationId || null;
+  if (!org && ws) org = (await h.prepare('SELECT organization_id FROM workspaces WHERE id = ?').get(ws))?.organization_id || null;
+  if (!org && !ws && routeOrganizationId) org = (await h.prepare('SELECT id FROM organizations WHERE id = ?').get(routeOrganizationId))?.id || null;
+  const acting = !!(actingAs && userId);
+  return {
+    user_id: userId || null,
+    device_id: device ? device.id : null,
+    action,
+    details: text,
+    ip_address: ipAddress || null,
+    workspace_id: ws,
+    organization_id: org,
+    was_acting_as: acting ? 1 : 0,
+    acting_user_id: acting ? userId : null,
+  };
+}
+
 // Resolves true when the row was written, false on an error (logged, never thrown).
 // organizationId fills activity_log.organization_id. Like workspace_id it is stored but
 // NOT covered by the hash chain (lib/activity-chain.js:30-35: an org deletion nulls it),
 // so it is not tamper-evident - org-level rows also name the org in `details`.
-async function writeActivity(userId, action, details = null, deviceId = null, ipAddress = null, workspaceId = null, organizationId = null) {
+async function writeActivity(userId, action, details = null, deviceId = null, ipAddress = null, workspaceId = null, organizationId = null, actingAs = false, routeOrganizationId = null) {
   try {
-    let ws = workspaceId || null;
-    if (!ws && deviceId) {
-      const d = await db.prepare('SELECT workspace_id FROM devices WHERE id = ?').get(deviceId);
-      ws = d?.workspace_id || null;
-    }
+    const fields = await rowFields(db, { userId, action, details, deviceId, ipAddress, workspaceId, organizationId, actingAs, routeOrganizationId });
     // Ref 17: every audit row goes through the chained, concurrency-safe writer.
     // Phase 1C: a deadlock victim is retried (the write is its own transaction, so a retry
     // can't double it). Without this, a row lost to a deadlock - e.g. with an org /
     // workspace cascade delete, which locks activity_log while it clears the ids - was
     // only logged; for a demotion's awaited row that meant "[audit] NOT AUDITED".
-    const append = () => appendEntry(db, {
-      user_id: userId || null,
-      device_id: deviceId || null,
-      action,
-      details: details || null,
-      ip_address: ipAddress || null,
-      workspace_id: ws,
-      organization_id: organizationId || null,
-    });
+    const append = () => appendEntry(db, fields);
     await (db.retryOnDeadlock ? db.retryOnDeadlock(append) : append());
     return true;
   } catch (e) {
@@ -250,6 +262,27 @@ function routePath(req) {
   return `${req.baseUrl || ''}${req.route?.path || req.path}`;
 }
 
+// What the route names: the display, or the other item its :id belongs to
+// ('playlist_id: ...', for details), and the organization of an /api/organizations route.
+// Only :id, :deviceId and :orgId are read: an invite's ID, for one, is a credential.
+// req.auditDeviceId is set by a route whose display is in neither the path nor the body.
+function routeIds(req) {
+  const params = req.params || {};
+  const ids = { deviceId: req.auditDeviceId || params.deviceId || null, item: null, organizationId: null };
+  if (params.id) {
+    const kind = /([^/]+)\/:id(?!\w)/.exec(routePath(req))?.[1] || 'item';
+    if (kind === 'devices') ids.deviceId = params.id;
+    else ids.item = `${kind.replace(/-/g, '_').replace(/s$/, '')}_id: ${String(params.id).slice(0, 200)}`;
+  }
+  if (req.baseUrl === '/api/organizations') ids.organizationId = params.orgId || params.id || null;
+  return ids;
+}
+
+// A row about a request: its workspace, organization and acting-as columns come from req.
+function logRequest(req, action, details, deviceId, ip) {
+  logActivity(req.user?.id || null, action, details, deviceId, ip, req.workspaceId || null, null, req.actingAs, routeIds(req).organizationId).catch(() => {});
+}
+
 // Ref 20: format of a downloaded file - from the filename's extension, else
 // from Content-Type.
 const CONTENT_TYPE_FORMATS = {
@@ -283,9 +316,7 @@ function logExport(req, res, ip) {
   const filters = Object.keys(req.query || {}).map((k) => k.slice(0, 64)).sort().join(',');
   const outcome = res.writableFinished ? 'completed' : 'aborted';
   const details = `file=${file}, format=${format}, filters=[${filters}], outcome=${outcome}`;
-  // device_id only from an explicit :deviceId param - a generic :id here is an
-  // org/workspace/resource id, not a device.
-  logActivity(req.user?.id || null, `EXPORT ${routePath(req)}`, details, req.params?.deviceId || null, ip, req.workspaceId || null).catch(() => {});
+  logRequest(req, `EXPORT ${routePath(req)}`, details, routeIds(req).deviceId, ip);
 }
 
 // Ref 20: per-route middleware for the fixed set of sensitive reads (audit log,
@@ -298,7 +329,7 @@ function auditRead(req, res, next) {
   const ip = getClientIp(req);
   res.once('finish', () => {
     if (res.statusCode >= 400) return;
-    logActivity(req.user?.id || null, `READ ${routePath(req)}`, null, req.params?.deviceId || null, ip, req.workspaceId || null).catch(() => {});
+    logRequest(req, `READ ${routePath(req)}`, null, routeIds(req).deviceId, ip);
   });
   next();
 }
@@ -323,15 +354,17 @@ function activityLogger(req, res, next) {
 
     if (isMutation && res.statusCode < 400) {
       // Successful mutation — the audit trail of what changed.
-      const deviceId = req.params?.id || req.params?.deviceId || req.body?.device_id;
-      logActivity(req.user?.id, `${req.method} ${path}`, summarizeAction(req), deviceId, getClientIp(req), req.workspaceId || null).catch(() => {});
+      const { deviceId, item } = routeIds(req);
+      const inBody = typeof req.body?.device_id === 'string' ? req.body.device_id : null;
+      logRequest(req, `${req.method} ${path}`, [item, summarizeAction(req)].filter(Boolean).join(', ') || null, deviceId || inBody, getClientIp(req));
     } else if (res.statusCode === 403) {
       // Ref 17 (RFP: "authorization failures"): a denied request is a security
       // event in its own right. Record the ATTEMPT only - who, which route, from
       // where - plus the server's own refusal reason. Never the request body, so
       // no submitted values (credentials included) can land in the log.
       const reason = typeof data?.error === 'string' ? data.error.slice(0, 200) : null;
-      logActivity(req.user?.id || null, `ACCESS_DENIED ${req.method} ${path}`, reason, req.params?.id || req.params?.deviceId || null, getClientIp(req), req.workspaceId || null).catch(() => {});
+      const { deviceId, item } = routeIds(req);
+      logRequest(req, `ACCESS_DENIED ${req.method} ${path}`, [reason, item].filter(Boolean).join(', ') || null, deviceId, getClientIp(req));
     }
     return originalJson(data);
   };
