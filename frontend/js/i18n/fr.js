@@ -1027,6 +1027,8 @@ export default {
   'layout.zone_count_one': '1 zone',
   'layout.zone_count_other': '{n} zones',
   'layout.confirm_delete': 'Supprimer la mise en page « {name} » ? Cette action est irréversible.',
+  'layout.confirm_delete_schedules_one': '1 planification utilise une zone de cette mise en page et sera aussi supprimée. Supprimer la mise en page ?',
+  'layout.confirm_delete_schedules_other': '{n} planifications utilisent une zone de cette mise en page et seront aussi supprimées. Supprimer la mise en page ?',
   'layout.confirm_zone_schedules_one': '1 planification utilise une zone que vous avez retirée. Si vous enregistrez, elle sera aussi supprimée. Enregistrer la mise en page ?',
   'layout.confirm_zone_schedules_other': '{n} planifications utilisent une zone que vous avez retirée. Si vous enregistrez, elles seront aussi supprimées. Enregistrer la mise en page ?',
   'layout.toast.deleted': 'Mise en page supprimée',

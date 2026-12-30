@@ -1,7 +1,8 @@
 'use strict';
 
 // Saving a layout (routes/layouts.js PUT /:id): zones that stay keep their row, so playlist
-// items and schedules keep their zone; removing a zone that has schedules needs a confirmation.
+// items and schedules keep their zone; removing a zone that has schedules needs a confirmation,
+// also when the whole layout is deleted.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -124,6 +125,29 @@ test('deleting one zone through its own address asks for the same confirmation',
   assert.equal((await call('DELETE', `${url}?confirmed_schedules=2`)).status, 200);
   assert.deepEqual((await zones()).map((z) => z.id), [right]);
   assert.deepEqual(await schedules(), []);
+});
+
+test('deleting a layout whose zones have schedules needs a confirmation of their number', async () => {
+  const url = `/api/layouts/${layout}`;
+  const before = await zones();
+  await insert('schedules', { id: id(), ...own, device_id: device, playlist_id: playlist, title: 'C', start_time: '2099-01-01T09:00', end_time: '2099-01-01T10:00' });
+  for (const query of ['', '?confirmed_schedules=1', '?confirmed_schedules=x']) {
+    const r = await call('DELETE', url + query);
+    assert.deepEqual([r.status, r.json.code, r.json.schedules], [409, 'ZONES_HAVE_SCHEDULES', 2], query);
+    assert.deepEqual(await zones(), before, 'nothing was deleted');
+    assert.deepEqual(await schedules(), [left, left, null]);
+  }
+  assert.equal((await call('DELETE', `${url}?confirmed_schedules=2`)).status, 200);
+  assert.deepEqual(await all('SELECT id FROM layouts WHERE id = ?', layout), []);
+  assert.deepEqual(await zones(), []);
+  assert.deepEqual(await schedules(), [null], 'a schedule without a zone stays');
+  assert.deepEqual(await items(), [null, null]);
+});
+
+test('deleting a layout without schedules needs no confirmation', async () => {
+  await db.prepare('DELETE FROM schedules WHERE user_id = ?').run(uid);
+  assert.equal((await call('DELETE', `/api/layouts/${layout}`)).status, 200);
+  assert.deepEqual(await zones(), []);
 });
 
 test('a zone id of another layout, or one sent twice, is refused', async () => {

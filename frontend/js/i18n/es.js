@@ -1026,6 +1026,8 @@ export default {
   'layout.zone_count_one': '1 zona',
   'layout.zone_count_other': '{n} zonas',
   'layout.confirm_delete': '¿Eliminar el diseño "{name}"? Esto no se puede deshacer.',
+  'layout.confirm_delete_schedules_one': '1 programación usa una zona de este diseño y también se eliminará. ¿Eliminar el diseño?',
+  'layout.confirm_delete_schedules_other': '{n} programaciones usan una zona de este diseño y también se eliminarán. ¿Eliminar el diseño?',
   'layout.confirm_zone_schedules_one': '1 programación usa una zona que has quitado. Si guardas, también se eliminará. ¿Guardar el diseño?',
   'layout.confirm_zone_schedules_other': '{n} programaciones usan una zona que has quitado. Si guardas, también se eliminarán. ¿Guardar el diseño?',
   'layout.toast.deleted': 'Diseño eliminado',

@@ -340,7 +340,16 @@ router.delete('/:id', asyncHandler(async (req, res) => {
   if (!layout) return;
   if (layout.is_template && !PLATFORM_ROLES.includes(req.user.role)) return res.status(403).json({ error: 'Cannot delete templates' });
 
-  await db.prepare('DELETE FROM layouts WHERE id = ?').run(req.params.id);
+  let removedSchedules = [];
+  const txn = db.transaction(async (tx) => {
+    // Locks the layout first, so no zone can be added in between.
+    await tx.prepare('SELECT id FROM layouts WHERE id = ? FOR UPDATE').get(layout.id);
+    const zones = await tx.prepare('SELECT id FROM layout_zones WHERE layout_id = ? FOR UPDATE').all(layout.id);
+    removedSchedules = await removeZones(tx, zones.map((z) => z.id), req.query.confirmed_schedules);
+    await tx.prepare('DELETE FROM layouts WHERE id = ?').run(layout.id);
+  });
+  if (!await saveZones(res, txn)) return;
+  for (const s of removedSchedules) void reevaluateSchedule(s.id, [s]);
   res.json({ success: true });
 }));
 

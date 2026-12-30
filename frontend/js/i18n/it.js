@@ -989,6 +989,8 @@ export default {
   'layout.zone_count_one': '1 zona',
   'layout.zone_count_other': '{n} zone',
   'layout.confirm_delete': 'Eliminare il layout "{name}"? L\'azione è irreversibile.',
+  'layout.confirm_delete_schedules_one': '1 pianificazione usa una zona di questo layout e verrà eliminata anche quella. Eliminare il layout?',
+  'layout.confirm_delete_schedules_other': '{n} pianificazioni usano una zona di questo layout e verranno eliminate anche quelle. Eliminare il layout?',
   'layout.confirm_zone_schedules_one': '1 pianificazione usa una zona che hai rimosso. Se salvi, verrà eliminata anche quella. Salvare il layout?',
   'layout.confirm_zone_schedules_other': '{n} pianificazioni usano una zona che hai rimosso. Se salvi, verranno eliminate anche quelle. Salvare il layout?',
   'layout.toast.deleted': 'Layout eliminato',
