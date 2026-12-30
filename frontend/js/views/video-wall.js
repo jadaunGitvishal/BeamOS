@@ -1,12 +1,7 @@
-import { api } from '../api.js';
+import { api, request as API } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { esc } from '../utils.js';
 import { t } from '../i18n.js';
-
-const API = (url, opts = {}) => fetch('/api' + url, {
-  headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}`, ...opts.headers },
-  ...opts,
-}).then(r => r.json());
 
 // Default dimensions for the canvas coordinate space (pixels). Screens added
 // fresh start at 320x180 (16:9). The editor canvas itself renders at this
@@ -56,8 +51,10 @@ async function renderList(container) {
   document.getElementById('newWallBtn').onclick = async () => {
     const name = prompt(t('wall.prompt_name'));
     if (!name) return;
-    const wall = await API('/walls', { method: 'POST', body: JSON.stringify({ name }) });
-    window.location.hash = `#/wall/${wall.id}`;
+    try {
+      const wall = await API('/walls', { method: 'POST', body: JSON.stringify({ name }) });
+      window.location.hash = `#/wall/${wall.id}`;
+    } catch (err) { showToast(err.message, 'error'); }
   };
 
   wireExportMenu();

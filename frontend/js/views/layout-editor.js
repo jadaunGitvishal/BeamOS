@@ -1,9 +1,7 @@
-import { api } from '../api.js';
+import { api, request as API } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { t, tn } from '../i18n.js';
 import { esc } from '../utils.js';
-
-const API = (url, opts = {}) => fetch('/api' + url, { headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}`, ...opts.headers }, ...opts }).then(r => r.json());
 
 export async function render(container) {
   const hash = window.location.hash;
@@ -47,8 +45,10 @@ async function renderList(container) {
   document.getElementById('newLayoutBtn').onclick = async () => {
     const name = prompt(t('layout.prompt_name'));
     if (!name) return;
-    const layout = await API('/layouts', { method: 'POST', body: JSON.stringify({ name, zones: [{ name: t('layout.default_zone_name'), x_percent: 0, y_percent: 0, width_percent: 100, height_percent: 100 }] }) });
-    window.location.hash = `#/layout/${layout.id}`;
+    try {
+      const layout = await API('/layouts', { method: 'POST', body: JSON.stringify({ name, zones: [{ name: t('layout.default_zone_name'), x_percent: 0, y_percent: 0, width_percent: 100, height_percent: 100 }] }) });
+      window.location.hash = `#/layout/${layout.id}`;
+    } catch (err) { showToast(err.message, 'error'); }
   };
 
   wireExportMenu();
@@ -64,8 +64,10 @@ async function renderList(container) {
 
     container.querySelectorAll('[data-use-template]').forEach(btn => {
       btn.onclick = async () => {
-        const layout = await API(`/layouts/${btn.dataset.useTemplate}/duplicate`, { method: 'POST', body: '{}' });
-        window.location.hash = `#/layout/${layout.id}`;
+        try {
+          const layout = await API(`/layouts/${btn.dataset.useTemplate}/duplicate`, { method: 'POST', body: '{}' });
+          window.location.hash = `#/layout/${layout.id}`;
+        } catch (err) { showToast(err.message, 'error'); }
       };
     });
 
@@ -415,7 +417,6 @@ async function renderEditor(container, layoutId) {
         method: 'PUT',
         body: JSON.stringify({ zones, ...(document.getElementById('applyZoneFit').checked ? { use_zone_fit: true } : {}) }),
       });
-      if (updated && updated.error) { showToast(updated.error, 'error'); return; }
       layout = updated;
       document.getElementById('applyZoneFit').checked = false;
       zones = layout.zones || [];

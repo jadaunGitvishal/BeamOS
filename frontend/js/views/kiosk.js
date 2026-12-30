@@ -1,8 +1,7 @@
+import { request as API } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { t } from '../i18n.js';
 import { esc } from '../utils.js';
-
-const API = (url, opts = {}) => fetch('/api' + url, { headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}`, ...opts.headers }, ...opts }).then(r => r.json());
 
 export async function render(container) {
   const hash = window.location.hash;
@@ -43,8 +42,10 @@ async function renderList(container) {
   document.getElementById('newKioskBtn').onclick = async () => {
     const name = prompt(t('kiosk.prompt_name'));
     if (!name) return;
-    const page = await API('/kiosk', { method: 'POST', body: JSON.stringify({ name }) });
-    window.location.hash = `#/kiosk/${page.id}`;
+    try {
+      const page = await API('/kiosk', { method: 'POST', body: JSON.stringify({ name }) });
+      window.location.hash = `#/kiosk/${page.id}`;
+    } catch (err) { showToast(err.message, 'error'); }
   };
 
   wireExportMenu();

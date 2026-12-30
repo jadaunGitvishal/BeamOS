@@ -1,4 +1,4 @@
-import { api } from '../api.js';
+import { api, request } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { esc } from '../utils.js';
 import { t } from '../i18n.js';
@@ -198,13 +198,11 @@ export function render(container) {
   document.getElementById('publishBtn').onclick = async () => {
     try {
       // Upload as a widget instead - create a text widget with the HTML
-      const res = await fetch('/api/widgets', {
+      await request('/widgets', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` },
         body: JSON.stringify({ widget_type: 'text', name: t('designer.widget_name', { date: new Date().toLocaleDateString() }), config: { html: generateInnerHTML(), css: '', background: bgValue } })
       });
-      if (res.ok) showToast(t('designer.toast.published'), 'success');
-      else showToast(t('designer.toast.publish_failed'), 'error');
+      showToast(t('designer.toast.published'), 'success');
     } catch (err) { showToast(esc(err.message), 'error'); }
   };
 

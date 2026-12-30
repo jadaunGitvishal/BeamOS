@@ -1,9 +1,7 @@
-import { api } from '../api.js';
+import { api, request as API } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { t, tn } from '../i18n.js';
 import { esc } from '../utils.js';
-
-const API = (url, opts = {}) => fetch('/api' + url, { headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}`, ...opts.headers }, ...opts }).then(r => r.json());
 
 export async function render(container) {
   const hash = window.location.hash;
@@ -14,7 +12,22 @@ export async function render(container) {
   return renderList(container);
 }
 
+// The server answers 503 while the Teams feature is switched off (server/routes/teams.js).
+function showOff(container) {
+  container.innerHTML = `
+    <div class="page-header"><div><h1>${t('team.title')}</h1></div></div>
+    <div class="empty-state"><h3>${t('team.off_title')}</h3><p>${t('team.off_desc')}</p></div>`;
+}
+
 async function renderList(container) {
+  let teams = [];
+  try {
+    teams = await API('/teams');
+  } catch (err) {
+    if (err.status === 503) return window.location.hash.startsWith('#/team') && showOff(container);
+    showToast(err.message, 'error');
+  }
+  if (!window.location.hash.startsWith('#/team')) return; // the user has left the page
   container.innerHTML = `
     <div class="page-header">
       <div><h1>${t('team.title')} <span class="help-tip" data-tip="${t('team.help_tip')}">?</span></h1><div class="subtitle">${t('team.subtitle')}</div></div>
@@ -29,20 +42,19 @@ async function renderList(container) {
   document.getElementById('newTeamBtn').onclick = async () => {
     const name = prompt(t('team.prompt_name'));
     if (!name) return;
-    const team = await API('/teams', { method: 'POST', body: JSON.stringify({ name }) });
-    window.location.hash = `#/team/${team.id}`;
+    try {
+      const team = await API('/teams', { method: 'POST', body: JSON.stringify({ name }) });
+      window.location.hash = `#/team/${team.id}`;
+    } catch (err) { showToast(err.message, 'error'); }
   };
 
-  try {
-    const teams = await API('/teams');
-    const list = document.getElementById('teamsList');
+  const list = document.getElementById('teamsList');
+  if (!teams.length) {
+    list.innerHTML = `<div class="empty-state"><h3>${t('team.empty_title')}</h3><p>${t('team.empty_desc')}</p></div>`;
+    return;
+  }
 
-    if (!teams.length) {
-      list.innerHTML = `<div class="empty-state"><h3>${t('team.empty_title')}</h3><p>${t('team.empty_desc')}</p></div>`;
-      return;
-    }
-
-    list.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px">
+  list.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px">
       ${teams.map(team => `
         <div class="content-item" style="cursor:pointer" onclick="window.location.hash='#/team/${team.id}'">
           <div style="padding:20px">
@@ -57,7 +69,6 @@ async function renderList(container) {
         </div>
       `).join('')}
     </div>`;
-  } catch (err) { showToast(err.message, 'error'); }
 }
 
 async function renderTeamDetail(container, teamId) {
@@ -68,7 +79,11 @@ async function renderTeamDetail(container, teamId) {
       API(`/teams/${teamId}/devices`),
       api.getDevices()
     ]);
-  } catch { container.innerHTML = `<div class="empty-state"><h3>${t('team.not_found')}</h3></div>`; return; }
+  } catch (err) {
+    if (err.status === 503) return showOff(container);
+    container.innerHTML = `<div class="empty-state"><h3>${t('team.not_found')}</h3></div>`;
+    return;
+  }
 
   const unassignedDevices = allDevices.filter(d => !d.team_id || d.team_id !== teamId);
 

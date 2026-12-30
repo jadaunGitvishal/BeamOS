@@ -212,26 +212,26 @@ test('POST refuses an end that is not after the start, and saves nothing', async
     ['2026-03-02T09:00:00', '2026-03-02T09:00:00', null],
     ['2026-03-02T22:00:00', '2026-03-03T02:00:00', 'FREQ=DAILY'],
   ]) {
-    const r = await call('POST', '', { device_id: ID.device, start_time: s, end_time: e, recurrence });
+    const r = await call('POST', '', { content_id: ID.content, device_id: ID.device, start_time: s, end_time: e, recurrence });
     assert.equal(r.status, 400, `${s}-${e}`);
     assert.equal(r.body.code, 'SCHEDULE_END_NOT_AFTER_START');
     assert.ok(r.body.error.length > 10);
   }
-  const bad = await call('POST', '', { device_id: ID.device, start_time: '09:00', end_time: '17:00' });
+  const bad = await call('POST', '', { content_id: ID.content, device_id: ID.device, start_time: '09:00', end_time: '17:00' });
   assert.equal(bad.status, 400);
   assert.equal(bad.body.code, 'SCHEDULE_TIME_INVALID');
   assert.equal(await count(), before);
 });
 
 test('POST accepts a valid window', async () => {
-  const r = await call('POST', '', { device_id: ID.device, title: 'ok', start_time: '2026-03-02T09:00:00', end_time: '2026-03-02T17:00:00', recurrence: 'FREQ=DAILY' });
+  const r = await call('POST', '', { content_id: ID.content, device_id: ID.device, title: 'ok', start_time: '2026-03-02T09:00:00', end_time: '2026-03-02T17:00:00', recurrence: 'FREQ=DAILY' });
   assert.equal(r.status, 201);
   assert.equal(r.body.end_time, '2026-03-02T17:00:00');
 });
 
 test('PUT checks the combined window: a change to one side, or to the recurrence alone', async () => {
   // A future date: a new one-off that has already ended is refused (tested below).
-  const created = await call('POST', '', { device_id: ID.device, start_time: '2036-03-02T22:00:00', end_time: '2036-03-03T02:00:00' });
+  const created = await call('POST', '', { content_id: ID.content, device_id: ID.device, start_time: '2036-03-02T22:00:00', end_time: '2036-03-03T02:00:00' });
   assert.equal(created.status, 201, 'one-off overnight is accepted');
   const id = created.body.id;
 
@@ -301,24 +301,24 @@ test('POST refuses a new one-off that has already ended on the display, in its z
   const w = anHourAgoInIndia();
   if (w.end_time.slice(11, 16) === '00:00') return; // just after midnight IST: no same-day window to test
   const before = await count();
-  const r = await call('POST', '', { device_id: ID.dIndia, title: 'ended', ...w });
+  const r = await call('POST', '', { content_id: ID.content, device_id: ID.dIndia, title: 'ended', ...w });
   assert.equal(r.status, 400);
   assert.equal(r.body.code, 'SCHEDULE_ALREADY_ENDED');
   assert.equal(await count(), before, 'nothing saved');
   // The same local times on the New York display are still ahead there: accepted.
-  const ny = await call('POST', '', { device_id: ID.dNY, title: 'ny', ...w });
+  const ny = await call('POST', '', { content_id: ID.content, device_id: ID.dNY, title: 'ny', ...w });
   assert.equal(ny.status, 201);
 });
 
 test('POST for a group: accepted while any display is still ahead, refused when ended on all', async () => {
   const w = anHourAgoInIndia();
   if (w.end_time.slice(11, 16) === '00:00') return;
-  const mixed = await call('POST', '', { group_id: ID.gMixed, title: 'mixed', ...w });
+  const mixed = await call('POST', '', { content_id: ID.content, group_id: ID.gMixed, title: 'mixed', ...w });
   assert.equal(mixed.status, 201, 'India + New York: still ahead in New York');
-  const east = await call('POST', '', { group_id: ID.gEast, title: 'east', ...w });
+  const east = await call('POST', '', { content_id: ID.content, group_id: ID.gEast, title: 'east', ...w });
   assert.equal(east.status, 400, 'India + Tokyo: ended on both');
   assert.equal(east.body.code, 'SCHEDULE_ALREADY_ENDED');
   // Repeating schedules behave as before: the same past window, repeating, is accepted.
-  const rep = await call('POST', '', { group_id: ID.gEast, title: 'daily', ...w, recurrence: 'FREQ=DAILY' });
+  const rep = await call('POST', '', { content_id: ID.content, group_id: ID.gEast, title: 'daily', ...w, recurrence: 'FREQ=DAILY' });
   assert.equal(rep.status, 201);
 });

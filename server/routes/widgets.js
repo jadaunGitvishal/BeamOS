@@ -9,6 +9,7 @@ const { PLATFORM_ROLES, ELEVATED_ROLES } = require('../middleware/auth');
 // Phase 2.2d: workspace-aware access. Same pattern as devices.js / content.js.
 const { accessContext } = require('../lib/tenancy');
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { checkFields, text, oneOf, object, orEmpty } = require('../lib/check-input');
 const { requirePermission } = require('../lib/permissions');
 const { asyncHandler } = require('../lib/async-handler');
 const { toCsvRow } = require('../lib/csv');
@@ -185,6 +186,8 @@ router.post('/', asyncHandler(async (req, res) => {
   }
   const { widget_type, name, config } = req.body;
   if (!widget_type || !name) return res.status(400).json({ error: 'widget_type and name required' });
+  const problem = checkFields(req.body, { widget_type: oneOf([...KNOWN_WIDGET_TYPES]), name: text(), config: orEmpty(object) });
+  if (problem) return res.status(400).json({ error: problem });
 
   const id = uuidv4();
   await db.prepare('INSERT INTO widgets (id, user_id, workspace_id, widget_type, name, config) VALUES (?, ?, ?, ?, ?, ?)')
@@ -237,6 +240,8 @@ router.put('/:id', asyncHandler(async (req, res) => {
   if (!widget) return;
 
   const { name, config } = req.body;
+  const problem = checkFields(req.body, { name: orEmpty(text()), config: orEmpty(object) });
+  if (problem) return res.status(400).json({ error: problem });
   if (name) await db.prepare('UPDATE widgets SET name = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?').run(name, req.params.id);
   if (config) await db.prepare('UPDATE widgets SET config = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?').run(JSON.stringify(config), req.params.id);
 

@@ -10,6 +10,7 @@ const { asyncHandler } = require('../lib/async-handler');
 // payload refs with no ownership check at all (only the target was checked).
 const { accessContext } = require('../lib/tenancy');
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { checkFields, text, whole, orEmpty, forNew } = require('../lib/check-input');
 const { requirePermission } = require('../lib/permissions');
 const { toCsvRow } = require('../lib/csv');
 const { scheduleWindowError, oneOffEndedError, displayZone } = require('../lib/schedule-window');
@@ -243,6 +244,19 @@ router.get('/week', asyncHandler(async (req, res) => {
   res.json(events);
 }));
 
+// A repeat rule the scheduler understands (services/scheduler.js), e.g.
+// "FREQ=WEEKLY;BYDAY=MO,TU". Anything else would be stored and then not do what it says.
+const DAY = '(?:SU|MO|TU|WE|TH|FR|SA)';
+const REPEAT_RE = new RegExp(`^FREQ=(?:DAILY|WEEKLY|MONTHLY)(?:;(?:INTERVAL=[1-9]\\d*|COUNT=[1-9]\\d*|UNTIL=[0-9TZ:-]+|BYDAY=${DAY}(?:,${DAY})*))*$`);
+const repeatRule = (v) => text()(v) || (REPEAT_RE.test(v) ? null : 'must be a repeat rule like FREQ=DAILY or FREQ=WEEKLY;BYDAY=MO,TU');
+const SCHEDULE_RULES = {
+  title: text(), timezone: text(100), color: orEmpty(text(20)), recurrence: orEmpty(repeatRule),
+  recurrence_end: orEmpty(text(20)), priority: whole(-1000000, 1000000),
+};
+// Something to play: at least one of these.
+const PLAYS = ['playlist_id', 'layout_id', 'content_id', 'widget_id'];
+const NOTHING_TO_PLAY = 'Choose what to play: a playlist, a layout or content.';
+
 // Create schedule. Phase 2.2m: schedule.workspace_id is inherited from the
 // target (device or group). Single workspace lookup also enforces caller's
 // write access. Closes 4 pre-existing leaks: content / widget / layout /
@@ -254,6 +268,8 @@ router.post('/', asyncHandler(async (req, res) => {
   if (!start_time || !end_time) {
     return res.status(400).json({ error: 'start_time and end_time required' });
   }
+  const problem = checkFields(req.body, forNew(SCHEDULE_RULES));
+  if (problem) return res.status(400).json({ error: problem });
   const windowErr = scheduleWindowError({ start_time, end_time, recurrence });
   if (windowErr) return res.status(400).json(windowErr);
   if (device_id && group_id) {
@@ -262,6 +278,7 @@ router.post('/', asyncHandler(async (req, res) => {
   if (!device_id && !group_id) {
     return res.status(400).json({ error: 'Either device_id or group_id is required' });
   }
+  if (!PLAYS.some((f) => req.body[f])) return res.status(400).json({ error: NOTHING_TO_PLAY });
 
   // Resolve target's workspace_id and verify caller has write access there.
   let targetWorkspaceId = null;
@@ -335,6 +352,12 @@ router.put('/:id', requireSchedule('schedules.edit'), asyncHandler(async (req, r
   }
   if (!newDeviceId && !newGroupId) {
     return res.status(400).json({ error: 'Either device_id or group_id is required' });
+  }
+
+  const problem = checkFields(req.body, SCHEDULE_RULES, schedule);
+  if (problem) return res.status(400).json({ error: problem });
+  if (PLAYS.some((f) => req.body[f] !== undefined) && !PLAYS.some((f) => (req.body[f] !== undefined ? req.body[f] : schedule[f]))) {
+    return res.status(400).json({ error: NOTHING_TO_PLAY });
   }
 
   // The time window, checked on the values the row would end up with. Only when the

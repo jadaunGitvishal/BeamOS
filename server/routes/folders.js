@@ -6,6 +6,7 @@ const { PLATFORM_ROLES } = require('../middleware/auth');
 // Phase 2.2c: workspace-aware access. Mirrors devices.js / content.js.
 const { accessContext } = require('../lib/tenancy');
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { checkFields, text, orEmpty } = require('../lib/check-input');
 const { asyncHandler } = require('../lib/async-handler');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -60,9 +61,10 @@ router.post('/', asyncHandler(async (req, res) => {
   if (!can(ctx, 'content.create')) {
     return res.status(403).json({ error: 'Read-only access' });
   }
+  const problem = checkFields(req.body, { name: orEmpty(text(100)) });
+  if (problem) return res.status(400).json({ error: problem });
   const name = (req.body.name || '').trim();
   if (!name) return res.status(400).json({ error: 'name is required' });
-  if (name.length > 100) return res.status(400).json({ error: 'name too long' });
 
   // Per-workspace cap. Platform_admin exempt (cross-workspace admin tooling).
   if (!PLATFORM_ROLES.includes(req.user.role)) {
@@ -102,9 +104,10 @@ router.put('/:id', asyncHandler(async (req, res) => {
   const values = [];
 
   if (req.body.name !== undefined) {
-    const name = String(req.body.name).trim();
+    const problem = checkFields(req.body, { name: text(100) });
+    if (problem) return res.status(400).json({ error: problem });
+    const name = req.body.name.trim();
     if (!name) return res.status(400).json({ error: 'name cannot be empty' });
-    if (name.length > 100) return res.status(400).json({ error: 'name too long' });
     updates.push('name = ?');
     values.push(name);
   }

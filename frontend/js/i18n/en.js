@@ -61,7 +61,7 @@ export default {
   "auth.placeholder_email": "you@example.com",
   "auth.placeholder_password": "••••••••",
   "auth.placeholder_name": "Your name",
-  "auth.placeholder_register_password": "At least 6 characters",
+  "auth.placeholder_register_password": "At least 8 characters",
   "auth.subtitle_setup": "Create your admin account to get started",
   "auth.subtitle_signin": "Sign in to manage your displays",
   "auth.trial_notice": "",
@@ -74,7 +74,7 @@ export default {
   "auth.terms": "Terms of Service",
   "auth.privacy": "Privacy Policy",
   "auth.error_email_password_required": "Email and password required",
-  "auth.error_password_min_6": "Password must be at least 6 characters",
+  "auth.error_password_min_8": "Password must be at least 8 characters",
   "auth.error_login_failed": "Login failed",
   "auth.error_registration_failed": "Registration failed",
   "auth.error_paste_support_token": "Paste a support token",
@@ -669,7 +669,7 @@ export default {
   "authpolicy.must_use_microsoft":
     "Sign in with Microsoft before enabling SSO-only, so you don't lock yourself out.",
   "authpolicy.enable_confirm":
-    "Members will only be able to sign in with Microsoft. Platform admins are exempt. Existing sessions stay valid until they expire.",
+    "Members will only be able to sign in with Microsoft. Platform admins are exempt. Anyone signed in another way is signed out at once.",
   "authpolicy.enabled_toast": "SSO-only mode enabled",
   "authpolicy.disabled_toast": "SSO-only mode disabled",
 
@@ -1098,7 +1098,6 @@ export default {
   // Toasts
   "designer.toast.published":
     "Published as widget! Assign it to a layout zone.",
-  "designer.toast.publish_failed": "Publish failed",
   "designer.toast.export_failed": "Export failed: {error}",
   "designer.toast.loaded": "Design loaded",
   "designer.toast.invalid_file": "This file is not a BeamOS design. Your current design was not changed.",
@@ -1665,6 +1664,8 @@ export default {
 
   // Teams
   "team.title": "Teams",
+  "team.off_title": "Teams is switched off",
+  "team.off_desc": "This feature is being rebuilt and will come back in a later version. Existing teams are kept.",
   "team.subtitle": "Manage teams and shared access",
   "team.help_tip":
     "Create teams to share devices with other users. Owners manage the team, editors can change content/playlists, viewers can only monitor.",

@@ -7,6 +7,7 @@ const { PLATFORM_ROLES, ELEVATED_ROLES, isPlatformStaff } = require('../middlewa
 const { accessContext } = require('../lib/tenancy');
 const { deleteDevice } = require('../lib/user-deletion');
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { checkFields, text, oneOf, orEmpty } = require('../lib/check-input');
 const { stripDeviceSecrets } = require('../lib/device-sanitize');
 const { layoutZones, orphanCountsByDevice } = require('../lib/zone-validate');
 const { asyncHandler } = require('../lib/async-handler');
@@ -238,6 +239,13 @@ async function pushPayload(req, deviceId, label) {
   }
 }
 
+const DEVICE_RULES = {
+  name: text(), notes: orEmpty(text(16000)), timezone: orEmpty(text(100)),
+  orientation: oneOf(['landscape', 'portrait', 'landscape-flipped', 'portrait-flipped']),
+  fit_mode: oneOf(FIT_MODES),
+};
+const DEVICE_FIELDS = [...Object.keys(DEVICE_RULES), 'default_content_id', 'layout_id'];
+
 // Update device
 router.put('/:id', asyncHandler(async (req, res) => {
   const { name, notes, timezone, orientation, fit_mode, default_content_id, layout_id } = req.body;
@@ -249,9 +257,15 @@ router.put('/:id', asyncHandler(async (req, res) => {
   if (!device) return;
   if (assigns && edits && !await checkDeviceOwnership(req, res, 'devices.assign')) return;
 
-  // Ref 46: how full-screen images and videos fit this display.
-  if (fit_mode !== undefined && !FIT_MODES.includes(fit_mode)) {
-    return res.status(400).json({ error: `fit_mode must be one of: ${FIT_MODES.join(', ')}` });
+  // A field that this route doesn't set is refused, not ignored with a 200.
+  const unknown = Object.keys(req.body).filter((f) => !DEVICE_FIELDS.includes(f));
+  if (unknown.length) return res.status(400).json({ error: `These fields cannot be changed here: ${unknown.join(', ')}` });
+  const problem = checkFields(req.body, DEVICE_RULES, device);
+  if (problem) return res.status(400).json({ error: problem });
+  // The default content is the display's own workspace's, or shared with every workspace.
+  if (default_content_id && default_content_id !== device.default_content_id) {
+    const content = await db.prepare('SELECT id FROM content WHERE id = ? AND (workspace_id = ? OR workspace_id IS NULL)').get(default_content_id, device.workspace_id);
+    if (!content) return res.status(400).json({ error: 'default_content_id not found in this workspace' });
   }
 
   // Whitelist allowed fields to prevent SQL injection via field names

@@ -43,7 +43,9 @@ export function signOut(message = null, code = null) {
   window.location.reload();
 }
 
-async function request(url, options = {}) {
+// A refused request is thrown with the server's message, so a page shows it and never
+// reports success.
+export async function request(url, options = {}) {
   const res = await fetch(API_BASE + url, {
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders(), ...options.headers },
     ...options,
@@ -59,7 +61,7 @@ async function request(url, options = {}) {
   }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(err.error || 'Request failed');
+    throw Object.assign(new Error(err.error || 'Request failed'), { status: res.status, code: err.code });
   }
   return res.json();
 }
