@@ -1043,8 +1043,8 @@ paths:
               schema: { $ref: '#/components/schemas/Layout' }
     put:
       tags: [layouts]
-      summary: Update a layout (and optionally replace zones)
-      description: 'Requires scope: write.'
+      summary: Update a layout (and optionally its zones)
+      description: 'Requires scope: write. zones is the full list: a zone with a known id is updated, one without is added, and a zone that is left out is deleted.'
       x-required-scope: write
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -1058,11 +1058,13 @@ paths:
                 width: { type: integer }
                 height: { type: integer }
                 use_zone_fit: { type: boolean, description: "true = apply the zone's fit_mode on Android and web players (see Layout.use_zone_fit)." }
+                confirmed_schedules: { type: integer, description: 'How many schedules of deleted zones may be deleted with them.' }
                 zones:
                   type: array
                   items: { $ref: '#/components/schemas/Zone' }
       responses:
         '200': { description: Updated layout. }
+        '409': { description: 'code ZONES_HAVE_SCHEDULES: a deleted zone still has schedules (their number is in schedules). Nothing was saved; send confirmed_schedules to delete them too.' }
     delete:
       tags: [layouts]
       summary: Delete a layout
@@ -1113,7 +1115,9 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: zoneId, in: path, required: true, schema: { type: string } }
+        - { name: confirmed_schedules, in: query, description: How many schedules of the zone may be deleted with it, schema: { type: integer } }
       responses:
+        '409': { description: 'code ZONES_HAVE_SCHEDULES: the zone still has schedules. Nothing was deleted.' }
         '200': { description: '{ success }.' }
   /layouts/{id}/duplicate:
     post:

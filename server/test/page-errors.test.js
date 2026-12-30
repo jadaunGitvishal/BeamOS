@@ -84,6 +84,36 @@ test('schedule: a refused delete is not reported as deleted', async () => {
   refused('#/schedule');
 });
 
+test('layout editor: removing a zone with schedules is saved only after a confirmation', async () => {
+  const zone = { id: 'z1', name: 'Left', x_percent: 0, y_percent: 0, width_percent: 50, height_percent: 100, zone_type: 'content', fit_mode: 'contain' };
+  const sent = [];
+  const asked = [];
+  const { fetch, confirm } = globalThis;
+  answers['/api/layouts/l1'] = [200, { id: 'l1', name: 'L', zones: [zone] }];
+  await open('layout-editor', '#/layout/l1');
+  globalThis.fetch = async (url, options) => {
+    const body = JSON.parse(options.body);
+    sent.push(body);
+    const [code, answer] = body.confirmed_schedules === 3 ? [200, { id: 'l1', zones: [] }] : [409, { error: 'x', code: 'ZONES_HAVE_SCHEDULES', schedules: 3 }];
+    return { ok: code < 400, status: code, statusText: '', json: async () => answer };
+  };
+  try {
+    for (const agree of [false, true]) {
+      globalThis.confirm = (question) => { asked.push(question); return agree; };
+      if (!agree) { document.querySelector('[data-zone-idx="0"]').click(); document.getElementById('deleteZoneBtn').click(); }
+      document.getElementById('saveLayoutBtn').click();
+      await settle();
+      assert.deepEqual(toasts('error'), []);
+      assert.equal(toasts('success').length, agree ? 1 : 0);
+    }
+  } finally {
+    Object.assign(globalThis, { fetch, confirm });
+  }
+  assert.match(asked[0], /^3 schedules /);
+  assert.deepEqual(sent.map((b) => b.confirmed_schedules), [undefined, undefined, 3]);
+  assert.deepEqual(sent[2].zones, []);
+});
+
 test('teams: the page says that Teams is switched off', async () => {
   answers['/api/teams'] = [503, { error: 'Teams temporarily unavailable' }];
   await open('teams', '#/teams');
