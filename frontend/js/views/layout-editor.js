@@ -409,14 +409,24 @@ async function renderEditor(container, layoutId) {
 
   document.getElementById('saveLayoutBtn').onclick = async () => {
     try {
-      // Single atomic update: send the full zone set and the server replaces them
-      // exactly. The old per-zone delete-then-add loop could accumulate zones
-      // (and regenerated every zone id each save). Keep each zone's id so
-      // device->zone assignments survive.
-      const updated = await API(`/layouts/${layoutId}`, {
+      // One update with the full set of zones: the server changes the zones that stay (by
+      // their id), adds new ones and deletes the others. Schedules of a deleted zone are
+      // deleted with it, so the server first asks for a confirmation of their number.
+      const save = (confirmed) => API(`/layouts/${layoutId}`, {
         method: 'PUT',
-        body: JSON.stringify({ zones, ...(document.getElementById('applyZoneFit').checked ? { use_zone_fit: true } : {}) }),
+        body: JSON.stringify({ zones, ...confirmed, ...(document.getElementById('applyZoneFit').checked ? { use_zone_fit: true } : {}) }),
       });
+      let updated, confirmed;
+      while (!updated) {
+        try {
+          updated = await save(confirmed);
+        } catch (err) {
+          if (err.code !== 'ZONES_HAVE_SCHEDULES') throw err;
+          const n = err.answer.schedules;
+          if (!confirm(tn('layout.confirm_zone_schedules', n))) return;
+          confirmed = { confirmed_schedules: n };
+        }
+      }
       layout = updated;
       document.getElementById('applyZoneFit').checked = false;
       zones = layout.zones || [];

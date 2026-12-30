@@ -61,7 +61,7 @@ export async function request(url, options = {}) {
   }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
-    throw Object.assign(new Error(err.error || 'Request failed'), { status: res.status, code: err.code });
+    throw Object.assign(new Error(err.error || 'Request failed'), { status: res.status, code: err.code, answer: err });
   }
   return res.json();
 }

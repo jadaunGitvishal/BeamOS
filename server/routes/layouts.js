@@ -15,6 +15,7 @@ const { requirePermission } = require('../lib/permissions');
 const { toCsvRow } = require('../lib/csv');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
 const { assignDevice } = require('../lib/schedule-overrides'); // saved under a running schedule
+const { reevaluateSchedule } = require('../services/scheduler');
 
 function formatTimestamp(epochSeconds) {
   if (epochSeconds === null || epochSeconds === undefined) return '';
@@ -192,6 +193,50 @@ function zonesProblem(zones, before = []) {
   return null;
 }
 
+// A zone ID may be sent once, and must not be a zone of another layout.
+async function zoneIdsProblem(zones, layoutId) {
+  const ids = zones.map((z) => z.id).filter(Boolean);
+  for (const [i, z] of zones.entries()) {
+    const problem = checkFields(z, { id: orEmpty(text(64)) });
+    if (problem) return `zone ${i + 1}: ${problem}`;
+    if (z.id && ids.indexOf(z.id) !== ids.lastIndexOf(z.id)) return `zone ${i + 1}: its id is used twice`;
+  }
+  if (!ids.length) return null;
+  const other = await db.prepare(`SELECT id FROM layout_zones WHERE id IN (${ids.map(() => '?').join(',')}) AND layout_id <> ? LIMIT 1`).get(...ids, layoutId);
+  return other ? `zone ${zones.findIndex((z) => z.id === other.id) + 1}: its id belongs to another layout` : null;
+}
+
+// Deletes zones, and with them their schedules (foreign key). That needs the caller's
+// confirmation: `confirmed` = the number of schedules they agreed to delete. Without it, or
+// when there are more by now, nothing is saved. The zones are locked by the caller's
+// transaction or here, so no schedule can be added in between. Returns the deleted schedules.
+class ZoneSchedulesError extends Error {
+  constructor(count) {
+    super(`${count} schedule(s) use a zone that would be removed. They would be deleted too.`);
+    this.answer = { error: this.message, code: 'ZONES_HAVE_SCHEDULES', schedules: count };
+  }
+}
+async function removeZones(tx, ids, confirmed) {
+  if (!ids.length) return [];
+  const marks = ids.map(() => '?').join(',');
+  await tx.prepare(`SELECT id FROM layout_zones WHERE id IN (${marks}) FOR UPDATE`).all(...ids);
+  const schedules = await tx.prepare(`SELECT * FROM schedules WHERE zone_id IN (${marks}) FOR UPDATE`).all(...ids);
+  if (schedules.length > (Number(confirmed) || 0)) throw new ZoneSchedulesError(schedules.length);
+  await tx.prepare(`DELETE FROM layout_zones WHERE id IN (${marks})`).run(...ids);
+  return schedules;
+}
+// Runs a transaction that may remove zones. False when the confirmation is missing (answered).
+async function saveZones(res, txn) {
+  try {
+    await db.retryOnDeadlock(() => txn());
+    return true;
+  } catch (err) {
+    if (!(err instanceof ZoneSchedulesError)) throw err;
+    res.status(409).json(err.answer);
+    return false;
+  }
+}
+
 // Create layout in the caller's current workspace.
 router.post('/', asyncHandler(async (req, res) => {
   if (!req.workspaceId) return res.status(403).json({ error: 'No workspace context. Switch to a workspace before creating layouts.' });
@@ -238,41 +283,51 @@ router.put('/:id', asyncHandler(async (req, res) => {
 
   const { name, width, height, zones, use_zone_fit } = req.body;
   const problem = checkFields(req.body, LAYOUT_RULES, layout)
-    || (Array.isArray(zones) && zonesProblem(zones, await db.prepare('SELECT * FROM layout_zones WHERE layout_id = ?').all(layout.id)));
+    || (Array.isArray(zones) && zonesProblem(zones, await db.prepare('SELECT * FROM layout_zones WHERE layout_id = ?').all(layout.id)))
+    || (Array.isArray(zones) && await zoneIdsProblem(zones, layout.id));
   if (problem) return res.status(400).json({ error: problem });
+  let removedSchedules = [];
   const txn = db.transaction(async (tx) => {
     if (name) await tx.prepare('UPDATE layouts SET name = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?').run(name, req.params.id);
     if (width) await tx.prepare('UPDATE layouts SET width = ? WHERE id = ?').run(width, req.params.id);
     if (height) await tx.prepare('UPDATE layouts SET height = ? WHERE id = ?').run(height, req.params.id);
 
-    // Atomic zone replace: the editor sends the FULL desired set, so the layout
-    // ends up with EXACTLY those zones - no accumulation from a per-zone
-    // delete/add loop. Reuse each zone's id when supplied so device->zone
-    // assignments survive an edit (a fresh uuid per save would orphan them).
+    // The editor sends the FULL desired set, so the layout ends up with EXACTLY those
+    // zones. A zone that stays is updated in place: deleting and re-inserting it would
+    // clear the zone of its playlist items and delete its schedules (foreign keys).
     // Ref 46: a fit that was chosen now counts for a layout from before it was applied
     // (use_zone_fit = 0): either a zone's fit changed, or the caller says so.
     let fitChosen = use_zone_fit === true || use_zone_fit === 1;
     if (Array.isArray(zones)) {
-      const before = await tx.prepare('SELECT id, fit_mode FROM layout_zones WHERE layout_id = ?').all(req.params.id);
+      const before = await tx.prepare('SELECT id, fit_mode FROM layout_zones WHERE layout_id = ? FOR UPDATE').all(req.params.id);
       const was = new Map(before.map((z) => [z.id, z.fit_mode]));
       if (zones.some((z) => z.fit_mode && was.has(z.id) && was.get(z.id) !== z.fit_mode)) fitChosen = true;
-      await tx.prepare('DELETE FROM layout_zones WHERE layout_id = ?').run(req.params.id);
-      const stmt = tx.prepare(`
-        INSERT INTO layout_zones (id, layout_id, name, x_percent, y_percent, width_percent, height_percent, z_index, zone_type, fit_mode, background_color, sort_order)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
+      const kept = new Set(zones.map((z) => z.id));
+      removedSchedules = await removeZones(tx, before.map((z) => z.id).filter((id) => !kept.has(id)), req.body.confirmed_schedules);
       for (let i = 0; i < zones.length; i++) {
         const z = zones[i];
-        await stmt.run(z.id || uuidv4(), req.params.id, z.name || `Zone ${i + 1}`,
+        const values = [z.name || `Zone ${i + 1}`,
           z.x_percent || 0, z.y_percent || 0, z.width_percent || 100, z.height_percent || 100,
           z.z_index || 0, z.zone_type || 'content', z.fit_mode || 'contain',
-          z.background_color || '#000000', i);
+          z.background_color || '#000000', i];
+        if (was.has(z.id)) {
+          await tx.prepare(`
+            UPDATE layout_zones SET name = ?, x_percent = ?, y_percent = ?, width_percent = ?, height_percent = ?,
+              z_index = ?, zone_type = ?, fit_mode = ?, background_color = ?, sort_order = ? WHERE id = ?
+          `).run(...values, z.id);
+        } else {
+          await tx.prepare(`
+            INSERT INTO layout_zones (name, x_percent, y_percent, width_percent, height_percent, z_index, zone_type, fit_mode, background_color, sort_order, id, layout_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(...values, z.id || uuidv4(), req.params.id);
+        }
       }
       await tx.prepare('UPDATE layouts SET updated_at = UNIX_TIMESTAMP() WHERE id = ?').run(req.params.id);
     }
     if (fitChosen) await tx.prepare('UPDATE layouts SET use_zone_fit = 1 WHERE id = ?').run(req.params.id);
   });
-  await txn();
+  if (!await saveZones(res, txn)) return;
+  for (const s of removedSchedules) void reevaluateSchedule(s.id, [s]);
 
   const updated = await db.prepare('SELECT * FROM layouts WHERE id = ?').get(req.params.id);
   updated.zones = await db.prepare('SELECT * FROM layout_zones WHERE layout_id = ? ORDER BY sort_order').all(req.params.id);
@@ -346,8 +401,14 @@ router.put('/:id/zones/:zoneId', asyncHandler(async (req, res) => {
 router.delete('/:id/zones/:zoneId', asyncHandler(async (req, res) => {
   const layout = await checkLayoutWrite(req, res);
   if (!layout) return;
-  await db.prepare('DELETE FROM layout_zones WHERE id = ? AND layout_id = ?').run(req.params.zoneId, req.params.id);
-  await db.prepare("UPDATE layouts SET updated_at = UNIX_TIMESTAMP() WHERE id = ?").run(req.params.id);
+  let removedSchedules = [];
+  const txn = db.transaction(async (tx) => {
+    const zone = await tx.prepare('SELECT id FROM layout_zones WHERE id = ? AND layout_id = ? FOR UPDATE').get(req.params.zoneId, req.params.id);
+    removedSchedules = zone ? await removeZones(tx, [zone.id], req.query.confirmed_schedules) : [];
+    await tx.prepare('UPDATE layouts SET updated_at = UNIX_TIMESTAMP() WHERE id = ?').run(req.params.id);
+  });
+  if (!await saveZones(res, txn)) return;
+  for (const s of removedSchedules) void reevaluateSchedule(s.id, [s]);
   res.json({ success: true });
 }));
 
