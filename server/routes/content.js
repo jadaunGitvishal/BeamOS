@@ -17,6 +17,7 @@ const { requirePermission } = require('../lib/permissions');
 // #73: the upload ingest (processing + insert) is now shared with the agency router.
 const { ingestUploadedFile, describeUploadedFile } = require('../lib/content-ingest');
 const { asyncHandler } = require('../lib/async-handler');
+const { removeFiles, contentNames } = require('../lib/stored-files');
 const { toCsvRow } = require('../lib/csv');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
 
@@ -506,18 +507,6 @@ router.delete('/:id', asyncHandler(async (req, res) => {
   const content = await checkContentWrite(req, res, 'content.delete');
   if (!content) return;
 
-  // Delete file from disk (skip for remote URL content)
-  if (content.filepath) {
-    const filePath = path.join(config.contentDir, content.filepath);
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-  }
-
-  // Delete thumbnail
-  if (content.thumbnail_path) {
-    const thumbPath = path.join(config.contentDir, content.thumbnail_path);
-    if (fs.existsSync(thumbPath)) fs.unlinkSync(thumbPath);
-  }
-
   // Get devices that have this content in their playlist (via playlist_items)
   const affectedDevices = await db.prepare(`
     SELECT DISTINCT d.id as device_id FROM devices d
@@ -549,6 +538,7 @@ router.delete('/:id', asyncHandler(async (req, res) => {
 
   // Delete from DB (cascades to playlist_items via ON DELETE CASCADE)
   await db.prepare('DELETE FROM content WHERE id = ?').run(req.params.id);
+  await removeFiles(db, { content: contentNames([content]) });
 
   // Push updated snapshots to affected devices
   try {

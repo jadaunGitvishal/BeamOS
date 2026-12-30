@@ -29,6 +29,7 @@
 // A table-existence guard keeps this resilient to partial/older schemas (and
 // makes it unit-testable without standing up all ~25 tables).
 
+const { collectWorkspaceFiles, collectDeviceFiles, removeFiles } = require('./stored-files');
 const { lockPlatformAdmins, assertNotLastActivePlatformAdmin } = require('./platform-admin-guard');
 
 class OrgHasOtherMembersError extends Error {
@@ -47,9 +48,11 @@ const WORKSPACE_SCOPED = [
   'content', 'layouts', 'widgets', 'content_folders', 'kiosk_pages',
   'white_labels', 'alert_configs',
 ];
-// Logs that carry a device_id but NO foreign key (so they don't block, but we
-// clean them to avoid dangling rows).
-const DEVICE_LOG_TABLES = ['device_status_log', 'player_debug_logs'];
+// Tables that name a display or a workspace but have NO foreign key (so they don't
+// block, but we clean them to avoid dangling rows). device_usage_daily is not here on
+// purpose: it is the billing record (lib/billing.js) and holds no personal data.
+const DEVICE_LOG_TABLES = ['device_status_log', 'player_debug_logs', 'outage_history', 'outage_escalations', 'warranty_alerts'];
+const WORKSPACE_LOG_TABLES = ['outage_history', 'outage_escalations', 'warranty_alerts', 'ticket_escalations', 'agency_notifications'];
 // Nullable creator/inviter columns -> SET NULL (preserve the resource).
 const NULLABLE_USER_REFS = [
   ['content', 'user_id'], ['devices', 'user_id'], ['layouts', 'user_id'], ['widgets', 'user_id'],
@@ -77,41 +80,60 @@ async function tablesPresent(db) {
 // we delete them explicitly first; their CASCADE children (playlist_items,
 // telemetry, assignments, layout_zones, *_devices) and workspace_members/invites
 // clean themselves up. MUST run against a transaction-scoped `db` handle (tx).
-// `have` is the set of existing table names (tablesPresent()).
+// `have` is the set of existing table names (tablesPresent()). Returns the files the
+// rows used: pass them to removeFiles() once the transaction has committed.
 async function purgeWorkspaces(db, wsIds, have) {
-  if (!wsIds.length) return;
+  if (!wsIds.length) return {};
   const wph = inClause(wsIds.length);
-  if (have.has('devices')) {
-    const devIds = (await db.prepare(`SELECT id FROM devices WHERE workspace_id IN (${wph})`).all(...wsIds)).map(r => r.id);
-    if (devIds.length) {
-      const dph = inClause(devIds.length);
-      for (const lt of DEVICE_LOG_TABLES) if (have.has(lt)) await db.prepare(`DELETE FROM ${lt} WHERE device_id IN (${dph})`).run(...devIds);
-    }
-  }
+  const devIds = (await db.prepare(`SELECT id FROM devices WHERE workspace_id IN (${wph}) FOR UPDATE`).all(...wsIds)).map(r => r.id);
+  const files = await collectWorkspaceFiles(db, wsIds, devIds);
+  await purgeDeviceLogs(db, devIds, have);
+  for (const t of WORKSPACE_LOG_TABLES) if (have.has(t)) await db.prepare(`DELETE FROM ${t} WHERE workspace_id IN (${wph})`).run(...wsIds);
   for (const t of WORKSPACE_SCOPED) if (have.has(t)) await db.prepare(`DELETE FROM ${t} WHERE workspace_id IN (${wph})`).run(...wsIds);
   if (have.has('activity_log')) await db.prepare(`UPDATE activity_log SET workspace_id = NULL WHERE workspace_id IN (${wph})`).run(...wsIds);
   await db.prepare(`DELETE FROM workspaces WHERE id IN (${wph})`).run(...wsIds); // cascades workspace_members/invites
+  return files;
+}
+
+async function purgeDeviceLogs(db, devIds, have) {
+  if (!devIds.length) return;
+  for (const t of DEVICE_LOG_TABLES) if (have.has(t)) await db.prepare(`DELETE FROM ${t} WHERE device_id IN (${inClause(devIds.length)})`).run(...devIds);
+}
+
+// Delete one display: its rows in one transaction, then its screenshot files. Playlists
+// stay, they may be shared with other displays.
+async function deleteDevice(db, deviceId) {
+  const files = await db.retryOnDeadlock(() => db.transaction(async (tx) => {
+    await tx.prepare('SELECT id FROM devices WHERE id = ? FOR UPDATE').get(deviceId);
+    const collected = await collectDeviceFiles(tx, [deviceId]);
+    await purgeDeviceLogs(tx, [deviceId], await tablesPresent(tx));
+    for (const t of ['schedules', 'screenshots', 'device_telemetry', 'video_wall_devices']) await tx.prepare(`DELETE FROM ${t} WHERE device_id = ?`).run(deviceId);
+    await tx.prepare('DELETE FROM devices WHERE id = ?').run(deviceId);
+    return collected;
+  })());
+  await removeFiles(db, files);
 }
 
 // #36: cascade-delete a single workspace (and all its tenant resources). The
 // parent org is left intact. Platform-admin action; callers gate authorization.
 async function deleteWorkspaceCascade(db, { workspaceId }) {
-  await db.transaction(async (tx) => {
-    await purgeWorkspaces(tx, [workspaceId], await tablesPresent(tx));
-  })();
+  const files = await db.transaction(async (tx) => purgeWorkspaces(tx, [workspaceId], await tablesPresent(tx)))();
+  await removeFiles(db, files);
 }
 
 // #36: cascade-delete an organization - all its workspaces + tenant resources,
 // then the org itself (cascades organization_members). Member USERS are NOT
 // deleted (they may belong to other orgs); they simply lose this membership.
 async function deleteOrgCascade(db, { orgId }) {
-  await db.transaction(async (tx) => {
+  const files = await db.transaction(async (tx) => {
     const have = await tablesPresent(tx);
     const wsIds = (await tx.prepare('SELECT id FROM workspaces WHERE organization_id = ?').all(orgId)).map(r => r.id);
-    await purgeWorkspaces(tx, wsIds, have);
+    const collected = await purgeWorkspaces(tx, wsIds, have);
     if (have.has('activity_log')) await tx.prepare('UPDATE activity_log SET organization_id = NULL WHERE organization_id = ?').run(orgId);
     await tx.prepare('DELETE FROM organizations WHERE id = ?').run(orgId); // cascades organization_members
+    return collected;
   })();
+  await removeFiles(db, files);
 }
 
 async function listOwnedOrgsWithSharing(db, userId) {
@@ -159,13 +181,14 @@ async function deleteUserCascade(db, { targetId, actingAdminId, protectLastPlatf
       await assertNotLastActivePlatformAdmin(tx, target);
     }
     const have = await tablesPresent(tx);
+    let files = {};
 
     // 1) Hard-delete the orgs the user solely owns (and everything inside).
     if (soloOrgIds.length) {
       const wsIds = (await tx.prepare(
         `SELECT id FROM workspaces WHERE organization_id IN (${inClause(soloOrgIds.length)})`
       ).all(...soloOrgIds)).map(r => r.id);
-      await purgeWorkspaces(tx, wsIds, have);
+      files = await purgeWorkspaces(tx, wsIds, have);
 
       const oph = inClause(soloOrgIds.length);
       if (have.has('activity_log')) await tx.prepare(`UPDATE activity_log SET organization_id = NULL WHERE organization_id IN (${oph})`).run(...soloOrgIds);
@@ -192,16 +215,18 @@ async function deleteUserCascade(db, { targetId, actingAdminId, protectLastPlatf
     if (have.has('teams')) await tx.prepare('DELETE FROM teams WHERE owner_id = ?').run(targetId); // cascades team_members/invites
     if (have.has('team_invites')) await tx.prepare('DELETE FROM team_invites WHERE invited_by = ?').run(targetId);
     if (have.has('workspace_invites')) await tx.prepare('DELETE FROM workspace_invites WHERE invited_by = ?').run(targetId);
+    for (const t of ['otp_codes', 'session_refusals']) if (have.has(t)) await tx.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(targetId); // no foreign key
 
     // 3) Finally the user. Their own memberships (organization_members,
     //    workspace_members, team_members, content_folders) CASCADE on this delete.
     await tx.prepare('DELETE FROM users WHERE id = ?').run(targetId);
+    return files;
   });
 
-  await run();
+  await removeFiles(db, await run());
 }
 
 module.exports = {
   deleteUserCascade, OrgHasOtherMembersError, listOwnedOrgsWithSharing,
-  deleteWorkspaceCascade, deleteOrgCascade,
+  deleteWorkspaceCascade, deleteOrgCascade, deleteDevice,
 };

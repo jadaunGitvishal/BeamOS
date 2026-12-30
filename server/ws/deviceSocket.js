@@ -1,7 +1,5 @@
 const { v4: uuidv4 } = require('uuid');
 const { loggable } = require('../lib/pii-fields');
-const path = require('path');
-const fs = require('fs');
 const { db, pruneTelemetry, pruneScreenshots } = require('../db/database');
 const config = require('../config');
 const heartbeat = require('../services/heartbeat');
@@ -1198,19 +1196,11 @@ module.exports = function setupDeviceSocket(io) {
           }
         } catch (e) { console.error('Wall leader reassign failed:', e.message); }
 
-        // Save last screenshot to disk as offline snapshot
+        // Save last screenshot as offline snapshot: one more file and row
         const lastB64 = lastScreenshots[deviceId];
         if (lastB64) {
           try {
-            const filename = `${deviceId}_latest.jpg`;
-            const buffer = Buffer.from(lastB64, 'base64');
-            fs.writeFileSync(path.join(config.screenshotsDir, filename), buffer);
-            const existing = await db.prepare('SELECT id FROM screenshots WHERE device_id = ?').get(deviceId);
-            if (existing) {
-              await db.prepare('UPDATE screenshots SET filepath = ?, captured_at = UNIX_TIMESTAMP() WHERE device_id = ?').run(filename, deviceId);
-            } else {
-              await db.prepare('INSERT INTO screenshots (device_id, filepath) VALUES (?, ?)').run(deviceId, filename);
-            }
+            await require('../services/screenshot-scheduler').saveScreenshot(deviceId, lastB64);
           } catch (e) {
             console.error('Failed to save offline screenshot:', e.message);
           }

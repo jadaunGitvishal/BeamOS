@@ -47,10 +47,11 @@ async function flush() {
     // must be prepared from tx, not the outer db, or it would run on a different pooled
     // connection and NOT be part of this transaction (see db/database.js's transaction()).
     const writeAll = db.transaction(async (tx, rows) => {
-      const ins = tx.prepare('INSERT INTO device_status_log (device_id, status) VALUES (?, ?)');
+      // Nothing for a display that was deleted in the meantime.
+      const ins = tx.prepare('INSERT INTO device_status_log (device_id, status) SELECT id, ? FROM devices WHERE id = ?');
       const prune = tx.prepare("DELETE FROM device_status_log WHERE device_id = ? AND timestamp < UNIX_TIMESTAMP() - ?");
       for (const [deviceId, status] of rows) {
-        await ins.run(deviceId, status);
+        await ins.run(status, deviceId);
         lastWritten.set(deviceId, status);
         await prune.run(deviceId, ageSec);
       }
