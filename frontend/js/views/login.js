@@ -455,8 +455,8 @@ function setupHandlers(config, isSetup) {
       showError(t("auth.error_phone_invalid"));
       return;
     }
-    if (password.length < 6) {
-      showError(t("auth.error_password_min_6"));
+    if (password.length < 8) {
+      showError(t("auth.error_password_min_8"));
       return;
     }
 

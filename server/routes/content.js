@@ -13,6 +13,7 @@ const { PLATFORM_ROLES, ELEVATED_ROLES } = require('../middleware/auth');
 // Phase 2.2b: workspace-aware access. Mirrors the pattern from devices.js.
 const { accessContext } = require('../lib/tenancy');
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { checkFields, text, orEmpty } = require('../lib/check-input');
 const { requirePermission } = require('../lib/permissions');
 // #73: the upload ingest (processing + insert) is now shared with the agency router.
 const { ingestUploadedFile, describeUploadedFile } = require('../lib/content-ingest');
@@ -214,9 +215,11 @@ router.post('/remote', checkRemoteUrl, asyncHandler(async (req, res) => {
     if (!url) return res.status(400).json({ error: 'url is required' });
     const urlErr = validateRemoteUrl(url);
     if (urlErr) return res.status(urlErr.status).json({ error: urlErr.error });
+    const problem = checkFields(req.body, { name: orEmpty(text()), mime_type: orEmpty(text(100)) });
+    if (problem) return res.status(400).json({ error: problem });
 
     const id = uuidv4();
-    const filename = name || url.split('/').pop()?.split('?')[0] || 'remote_content';
+    const filename = name || url.split('/').pop()?.split('?')[0].slice(0, 255) || 'remote_content';
     const mimeType = mime_type || (url.match(/\.(mp4|webm|mkv|avi|mov)/i) ? 'video/mp4' : 'image/jpeg');
 
     await db.prepare(`
@@ -244,6 +247,8 @@ router.post('/youtube', async (req, res) => {
     }
     const { url, name } = req.body;
     if (!url) return res.status(400).json({ error: 'url is required' });
+    const problem = checkFields(req.body, { url: text(2000), name: orEmpty(text()) });
+    if (problem) return res.status(400).json({ error: problem });
 
     // Extract YouTube video ID from various URL formats
     const videoId = extractYoutubeId(url);
@@ -341,6 +346,9 @@ router.put('/:id', asyncHandler(async (req, res) => {
   if (!content) return;
 
   const { filename, mime_type, remote_url, folder, folder_id } = req.body;
+  const problem = checkFields({ ...req.body, ...(typeof filename === 'string' && { filename: safeFilename(filename) }) },
+    { filename: text(), mime_type: text(100), folder: orEmpty(text()) }, content);
+  if (problem) return res.status(400).json({ error: problem });
   const updates = [];
   const values = [];
   if (filename !== undefined) { updates.push('filename = ?'); values.push(safeFilename(filename)); }

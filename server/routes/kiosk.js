@@ -6,6 +6,7 @@ const { PLATFORM_ROLES, ELEVATED_ROLES } = require('../middleware/auth');
 // Phase 2.2e: workspace-aware access. Same pattern as content/widgets/folders.
 const { accessContext } = require('../lib/tenancy');
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { checkFields, text, object, orEmpty } = require('../lib/check-input');
 const { requirePermission } = require('../lib/permissions');
 const { asyncHandler } = require('../lib/async-handler');
 const { toCsvRow } = require('../lib/csv');
@@ -267,6 +268,8 @@ router.post('/', asyncHandler(async (req, res) => {
   }
   const { name, config: pageConfig } = req.body;
   if (!name) return res.status(400).json({ error: 'name required' });
+  const problem = checkFields(req.body, { name: text(), config: orEmpty(object) });
+  if (problem) return res.status(400).json({ error: problem });
 
   const id = uuidv4();
   await db.prepare('INSERT INTO kiosk_pages (id, user_id, workspace_id, name, config) VALUES (?, ?, ?, ?, ?)')
@@ -281,6 +284,8 @@ router.put('/:id', asyncHandler(async (req, res) => {
   if (!page) return;
 
   const { name, config: pageConfig } = req.body;
+  const problem = checkFields(req.body, { name: orEmpty(text()), config: orEmpty(object) });
+  if (problem) return res.status(400).json({ error: problem });
   if (name) await db.prepare('UPDATE kiosk_pages SET name = ? WHERE id = ?').run(name, req.params.id);
   if (pageConfig) await db.prepare('UPDATE kiosk_pages SET config = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?')
     .run(JSON.stringify(pageConfig), req.params.id);

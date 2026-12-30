@@ -1,4 +1,4 @@
-import { api, saveUser } from "../api.js";
+import { api, request, saveUser } from "../api.js";
 import { showToast } from "../components/toast.js";
 import {
   getLanguage,
@@ -1618,9 +1618,8 @@ async function loadWhiteLabel() {
     .getElementById("saveWhiteLabelBtn")
     ?.addEventListener("click", async () => {
       try {
-        await fetch("/api/white-label", {
+        await request("/white-label", {
           method: "POST",
-          headers: { ...headers, "Content-Type": "application/json" },
           body: JSON.stringify({
             brand_name: document.getElementById("wlBrandName").value,
             logo_url: document.getElementById("wlLogoUrl").value,

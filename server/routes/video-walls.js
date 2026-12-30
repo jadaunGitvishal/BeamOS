@@ -10,6 +10,7 @@ const { assignDevice, assignDeviceTx } = require('../lib/schedule-overrides'); /
 // anymore; team_members is a vestigial table from the pre-workspace model).
 const { accessContext } = require('../lib/tenancy');
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { checkFields, text, whole, number, numberAbove0, oneOf, orEmpty, forNew } = require('../lib/check-input');
 const { requirePermission } = require('../lib/permissions');
 const { toCsvRow } = require('../lib/csv');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
@@ -169,6 +170,18 @@ router.get('/:id', requireWallRead, asyncHandler(async (req, res) => {
   res.json(await loadWallWithDevices(req.wall.id));
 }));
 
+// What a wall's columns take. sync_mode: the players know only 'leader'.
+const gap = number(0, 100000);
+const place = orEmpty(number(-1000000, 1000000));
+const WALL_RULES = {
+  name: text(),
+  grid_cols: whole(1, 100), grid_rows: whole(1, 100),
+  bezel_h_mm: gap, bezel_v_mm: gap,
+  screen_w_mm: numberAbove0(100000), screen_h_mm: numberAbove0(100000),
+  sync_mode: oneOf(['leader']),
+  player_x: place, player_y: place, player_width: place, player_height: place,
+};
+
 // Create wall. Phase 2.2l: stamps workspace_id; closes pre-existing leak
 // where playlist_id was accepted with NO cross-tenant check (caller could
 // embed a foreign workspace's playlist into a wall they create).
@@ -183,6 +196,8 @@ router.post('/', asyncHandler(async (req, res) => {
 
   const { name, grid_cols, grid_rows, bezel_h_mm, bezel_v_mm, playlist_id } = req.body;
   if (!name) return res.status(400).json({ error: 'name required' });
+  const problem = checkFields({ grid_cols, grid_rows, bezel_h_mm, bezel_v_mm, name }, forNew(WALL_RULES));
+  if (problem) return res.status(400).json({ error: problem });
 
   if (playlist_id) {
     const pl = await db.prepare('SELECT workspace_id FROM playlists WHERE id = ?').get(playlist_id);
@@ -209,6 +224,8 @@ router.post('/', asyncHandler(async (req, res) => {
 // were accepted without any cross-tenant check.
 router.put('/:id', requireWallWrite('walls.edit'), asyncHandler(async (req, res) => {
   const wall = req.wall;
+  const problem = checkFields(req.body, WALL_RULES, wall);
+  if (problem) return res.status(400).json({ error: problem });
 
   if (req.body.playlist_id) {
     const pl = await db.prepare('SELECT workspace_id FROM playlists WHERE id = ?').get(req.body.playlist_id);

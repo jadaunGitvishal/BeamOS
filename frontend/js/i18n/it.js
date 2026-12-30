@@ -51,7 +51,7 @@ export default {
   'auth.placeholder_email': 'tu@esempio.it',
   'auth.placeholder_password': '••••••••',
   'auth.placeholder_name': 'Il tuo nome',
-  'auth.placeholder_register_password': 'Almeno 6 caratteri',
+  'auth.placeholder_register_password': 'Almeno 8 caratteri',
   'auth.subtitle_setup': 'Crea il tuo account admin per iniziare',
   'auth.subtitle_signin': 'Accedi per gestire i tuoi schermi',
   'auth.trial_notice': 'I nuovi account ricevono una prova gratuita Pro di 14 giorni',
@@ -64,7 +64,7 @@ export default {
   'auth.terms': 'Termini di Servizio',
   'auth.privacy': 'Informativa sulla Privacy',
   'auth.error_email_password_required': 'Email e password richieste',
-  'auth.error_password_min_6': 'La password deve contenere almeno 6 caratteri',
+  'auth.error_password_min_8': 'La password deve contenere almeno 8 caratteri',
   'auth.error_login_failed': 'Accesso fallito',
   'auth.error_registration_failed': 'Registrazione fallita',
   'auth.error_paste_support_token': 'Incolla un token di supporto',
@@ -684,7 +684,6 @@ export default {
   'designer.prop.label': 'Etichetta',
   // Toasts
   'designer.toast.published': 'Pubblicato come widget! Assegnalo a una zona del layout.',
-  'designer.toast.publish_failed': 'Pubblicazione fallita',
   'designer.toast.export_failed': 'Esportazione fallita: {error}',
   'designer.toast.loaded': 'Progetto caricato',
   'designer.toast.invalid_file': 'Questo file non è un progetto BeamOS. Il progetto attuale non è stato modificato.',
@@ -1071,6 +1070,8 @@ export default {
 
     // Teams
   'team.title': 'Team',
+  'team.off_title': 'Team è disattivato',
+  'team.off_desc': 'Questa funzione è in fase di riprogettazione e tornerà in una versione successiva. I team esistenti vengono conservati.',
   'team.subtitle': 'Gestisci i team e l\'accesso condiviso',
   'team.help_tip': 'Crea dei team per condividere i dispositivi con altri utenti. I proprietari gestiscono il team, gli editor possono modificare contenuti/playlist, i visualizzatori possono solo monitorare.',
   'team.new_team': 'Nuovo Team',

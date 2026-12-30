@@ -9,6 +9,8 @@ const { asyncHandler } = require('../lib/async-handler');
 // everywhere, writable only by platform_admin.
 const { accessContext } = require('../lib/tenancy');
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { checkFields, text, whole, number, numberAbove0, oneOf, object, orEmpty, forNew } = require('../lib/check-input');
+const { FIT_MODES } = require('../lib/fit-mode');
 const { requirePermission } = require('../lib/permissions');
 const { toCsvRow } = require('../lib/csv');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
@@ -171,6 +173,25 @@ router.get('/:id', asyncHandler(async (req, res) => {
   res.json(layout);
 }));
 
+// What a layout's and a zone's columns take. Positions and sizes are percent of the screen.
+const LAYOUT_RULES = { name: orEmpty(text()), width: orEmpty(whole(1, 100000)), height: orEmpty(whole(1, 100000)) };
+const ZONE_RULES = {
+  name: text(),
+  x_percent: number(0, 100), y_percent: number(0, 100),
+  width_percent: numberAbove0(100), height_percent: numberAbove0(100),
+  z_index: whole(-1000000, 1000000), sort_order: whole(-1000000, 1000000),
+  zone_type: oneOf(['content', 'widget']), fit_mode: oneOf(FIT_MODES), background_color: orEmpty(text(20)),
+};
+// The first problem in a list of zones; `before` = the layout's stored zones.
+function zonesProblem(zones, before = []) {
+  const was = new Map(before.map((z) => [z.id, z]));
+  for (const [i, z] of zones.entries()) {
+    const problem = object(z) || checkFields(z, forNew(ZONE_RULES), was.get(z.id));
+    if (problem) return `zone ${i + 1}: ${problem}`;
+  }
+  return null;
+}
+
 // Create layout in the caller's current workspace.
 router.post('/', asyncHandler(async (req, res) => {
   if (!req.workspaceId) return res.status(403).json({ error: 'No workspace context. Switch to a workspace before creating layouts.' });
@@ -183,6 +204,8 @@ router.post('/', asyncHandler(async (req, res) => {
   }
   const { name, width, height, zones } = req.body;
   if (!name) return res.status(400).json({ error: 'name required' });
+  const problem = checkFields(req.body, LAYOUT_RULES) || (Array.isArray(zones) && zonesProblem(zones));
+  if (problem) return res.status(400).json({ error: problem });
 
   const id = uuidv4();
   await db.prepare('INSERT INTO layouts (id, user_id, workspace_id, name, width, height) VALUES (?, ?, ?, ?, ?, ?)')
@@ -214,6 +237,9 @@ router.put('/:id', asyncHandler(async (req, res) => {
   if (layout.is_template && !PLATFORM_ROLES.includes(req.user.role)) return res.status(403).json({ error: 'Cannot edit templates' });
 
   const { name, width, height, zones, use_zone_fit } = req.body;
+  const problem = checkFields(req.body, LAYOUT_RULES, layout)
+    || (Array.isArray(zones) && zonesProblem(zones, await db.prepare('SELECT * FROM layout_zones WHERE layout_id = ?').all(layout.id)));
+  if (problem) return res.status(400).json({ error: problem });
   const txn = db.transaction(async (tx) => {
     if (name) await tx.prepare('UPDATE layouts SET name = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?').run(name, req.params.id);
     if (width) await tx.prepare('UPDATE layouts SET width = ? WHERE id = ?').run(width, req.params.id);
@@ -270,6 +296,8 @@ router.post('/:id/zones', asyncHandler(async (req, res) => {
   if (!layout) return;
 
   const { name, x_percent, y_percent, width_percent, height_percent, z_index, zone_type, fit_mode, background_color } = req.body;
+  const problem = checkFields(req.body, forNew(ZONE_RULES));
+  if (problem) return res.status(400).json({ error: problem });
   const maxRow = await db.prepare('SELECT MAX(sort_order) as m FROM layout_zones WHERE layout_id = ?').get(req.params.id);
   const maxOrder = maxRow.m || 0;
 
@@ -293,6 +321,8 @@ router.put('/:id/zones/:zoneId', asyncHandler(async (req, res) => {
   if (!layout) return;
   const zone = await db.prepare('SELECT * FROM layout_zones WHERE id = ? AND layout_id = ?').get(req.params.zoneId, req.params.id);
   if (!zone) return res.status(404).json({ error: 'Zone not found' });
+  const problem = checkFields(req.body, ZONE_RULES, zone);
+  if (problem) return res.status(400).json({ error: problem });
 
   const fields = ['name', 'x_percent', 'y_percent', 'width_percent', 'height_percent', 'z_index', 'zone_type', 'fit_mode', 'background_color', 'sort_order'];
   const updates = [];
@@ -334,6 +364,8 @@ router.post('/:id/duplicate', asyncHandler(async (req, res) => {
   }
   const source = await checkLayoutRead(req, res);
   if (!source) return;
+  const problem = checkFields(req.body, { name: orEmpty(text()) });
+  if (problem) return res.status(400).json({ error: problem });
 
   const newId = uuidv4();
   const name = req.body.name || `${source.name} (Copy)`;

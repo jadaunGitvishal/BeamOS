@@ -1,4 +1,4 @@
-import { api } from "../api.js";
+import { api, request } from "../api.js";
 import {
   on,
   off,
@@ -1352,12 +1352,8 @@ async function setupPlaylistActions(device) {
     ?.addEventListener("click", async () => {
       const layoutId = document.getElementById("deviceLayoutSelect").value;
       try {
-        await fetch(`/api/layouts/device/${device.id}`, {
+        await request(`/layouts/device/${device.id}`, {
           method: "PUT",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${localStorage.getItem("token")}`,
-          },
           body: JSON.stringify({ layout_id: layoutId || null }),
         });
         showToast(
@@ -1595,9 +1591,8 @@ async function setupPlaylistActions(device) {
             } else if (selectedType === "kiosk") {
               // For kiosk pages, create a webpage widget pointing to the kiosk render URL
               const serverUrl = window.location.origin;
-              const wRes = await fetch("/api/widgets", {
+              const widget = await request("/widgets", {
                 method: "POST",
-                headers: { ...headers, "Content-Type": "application/json" },
                 body: JSON.stringify({
                   widget_type: "webpage",
                   name: t("device.assign.kiosk_widget_name", {
@@ -1610,7 +1605,6 @@ async function setupPlaylistActions(device) {
                   },
                 }),
               });
-              const widget = await wRes.json();
               await api.addAssignment(device.id, {
                 widget_id: widget.id,
                 duration_sec: 0,

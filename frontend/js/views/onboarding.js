@@ -1,3 +1,4 @@
+import { api } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { t } from '../i18n.js';
 
@@ -216,12 +217,11 @@ export function render(container) {
 
           if (pairedDeviceId) {
             try {
-              await fetch(`/api/assignments/device/${pairedDeviceId}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-                body: JSON.stringify({ content_id: content.id, duration_sec: 10 })
-              });
-            } catch {}
+              await api.addAssignment(pairedDeviceId, { content_id: content.id, duration_sec: 10 });
+            } catch (err) {
+              if (text) text.textContent = t('onboarding.toast.error_with_error', { error: err.message });
+              return;
+            }
           }
 
           showToast(t('onboarding.toast.content_assigned'), 'success');

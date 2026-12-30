@@ -1,17 +1,7 @@
-import { api } from '../api.js';
+import { api, request as API } from '../api.js';
 import { initialDate, dayToSave, dateForNoRepeat } from '../components/schedule-date.js';
 import { showToast } from '../components/toast.js';
 import { t } from '../i18n.js';
-
-const API = (url, opts = {}) => fetch('/api' + url, { headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}`, ...opts.headers }, ...opts }).then(r => r.json());
-// Like API() but a refusal (non-2xx) is thrown with the server's message, so a
-// refused save is not reported as saved.
-const APIChecked = (url, opts = {}) => fetch('/api' + url, { headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}`, ...opts.headers }, ...opts })
-  .then(async (r) => {
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) { const e = new Error(body.error || `HTTP ${r.status}`); e.code = body.code; throw e; }
-    return body;
-  });
 
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
 
@@ -23,9 +13,9 @@ export async function render(container) {
     api.getContent(),
     api.getGroups(),
     api.getPlaylists(),
-    API('/layouts'),
+    API('/layouts').catch((err) => { showToast(err.message, 'error'); return []; }),
   ]);
-  const layouts = (Array.isArray(layoutsRaw) ? layoutsRaw : []).filter(l => !l.is_template);
+  const layouts = layoutsRaw.filter(l => !l.is_template);
 
   const today = new Date();
   const weekStart = new Date(today);
@@ -178,7 +168,10 @@ export async function render(container) {
     if (!deviceId) return;
     updateWeekLabel();
 
-    const events = await API(`/schedules/week?date=${currentWeekStart.toISOString()}&device_id=${deviceId}`);
+    let events;
+    try {
+      events = await API(`/schedules/week?date=${currentWeekStart.toISOString()}&device_id=${deviceId}`);
+    } catch (err) { showToast(err.message, 'error'); return; }
 
     const cal = document.getElementById('calendar');
     let html = '<div style="background:var(--bg-secondary);border-bottom:1px solid var(--border)"></div>';
@@ -363,9 +356,9 @@ export async function render(container) {
 
     try {
       if (editingId) {
-        await APIChecked(`/schedules/${editingId}`, { method: 'PUT', body: JSON.stringify(data) });
+        await API(`/schedules/${editingId}`, { method: 'PUT', body: JSON.stringify(data) });
       } else {
-        await APIChecked('/schedules', { method: 'POST', body: JSON.stringify(data) });
+        await API('/schedules', { method: 'POST', body: JSON.stringify(data) });
       }
       document.getElementById('scheduleModal').style.display = 'none';
       showToast(t('schedule.toast.saved'), 'success');

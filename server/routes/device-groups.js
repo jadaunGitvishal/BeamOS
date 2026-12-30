@@ -6,6 +6,7 @@ const { PLATFORM_ROLES, ELEVATED_ROLES } = require('../middleware/auth');
 // Phase 2.2i: workspace-aware access. Same pattern as devices/content/widgets.
 const { accessContext } = require('../lib/tenancy');
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { checkFields, text, orEmpty } = require('../lib/check-input');
 // #public-api: operational fleet commands (reboot/shutdown/...) need the 'full' token
 // scope. No-op for JWT sessions; for tokens a read/write scope is rejected.
 const { requireScope } = require('../middleware/apiToken');
@@ -71,6 +72,8 @@ router.post('/', asyncHandler(async (req, res) => {
   }
   const { name, color } = req.body;
   if (!name) return res.status(400).json({ error: 'name required' });
+  const problem = checkFields(req.body, { name: text() });
+  if (problem) return res.status(400).json({ error: problem });
   if (color && !VALID_COLOR.test(color)) return res.status(400).json({ error: 'invalid color format, use #RRGGBB' });
   const id = uuidv4();
   await db.prepare('INSERT INTO device_groups (id, user_id, workspace_id, name, color) VALUES (?, ?, ?, ?, ?)')
@@ -81,6 +84,8 @@ router.post('/', asyncHandler(async (req, res) => {
 // Update group
 router.put('/:id', requireGroupWrite('groups.edit'), asyncHandler(async (req, res) => {
   const { name, color } = req.body;
+  const problem = checkFields(req.body, { name: orEmpty(text()) });
+  if (problem) return res.status(400).json({ error: problem });
   if (color && !VALID_COLOR.test(color)) return res.status(400).json({ error: 'invalid color format, use #RRGGBB' });
   if (name) await db.prepare('UPDATE device_groups SET name = ? WHERE id = ?').run(name, req.params.id);
   if (color) await db.prepare('UPDATE device_groups SET color = ? WHERE id = ?').run(color, req.params.id);

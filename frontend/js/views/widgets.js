@@ -1,8 +1,7 @@
+import { request as API } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { t } from '../i18n.js';
 import { hydrateAuthImages } from '../components/auth-image.js';
-
-const API = (url, opts = {}) => fetch('/api' + url, { headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}`, ...opts.headers }, ...opts }).then(r => r.json());
 
 // Widget type ids only — name + desc are looked up via t() so they switch
 // language with the rest of the UI.
@@ -585,7 +584,8 @@ export async function render(container) {
   };
 
   async function loadWidgets() {
-    const widgets = await API('/widgets');
+    let widgets;
+    try { widgets = await API('/widgets'); } catch (err) { showToast(err.message, 'error'); return; }
     const grid = document.getElementById('widgetGrid');
     if (!widgets.length) {
       grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1"><h3>${t('widget.empty_title')}</h3><p>${t('widget.empty_desc')}</p></div>`;

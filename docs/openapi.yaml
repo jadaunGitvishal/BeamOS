@@ -241,6 +241,7 @@ components:
           type: integer
         zone_type:
           type: string
+          enum: [content, widget]
         fit_mode:
           type: string
           description: contain | cover | fill
@@ -919,7 +920,7 @@ paths:
     put:
       tags: [devices]
       summary: Update a device
-      description: 'Requires scope: write.'
+      description: 'Requires scope: write. A field that is not listed here is refused with a 400.'
       x-required-scope: write
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -932,12 +933,12 @@ paths:
                 name: { type: string }
                 notes: { type: string }
                 timezone: { type: string }
-                orientation: { type: string }
+                orientation: { type: string, enum: [landscape, portrait, landscape-flipped, portrait-flipped] }
                 fit_mode:
                   type: string
                   enum: [contain, cover, fill]
                   description: Applied right away on an online display.
-                default_content_id: { type: string }
+                default_content_id: { type: [string, "null"], description: "Content of the display's own workspace, or content shared with every workspace." }
                 layout_id: { type: [string, "null"] }
       responses:
         '200':
@@ -1435,7 +1436,7 @@ paths:
                 start_time: { type: string }
                 end_time: { type: string }
                 timezone: { type: string }
-                recurrence: { type: string }
+                recurrence: { type: string, description: 'Repeat rule, e.g. FREQ=DAILY or FREQ=WEEKLY;BYDAY=MO,TU' }
                 recurrence_end: { type: string }
                 priority: { type: integer }
                 color: { type: string }
@@ -1550,7 +1551,7 @@ paths:
                 grid_rows: { type: integer }
                 bezel_h_mm: { type: number }
                 bezel_v_mm: { type: number }
-                sync_mode: { type: string }
+                sync_mode: { type: string, enum: [leader] }
                 leader_device_id: { type: string }
                 content_id: { type: string }
                 playlist_id: { type: string }

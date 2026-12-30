@@ -1,4 +1,4 @@
-import { api } from "../api.js";
+import { api, request as API } from "../api.js";
 import { showToast } from "../components/toast.js";
 import { esc, isPlatformAdmin } from "../utils.js";
 import { t } from "../i18n.js";
@@ -16,8 +16,6 @@ const headers = () => ({
   Authorization: `Bearer ${localStorage.getItem("token")}`,
   "Content-Type": "application/json",
 });
-const API = (url, opts = {}) =>
-  fetch("/api" + url, { headers: headers(), ...opts }).then((r) => r.json());
 
 // #14: the platform user-management dropdown manages users.role (the
 // PLATFORM-level role) only. Workspace roles are managed in the workspace

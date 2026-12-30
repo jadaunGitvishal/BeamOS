@@ -10,6 +10,7 @@ const { asyncHandler } = require('../lib/async-handler');
 // by read/write helpers gated on the playlist's workspace_id.
 const { accessContext } = require('../lib/tenancy');
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
+const { checkFields, text, orEmpty } = require('../lib/check-input');
 const { requirePermission } = require('../lib/permissions');
 const { toCsvRow } = require('../lib/csv');
 const { renderXlsx, renderPdf } = require('../lib/report-export');
@@ -312,6 +313,8 @@ router.post('/', asyncHandler(async (req, res) => {
     return res.status(403).json({ error: 'Read-only access' });
   }
   const { name, description } = req.body;
+  const problem = checkFields(req.body, { name: orEmpty(text()), description: orEmpty(text(16000)) });
+  if (problem) return res.status(400).json({ error: problem });
   if (!name || !name.trim()) return res.status(400).json({ error: 'name required' });
   const id = uuidv4();
   await db.prepare('INSERT INTO playlists (id, user_id, workspace_id, name, description) VALUES (?, ?, ?, ?, ?)')
@@ -345,6 +348,8 @@ router.get('/:id/preview-payload', requirePlaylistRead, asyncHandler(async (req,
 // Update playlist
 router.put('/:id', requirePlaylistWrite('playlists.edit'), asyncHandler(async (req, res) => {
   const { name, description } = req.body;
+  const problem = checkFields(req.body, { name: text(), description: orEmpty(text(16000)) });
+  if (problem) return res.status(400).json({ error: problem });
   const updates = [];
   const values = [];
   if (name !== undefined) {
@@ -354,7 +359,7 @@ router.put('/:id', requirePlaylistWrite('playlists.edit'), asyncHandler(async (r
   }
   if (description !== undefined) {
     updates.push('description = ?');
-    values.push(description.trim());
+    values.push((description || '').trim());
   }
   if (updates.length > 0) {
     updates.push("updated_at = UNIX_TIMESTAMP()");
