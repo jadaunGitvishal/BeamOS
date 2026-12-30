@@ -89,6 +89,16 @@ async function gone(t, { workspace }) {
   for (const f of t.files.content) assert.equal(there('content', f), !workspace, f);
   assert.equal(await rowsFor('device_usage_daily', 'device_id', t.device), 1, 'the billing rollup stays');
 }
+// The entry of a request is written after its answer, so the chain gets a moment to be complete.
+async function chainOk() {
+  let chain;
+  for (let i = 0; i < 100; i++) {
+    chain = await verifyChain(db);
+    if (chain.ok) return;
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+  }
+  assert.fail(JSON.stringify(chain.failures));
+}
 async function untouched(t) {
   for (const dir in t.files) for (const f of t.files[dir]) assert.equal(there(dir, f), true, f);
   for (const table of DEVICE_TABLES) assert.equal(await rowsFor(table, 'device_id', t.device), 1, table);
@@ -130,7 +140,7 @@ test('deleting a workspace, an organization or a user removes all of it and keep
     await gone(t, { workspace: true });
     if (url(t).includes('/users/')) for (const table of ['otp_codes', 'session_refusals']) assert.equal(await rowsFor(table, 'user_id', t.user.id), 0, table);
     assert.ok(Number((await db.prepare('SELECT COUNT(*) AS n FROM activity_log').get()).n) >= before);
-    assert.equal((await verifyChain(db)).ok, true);
+    await chainOk();
     await untouched(other);
   }
 });
