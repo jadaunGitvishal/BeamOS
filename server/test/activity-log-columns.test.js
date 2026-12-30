@@ -68,7 +68,8 @@ test.after(async () => {
   try { await cleanupUsers(app.db, [F.editor?.id, F.viewer?.id, F.owner?.id]); } finally { await app.stop(); }
 });
 
-// Sends the request and returns its row(s) for these actions, in id order.
+// Sends the request and returns its row(s) in the order of `actions`. Not in id order: rows
+// written without waiting for each other can land either way round.
 async function send(user, method, path, body, status, actions) {
   const sinceId = await maxAuditId(app.db);
   const r = await fetch(app.base + path, {
@@ -80,7 +81,7 @@ async function send(user, method, path, body, status, actions) {
   await waitForAuditRows(app.db, { sinceId, userId: user.id, actions });
   const rows = (await readAudit(app.db, 'id > ? AND user_id = ?', [sinceId, user.id])).filter((x) => actions.includes(x.action));
   assert.equal(rows.length, actions.length, 'one row per action');
-  return rows;
+  return actions.map((a) => rows.find((x) => x.action === a));
 }
 const cols = (r) => [r.device_id, r.workspace_id, r.organization_id, r.was_acting_as, r.acting_user_id, r.details];
 
