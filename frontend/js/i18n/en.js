@@ -813,6 +813,8 @@ export default {
     "Uploading and importing... This may take a moment for large files.",
   "settings.import.importing": "Importing...",
   "settings.import.complete": "Import complete: {imported}.",
+  "settings.import.incomplete": "Imported, but not everything: {imported}.",
+  "settings.import.not_imported": "Not imported:",
   "settings.import.pairing_codes_title": "Device Pairing Codes:",
   "settings.import.pairing_codes_hint":
     "Enter these codes on each device to re-link them. All assignments and schedules will be preserved.",
@@ -823,6 +825,7 @@ export default {
   "settings.toast.support_token_generated":
     "Support token generated (valid {hours}h)",
   "settings.toast.import_success": "Data imported successfully",
+  "settings.toast.import_incomplete": "Some data was not imported. See the list.",
   "settings.toast.name_required": "Name cannot be empty",
   "settings.toast.profile_saved": "Profile saved",
   "settings.toast.current_password_required": "Enter your current password",

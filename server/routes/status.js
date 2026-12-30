@@ -1,6 +1,6 @@
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
 const { loggable } = require('../lib/pii-fields');
-const { requirePermission } = require('../lib/permissions');
+const { requirePermission, canAdminWorkspace } = require('../lib/permissions');
 const express = require("express");
 const router = express.Router();
 const { db } = require("../db/database");
@@ -23,7 +23,8 @@ const appSettings = require("../lib/app-settings");
 const { asyncHandler } = require("../lib/async-handler");
 const { pick, open } = require("../lib/pii-read");
 const { applyWhiteLabel } = require("../lib/white-label");
-const { importedUseZoneFit } = require("../lib/fit-mode");
+const { importedUseZoneFit, FIT_MODES } = require("../lib/fit-mode");
+const { importReport, importedSnapshot, YOUTUBE_PICTURE, ORIENTATIONS, DATE } = require("../lib/import-helpers");
 const { AuditUnavailableError } = require("../services/activity");
 
 // Public status page
@@ -116,6 +117,24 @@ router.get("/backup", requireAuth, requirePlatformAdmin, asyncHandler(async (req
   });
 }));
 
+// Files with this revision or later hold everything the import below can restore. Older
+// files use the same format name; the import says what they don't hold.
+const EXPORT_REVISION = 3;
+
+// The folders of these content rows, with the folders they are in.
+async function exportFolders(content) {
+  const found = new Map();
+  let wanted = [...new Set(content.map((c) => c.folder_id).filter(Boolean))];
+  while (wanted.length) {
+    const rows = await db
+      .prepare(`SELECT id, parent_id, name, created_at FROM content_folders WHERE id IN (${wanted.map(() => "?").join(",")})`)
+      .all(...wanted);
+    for (const f of rows) found.set(f.id, f);
+    wanted = [...new Set(rows.map((f) => f.parent_id).filter((id) => id && !found.has(id)))];
+  }
+  return [...found.values()];
+}
+
 // User data export (own data only)
 router.get("/export", requireAuth, resolveTenancy, requirePermission("data.export"), asyncHandler(async (req, res) => {
   const userId = req.user.id;
@@ -133,17 +152,23 @@ router.get("/export", requireAuth, resolveTenancy, requirePermission("data.expor
 
   const devices = await db
     .prepare(
-      "SELECT id, name, status, ip_address, android_version, app_version, screen_width, screen_height, created_at FROM devices WHERE user_id = ?",
+      `SELECT id, name, status, ip_address, android_version, app_version, screen_width, screen_height, created_at,
+              playlist_id, layout_id, orientation, fit_mode, render_mode, timezone, notes, default_content_id,
+              installed_at, warranty_expiry_date, sort_order
+         FROM devices WHERE user_id = ?`,
     )
     .all(userId);
-  const deviceIds = devices.map((d) => d.id);
-  const devicePlaceholders = deviceIds.map(() => "?").join(",") || "'__none__'";
 
-  const content = await db
+  const content = (await db
     .prepare(
-      "SELECT id, filename, mime_type, file_size, duration_sec, remote_url, width, height, created_at FROM content WHERE user_id = ?",
+      "SELECT id, filename, mime_type, file_size, duration_sec, remote_url, width, height, folder, folder_id, thumbnail_path, created_at FROM content WHERE user_id = ?",
     )
-    .all(userId);
+    .all(userId)).map(({ thumbnail_path, ...c }) => ({
+    ...c,
+    // A picture on another server (YouTube). Pictures on this one are files in the ZIP.
+    thumbnail_url: /^https:\/\//.test(thumbnail_path || "") ? thumbnail_path : null,
+  }));
+  const folders = await exportFolders(content);
   const widgets = await db
     .prepare(
       "SELECT id, widget_type, name, config, created_at FROM widgets WHERE user_id = ?",
@@ -166,7 +191,7 @@ router.get("/export", requireAuth, resolveTenancy, requirePermission("data.expor
 
   const playlists = await db
     .prepare(
-      "SELECT id, name, description, is_auto_generated, created_at, updated_at FROM playlists WHERE user_id = ?",
+      "SELECT id, name, description, is_auto_generated, status, published_snapshot, created_at, updated_at FROM playlists WHERE user_id = ?",
     )
     .all(userId);
   const playlistIds = playlists.map((p) => p.id);
@@ -175,7 +200,16 @@ router.get("/export", requireAuth, resolveTenancy, requirePermission("data.expor
   const playlistItems = playlistIds.length
     ? await db
         .prepare(
-          `SELECT id, playlist_id, content_id, widget_id, sort_order, duration_sec FROM playlist_items WHERE playlist_id IN (${playlistPlaceholders})`,
+          `SELECT id, playlist_id, content_id, widget_id, zone_id, sort_order, duration_sec, muted FROM playlist_items WHERE playlist_id IN (${playlistPlaceholders})`,
+        )
+        .all(...playlistIds)
+    : [];
+  const playlistItemSchedules = playlistIds.length
+    ? await db
+        .prepare(
+          `SELECT s.playlist_item_id, s.active_days, s.start_time, s.end_time, s.start_date, s.end_date, s.sort_order
+             FROM playlist_item_schedules s JOIN playlist_items i ON i.id = s.playlist_item_id
+            WHERE i.playlist_id IN (${playlistPlaceholders}) ORDER BY s.playlist_item_id, s.sort_order`,
         )
         .all(...playlistIds)
     : [];
@@ -205,7 +239,7 @@ router.get("/export", requireAuth, resolveTenancy, requirePermission("data.expor
     .all(userId);
   const deviceGroups = await db
     .prepare(
-      "SELECT id, name, color, created_at FROM device_groups WHERE user_id = ?",
+      "SELECT id, name, color, playlist_id, created_at FROM device_groups WHERE user_id = ?",
     )
     .all(userId);
   const groupIds = deviceGroups.map((g) => g.id);
@@ -230,14 +264,11 @@ router.get("/export", requireAuth, resolveTenancy, requirePermission("data.expor
 
   const exportData = {
     format: "screentinker-export-v2",
+    revision: EXPORT_REVISION,
     exported_at: new Date().toISOString(),
     user,
-    devices: await Promise.all(devices.map(async (d) => {
-      const dev = await db
-        .prepare("SELECT playlist_id FROM devices WHERE id = ?")
-        .get(d.id);
-      return { ...d, playlist_id: dev?.playlist_id || null };
-    })),
+    devices,
+    content_folders: folders,
     content,
     widgets: widgets.map((w) => ({
       ...w,
@@ -247,6 +278,7 @@ router.get("/export", requireAuth, resolveTenancy, requirePermission("data.expor
     layout_zones: layoutZones,
     playlists,
     playlist_items: playlistItems,
+    playlist_item_schedules: playlistItemSchedules,
     schedules,
     video_walls: videoWalls,
     video_wall_devices: wallDevices,
@@ -435,6 +467,15 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
   }
 
   const isV2 = data.format === "screentinker-export-v2";
+  const report = importReport();
+  const lost = report.lost;
+  if (isV2 && !(data.revision >= EXPORT_REVISION)) {
+    const older = "the file is from an older version that did not save this";
+    if (data.devices?.length) lost("display settings (layout, orientation, fit, notes, default content, dates)", older, data.devices.length);
+    if (data.playlists?.length) lost("published versions of playlists (publish them again)", older, data.playlists.length);
+    if (data.playlist_items?.length) lost("zone, mute and time blocks of playlist items", older, data.playlist_items.length);
+    if (data.device_groups?.length) lost("playlists of groups", older, data.device_groups.length);
+  }
   const uuid = require("uuid");
   const stats = {
     devices: 0,
@@ -451,25 +492,70 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
   // Map old IDs to new IDs
   const idMap = {
     devices: {},
+    folders: {},
     content: {},
     widgets: {},
     layouts: {},
     zones: {},
     playlists: {},
+    items: {},
     groups: {},
     walls: {},
     kiosk: {},
   };
 
+  // The new ID of something the file points at; what isn't in the file is reported.
+  const mapped = (map, id, what) => {
+    if (!id) return null;
+    if (map[id]) return map[id];
+    lost(what, "it points at something that is not in the file");
+    return null;
+  };
+  const allowed = (value, list, otherwise, what) => {
+    if (value == null || value === "") return otherwise;
+    if (list.includes(value)) return value;
+    lost(what, "the value is not known");
+    return otherwise;
+  };
+  const dateOrNull = (value, what) => {
+    if (!value) return null;
+    if (DATE.test(value)) return value;
+    lost(what, "it is not a date");
+    return null;
+  };
+  // Widgets and kiosk pages name content by its address.
+  const remapMedia = (text, what) => text.replace(/\/api\/content\/([\w-]+)\/(file|thumbnail)/g, (m, id, kind) => {
+    const to = mapped(idMap.content, id, what);
+    return to ? `/api/content/${to}/${kind}` : m;
+  });
+
+  // The render mode needs the same permissions as PUT /api/devices/:id/render-mode.
+  const workspace = await db.prepare("SELECT * FROM workspaces WHERE id = ?").get(workspaceId);
+  const maySetRenderMode = can(req, "devices.control") && (await canAdminWorkspace(db, req.user, workspace, "devices.render_mode"));
+  const renderMode = (value) => {
+    const mode = allowed(value, ["legacy", "auto"], "legacy", "render mode of a display");
+    if (mode === "legacy" || maySetRenderMode) return mode;
+    lost("render mode of a display", "you may not change this");
+    return "legacy";
+  };
+
+  const copiedFiles = [];
   let whiteLabel = null;
   const importDb = db.transaction(async (tx) => {
-    // Import devices (as offline, unlinked - they'll need re-pairing)
+    // The shared layout templates are the same on every server and are not in the file.
+    for (const l of await tx.prepare("SELECT id FROM layouts WHERE is_template = 1 AND workspace_id IS NULL").all()) idMap.layouts[l.id] = l.id;
+    for (const z of await tx.prepare("SELECT z.id FROM layout_zones z JOIN layouts l ON l.id = z.layout_id WHERE l.is_template = 1 AND l.workspace_id IS NULL").all()) idMap.zones[z.id] = z.id;
+
+    // Import devices (as offline, unlinked - they'll need re-pairing). What they point at
+    // (layout, playlist, default content, wall) is set below, once it exists.
     for (const d of data.devices || []) {
       const newId = uuid.v4();
       idMap.devices[d.id] = newId;
       const pairingCode = String(Math.floor(100000 + Math.random() * 900000));
       await tx.prepare(
-        `INSERT INTO devices (id, user_id, workspace_id, name, pairing_code, status, screen_width, screen_height, created_at) VALUES (?, ?, ?, ?, ?, 'provisioning', ?, ?, ?)`,
+        `INSERT INTO devices (id, user_id, workspace_id, name, pairing_code, status, screen_width, screen_height, created_at,
+                              orientation, fit_mode, render_mode, timezone, notes, installed_at, warranty_expiry_date, sort_order)
+         VALUES (?, ?, ?, ?, ?, 'provisioning', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         newId,
         userId,
@@ -479,8 +565,33 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
         d.screen_width || null,
         d.screen_height || null,
         d.created_at || Math.floor(Date.now() / 1000),
+        allowed(d.orientation, ORIENTATIONS, "landscape", "orientation of a display"),
+        allowed(d.fit_mode, FIT_MODES, "contain", "fit of a display"),
+        renderMode(d.render_mode),
+        d.timezone || "UTC",
+        d.notes || null,
+        dateOrNull(d.installed_at, "installation date of a display"),
+        dateOrNull(d.warranty_expiry_date, "warranty date of a display"),
+        d.sort_order || 0,
       );
       stats.devices++;
+    }
+
+    // Import folders, the outer ones first
+    let folders = data.content_folders || [];
+    while (folders.length) {
+      const known = new Set(folders.map((f) => f.id));
+      const ready = folders.filter((f) => !known.has(f.parent_id));
+      if (!ready.length) { lost("folders", "they are inside each other", folders.length); break; }
+      for (const f of ready) {
+        const parentId = mapped(idMap.folders, f.parent_id, "place of a folder");
+        const newId = uuid.v4();
+        idMap.folders[f.id] = newId;
+        await tx.prepare(
+          "INSERT INTO content_folders (id, user_id, workspace_id, parent_id, name, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        ).run(newId, userId, workspaceId, parentId, f.name, f.created_at || Math.floor(Date.now() / 1000));
+      }
+      folders = folders.filter((f) => !ready.includes(f));
     }
 
     // Import content metadata + files from ZIP if available
@@ -496,10 +607,13 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
       if (files && files.length > 0) {
         for (const f of files) {
           const ext = path.extname(f.name);
-          const destName = `${newId}${ext}`;
+          // The picture gets its own name: a JPEG and its picture have the same ending.
+          const isThumbnail = f.name === c.original_thumbnail;
+          const destName = isThumbnail ? `thumb_${newId}${ext}` : `${newId}${ext}`;
           const destPath = path.join(config.contentDir, destName);
           try {
             fs.copyFileSync(f.path, destPath);
+            copiedFiles.push(destPath);
             // Match original filepath vs thumbnail
             if (c.original_filepath && f.name === c.original_filepath) {
               newFilepath = destName;
@@ -519,8 +633,15 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
         }
       }
 
+      if (!c.remote_url && !newFilepath) lost("media files", "they are not in the file: upload them again, or export with media files");
+      if (!newThumbnail && c.thumbnail_url) {
+        // Only the address this server makes itself for YouTube content.
+        if (YOUTUBE_PICTURE.test(c.thumbnail_url)) newThumbnail = c.thumbnail_url;
+        else lost("preview pictures", "their address is not accepted");
+      }
+
       await tx.prepare(
-        `INSERT INTO content (id, user_id, workspace_id, filename, filepath, mime_type, file_size, duration_sec, remote_url, thumbnail_path, width, height, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO content (id, user_id, workspace_id, filename, filepath, mime_type, file_size, duration_sec, remote_url, thumbnail_path, width, height, created_at, folder, folder_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         newId,
         userId,
@@ -535,6 +656,8 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
         c.width || null,
         c.height || null,
         c.created_at || Math.floor(Date.now() / 1000),
+        c.folder || null,
+        mapped(idMap.folders, c.folder_id, "folder of a content item"),
       );
       stats.content++;
     }
@@ -555,7 +678,7 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
         workspaceId,
         w.widget_type,
         w.name,
-        config,
+        remapMedia(config, "media in a widget"),
         w.created_at || Math.floor(Date.now() / 1000),
       );
       stats.widgets++;
@@ -581,7 +704,7 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
     }
     for (const z of data.layout_zones || []) {
       const newLayoutId = idMap.layouts[z.layout_id];
-      if (!newLayoutId) continue;
+      if (!newLayoutId) { lost("layout zones", "their layout is not in the file"); continue; }
       const newId = uuid.v4();
       idMap.zones[z.id] = newId;
       await tx.prepare(
@@ -623,32 +746,78 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
       }
       for (const pi of data.playlist_items || []) {
         const playlistId = idMap.playlists[pi.playlist_id];
-        if (!playlistId) continue;
         const contentId = pi.content_id ? idMap.content[pi.content_id] : null;
         const widgetId = pi.widget_id ? idMap.widgets[pi.widget_id] : null;
-        if (!contentId && !widgetId) continue;
-        await tx.prepare(
-          "INSERT INTO playlist_items (playlist_id, content_id, widget_id, sort_order, duration_sec) VALUES (?, ?, ?, ?, ?)",
+        if (!playlistId || (!contentId && !widgetId)) {
+          lost("playlist items", "their playlist, content or widget is not in the file");
+          continue;
+        }
+        const added = await tx.prepare(
+          "INSERT INTO playlist_items (playlist_id, content_id, widget_id, zone_id, sort_order, duration_sec, muted) VALUES (?, ?, ?, ?, ?, ?, ?)",
         ).run(
           playlistId,
-          contentId,
-          widgetId,
+          contentId || null,
+          widgetId || null,
+          mapped(idMap.zones, pi.zone_id, "zone of a playlist item"),
           pi.sort_order || 0,
           pi.duration_sec || 10,
+          pi.muted ? 1 : 0,
         );
+        idMap.items[pi.id] = added.lastInsertRowid;
       }
-      // Set device playlist_id references
+      for (const b of data.playlist_item_schedules || []) {
+        const itemId = idMap.items[b.playlist_item_id];
+        if (!itemId) { lost("time blocks of playlist items", "their item was not imported"); continue; }
+        await tx.prepare(
+          "INSERT INTO playlist_item_schedules (id, playlist_item_id, active_days, start_time, end_time, start_date, end_date, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ).run(uuid.v4(), itemId, b.active_days, b.start_time, b.end_time, b.start_date || null, b.end_date || null, b.sort_order || 0);
+      }
+      // What displays play is the published version: made again from the imported content.
+      for (const p of data.playlists || []) {
+        if (!p.published_snapshot) continue;
+        const snapshot = await importedSnapshot(tx, p.published_snapshot, idMap, lost);
+        if (!snapshot) continue;
+        await tx.prepare("UPDATE playlists SET published_snapshot = ?, status = ? WHERE id = ?")
+          .run(JSON.stringify(snapshot.items), p.status === "published" && snapshot.complete ? "published" : "draft", idMap.playlists[p.id]);
+      }
+      // What the displays point at
       for (const d of data.devices || []) {
-        if (d.playlist_id && idMap.playlists[d.playlist_id]) {
-          await tx.prepare("UPDATE devices SET playlist_id = ? WHERE id = ?").run(
-            idMap.playlists[d.playlist_id],
-            idMap.devices[d.id],
-          );
-        }
+        await tx.prepare("UPDATE devices SET playlist_id = ?, layout_id = ?, default_content_id = ? WHERE id = ?").run(
+          mapped(idMap.playlists, d.playlist_id, "playlist of a display"),
+          mapped(idMap.layouts, d.layout_id, "layout of a display"),
+          mapped(idMap.content, d.default_content_id, "default content of a display"),
+          idMap.devices[d.id],
+        );
       }
     } else {
       // v1: defer playlist creation to after the transaction so we can async-probe videos
       // Just stash the mapping for now; actual insertion happens below after importDb()
+    }
+
+    // Import device groups (before the schedules: a schedule can belong to a group)
+    for (const g of data.device_groups || []) {
+      const newId = uuid.v4();
+      idMap.groups[g.id] = newId;
+      await tx.prepare(
+        `INSERT INTO device_groups (id, user_id, workspace_id, name, color, playlist_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        newId,
+        userId,
+        workspaceId,
+        g.name,
+        g.color || "#3B82F6",
+        mapped(idMap.playlists, g.playlist_id, "playlist of a group"),
+        g.created_at || Math.floor(Date.now() / 1000),
+      );
+      stats.device_groups++;
+    }
+    for (const gm of data.device_group_members || []) {
+      const groupId = idMap.groups[gm.group_id];
+      const devId = idMap.devices[gm.device_id];
+      if (!groupId || !devId) { lost("displays of groups", "the display or the group is not in the file"); continue; }
+      await tx.prepare(
+        `INSERT IGNORE INTO device_group_members (group_id, device_id) VALUES (?, ?)`,
+      ).run(groupId, devId);
     }
 
     // Import schedules
@@ -656,23 +825,29 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
       const devId = s.device_id ? idMap.devices[s.device_id] || null : null;
       const grpId = s.group_id ? idMap.groups[s.group_id] || null : null;
       // Must have either a mapped device or group target
-      if (!devId && !grpId) continue;
+      if (!devId && !grpId) { lost("schedules", "their display or group is not in the file"); continue; }
+      const target = {
+        content: mapped(idMap.content, s.content_id, "content of a schedule"),
+        widget: mapped(idMap.widgets, s.widget_id, "widget of a schedule"),
+        layout: mapped(idMap.layouts, s.layout_id, "layout of a schedule"),
+        playlist: mapped(idMap.playlists, s.playlist_id, "playlist of a schedule"),
+      };
+      const hadTarget = s.content_id || s.widget_id || s.layout_id || s.playlist_id;
+      if (hadTarget && !Object.values(target).some(Boolean)) { lost("schedules", "what they play is not in the file"); continue; }
       const newId = uuid.v4();
-      const playlistId = s.playlist_id
-        ? idMap.playlists[s.playlist_id] || null
-        : null;
       await tx.prepare(
-        `INSERT INTO schedules (id, user_id, device_id, group_id, zone_id, content_id, widget_id, layout_id, playlist_id, title, start_time, end_time, timezone, recurrence, recurrence_end, priority, enabled, color, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO schedules (id, user_id, workspace_id, device_id, group_id, zone_id, content_id, widget_id, layout_id, playlist_id, title, start_time, end_time, timezone, recurrence, recurrence_end, priority, enabled, color, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         newId,
         userId,
+        workspaceId,
         devId,
         grpId,
-        s.zone_id ? idMap.zones[s.zone_id] || null : null,
-        s.content_id ? idMap.content[s.content_id] || null : null,
-        s.widget_id ? idMap.widgets[s.widget_id] || null : null,
-        s.layout_id ? idMap.layouts[s.layout_id] || null : null,
-        playlistId,
+        mapped(idMap.zones, s.zone_id, "zone of a schedule"),
+        target.content,
+        target.widget,
+        target.layout,
+        target.playlist,
         s.title || "",
         s.start_time,
         s.end_time,
@@ -692,10 +867,13 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
       const newId = uuid.v4();
       idMap.walls[w.id] = newId;
       await tx.prepare(
-        `INSERT INTO video_walls (id, user_id, name, grid_cols, grid_rows, bezel_h_mm, bezel_v_mm, screen_w_mm, screen_h_mm, sync_mode, content_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO video_walls (id, user_id, workspace_id, name, grid_cols, grid_rows, bezel_h_mm, bezel_v_mm, screen_w_mm, screen_h_mm, sync_mode, content_id, created_at,
+                                  playlist_id, leader_device_id, player_x, player_y, player_width, player_height)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         newId,
         userId,
+        workspaceId,
         w.name,
         w.grid_cols,
         w.grid_rows,
@@ -704,18 +882,26 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
         w.screen_w_mm || 400,
         w.screen_h_mm || 225,
         w.sync_mode || "leader",
-        w.content_id ? idMap.content[w.content_id] || null : null,
+        mapped(idMap.content, w.content_id, "content of a video wall"),
         w.created_at || Math.floor(Date.now() / 1000),
+        mapped(idMap.playlists, w.playlist_id, "playlist of a video wall"),
+        mapped(idMap.devices, w.leader_device_id, "main display of a video wall"),
+        w.player_x ?? null,
+        w.player_y ?? null,
+        w.player_width ?? null,
+        w.player_height ?? null,
       );
       stats.video_walls++;
     }
     for (const wd of data.video_wall_devices || []) {
       const wallId = idMap.walls[wd.wall_id];
       const devId = idMap.devices[wd.device_id];
-      if (!wallId || !devId) continue;
+      if (!wallId || !devId) { lost("displays of video walls", "the display or the wall is not in the file"); continue; }
       await tx.prepare(
-        `INSERT INTO video_wall_devices (wall_id, device_id, grid_col, grid_row, rotation) VALUES (?, ?, ?, ?, ?)`,
-      ).run(wallId, devId, wd.grid_col, wd.grid_row, wd.rotation || 0);
+        `INSERT INTO video_wall_devices (wall_id, device_id, grid_col, grid_row, rotation, canvas_x, canvas_y, canvas_width, canvas_height) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(wallId, devId, wd.grid_col, wd.grid_row, wd.rotation || 0,
+        wd.canvas_x ?? null, wd.canvas_y ?? null, wd.canvas_width ?? null, wd.canvas_height ?? null);
+      await tx.prepare("UPDATE devices SET wall_id = ? WHERE id = ?").run(wallId, devId);
     }
 
     // Import kiosk pages
@@ -733,35 +919,10 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
         userId,
         workspaceId,
         k.name,
-        config,
+        remapMedia(config, "media in a kiosk page"),
         k.created_at || Math.floor(Date.now() / 1000),
       );
       stats.kiosk_pages++;
-    }
-
-    // Import device groups
-    for (const g of data.device_groups || []) {
-      const newId = uuid.v4();
-      idMap.groups[g.id] = newId;
-      await tx.prepare(
-        `INSERT INTO device_groups (id, user_id, workspace_id, name, color, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-      ).run(
-        newId,
-        userId,
-        workspaceId,
-        g.name,
-        g.color || "#3B82F6",
-        g.created_at || Math.floor(Date.now() / 1000),
-      );
-      stats.device_groups++;
-    }
-    for (const gm of data.device_group_members || []) {
-      const groupId = idMap.groups[gm.group_id];
-      const devId = idMap.devices[gm.device_id];
-      if (!groupId || !devId) continue;
-      await tx.prepare(
-        `INSERT IGNORE INTO device_group_members (group_id, device_id) VALUES (?, ?)`,
-      ).run(groupId, devId);
     }
 
     // Import alert configs
@@ -772,10 +933,11 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
           ? a.config
           : JSON.stringify(a.config || {});
       await tx.prepare(
-        `INSERT INTO alert_configs (id, user_id, alert_type, enabled, config, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO alert_configs (id, user_id, workspace_id, alert_type, enabled, config, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         newId,
         userId,
+        workspaceId,
         a.alert_type,
         a.enabled !== undefined ? a.enabled : 1,
         config,
@@ -792,8 +954,10 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
     }
   });
 
+  let imported = false;
   try {
     await importDb();
+    imported = true;
 
     // v1: convert assignments to per-device playlists AFTER transaction (content files now on disk)
     if (!isV2 && data.assignments?.length) {
@@ -844,7 +1008,7 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
         assignmentsByDevice,
       )) {
         const devId = idMap.devices[oldDevId];
-        if (!devId) continue;
+        if (!devId) { lost("playlist items", "their display is not in the file", assignments.length); continue; }
         const devName =
           (data.devices || []).find((d) => d.id === oldDevId)?.name ||
           "Display";
@@ -854,7 +1018,7 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
         for (const a of assignments) {
           const contentId = a.content_id ? idMap.content[a.content_id] : null;
           const widgetId = a.widget_id ? idMap.widgets[a.widget_id] : null;
-          if (!contentId && !widgetId) continue;
+          if (!contentId && !widgetId) { lost("playlist items", "their content or widget is not in the file"); continue; }
           let duration = a.duration_sec || 10;
           if (contentId) {
             const probed = await probeImportedContent(contentId);
@@ -863,8 +1027,10 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
           items.push({
             contentId,
             widgetId,
+            zoneId: mapped(idMap.zones, a.zone_id, "zone of a playlist item"),
             sort_order: a.sort_order || 0,
             duration,
+            muted: a.muted ? 1 : 0,
           });
         }
 
@@ -879,13 +1045,15 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
         );
         for (const item of items) {
           await db.prepare(
-            "INSERT INTO playlist_items (playlist_id, content_id, widget_id, sort_order, duration_sec) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO playlist_items (playlist_id, content_id, widget_id, zone_id, sort_order, duration_sec, muted) VALUES (?, ?, ?, ?, ?, ?, ?)",
           ).run(
             playlistId,
-            item.contentId,
-            item.widgetId,
+            item.contentId || null,
+            item.widgetId || null,
+            item.zoneId,
             item.sort_order,
             item.duration,
+            item.muted,
           );
         }
         await db.prepare("UPDATE devices SET playlist_id = ? WHERE id = ?").run(
@@ -908,12 +1076,16 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
     )).filter(Boolean);
 
     const skipped = whiteLabel ? whiteLabel.skipped : [];
+    for (const s of skipped) lost(s, "you may not change this");
+    const notImported = report.list();
     res.json({
-      success: true,
-      message: "Import complete",
+      // true only when everything in the file was imported
+      success: notImported.length === 0,
+      message: notImported.length ? "Import finished, but some data was not imported" : "Import complete",
       stats,
       device_pairings: devicePairings,
       skipped,
+      not_imported: notImported,
       notes: [
         ...(skipped.length
           ? [`Not imported (needs ${skipped.includes("white_label") ? "workspace admin or workspace.settings" : "platform admin"}): ${skipped.join(", ")}.`]
@@ -921,11 +1093,13 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
         "Devices need to be re-paired. Use the pairing codes below or re-pair from the Displays page.",
         stats.files_restored
           ? `${stats.files_restored} content files restored from export.`
-          : "File-based content needs to be re-uploaded. Remote URL content works immediately.",
+          : null,
         "All IDs have been regenerated to avoid conflicts.",
-      ],
+      ].filter(Boolean),
     });
   } catch (err) {
+    // Nothing was saved in the database: take the copied files away again.
+    if (!imported) for (const f of copiedFiles) fs.rmSync(f, { force: true });
     if (err instanceof AuditUnavailableError) {
       return res.status(503).json({ error: err.message, code: err.code });
     }
