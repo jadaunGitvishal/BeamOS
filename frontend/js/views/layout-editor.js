@@ -81,7 +81,9 @@ async function renderList(container) {
         const name = btn.dataset.layoutName;
         if (!confirm(t('layout.confirm_delete', { name }))) return;
         try {
-          await API(`/layouts/${btn.dataset.deleteLayout}`, { method: 'DELETE' });
+          const deleted = await withScheduleConfirm('layout.confirm_delete_schedules', (n) =>
+            API(`/layouts/${btn.dataset.deleteLayout}${n ? `?confirmed_schedules=${n}` : ''}`, { method: 'DELETE' }));
+          if (!deleted) return;
           showToast(t('layout.toast.deleted'));
           renderList(container);
         } catch (err) {
@@ -410,23 +412,12 @@ async function renderEditor(container, layoutId) {
   document.getElementById('saveLayoutBtn').onclick = async () => {
     try {
       // One update with the full set of zones: the server changes the zones that stay (by
-      // their id), adds new ones and deletes the others. Schedules of a deleted zone are
-      // deleted with it, so the server first asks for a confirmation of their number.
-      const save = (confirmed) => API(`/layouts/${layoutId}`, {
+      // their id), adds new ones and deletes the others.
+      const updated = await withScheduleConfirm('layout.confirm_zone_schedules', (n) => API(`/layouts/${layoutId}`, {
         method: 'PUT',
-        body: JSON.stringify({ zones, ...confirmed, ...(document.getElementById('applyZoneFit').checked ? { use_zone_fit: true } : {}) }),
-      });
-      let updated, confirmed;
-      while (!updated) {
-        try {
-          updated = await save(confirmed);
-        } catch (err) {
-          if (err.code !== 'ZONES_HAVE_SCHEDULES') throw err;
-          const n = err.answer.schedules;
-          if (!confirm(tn('layout.confirm_zone_schedules', n))) return;
-          confirmed = { confirmed_schedules: n };
-        }
-      }
+        body: JSON.stringify({ zones, ...(n ? { confirmed_schedules: n } : {}), ...(document.getElementById('applyZoneFit').checked ? { use_zone_fit: true } : {}) }),
+      }));
+      if (!updated) return;
       layout = updated;
       document.getElementById('applyZoneFit').checked = false;
       zones = layout.zones || [];
@@ -440,6 +431,22 @@ async function renderEditor(container, layoutId) {
   };
 
   renderZones();
+}
+
+// Schedules of a deleted zone are deleted with it, so the server first asks for a
+// confirmation of their number. Sends the request again with that number once the user
+// agrees; answers null, with nothing changed, when they don't.
+async function withScheduleConfirm(question, send) {
+  let confirmed;
+  for (;;) {
+    try {
+      return await send(confirmed);
+    } catch (err) {
+      if (err.code !== 'ZONES_HAVE_SCHEDULES') throw err;
+      confirmed = err.answer.schedules;
+      if (!confirm(tn(question, confirmed))) return null;
+    }
+  }
 }
 
 export function cleanup() {}

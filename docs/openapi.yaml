@@ -1072,7 +1072,9 @@ paths:
       x-required-scope: write
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: confirmed_schedules, in: query, description: How many schedules of its zones may be deleted with it, schema: { type: integer } }
       responses:
+        '409': { description: 'code ZONES_HAVE_SCHEDULES: zones of the layout still have schedules (their number is in schedules). Nothing was deleted.' }
         '200': { description: '{ success }.' }
   /layouts/{id}/zones:
     post:

@@ -114,6 +114,33 @@ test('layout editor: removing a zone with schedules is saved only after a confir
   assert.deepEqual(sent[2].zones, []);
 });
 
+test('layouts: a layout whose zones have schedules is deleted only after a confirmation', async () => {
+  const { fetch, confirm } = globalThis;
+  answers['/api/layouts'] = [200, [{ id: 'l1', name: 'L', zones: [], zone_count: 1, is_template: 0 }]];
+  await open('layout-editor', '#/layouts');
+  const sent = [];
+  const asked = [];
+  globalThis.fetch = async (url, options = {}) => {
+    if (options.method !== 'DELETE') return fetch(url, options);
+    sent.push(url);
+    const [code, answer] = url.endsWith('?confirmed_schedules=3') ? [200, { success: true }] : [409, { error: 'x', code: 'ZONES_HAVE_SCHEDULES', schedules: 3 }];
+    return { ok: code < 400, status: code, statusText: '', json: async () => answer };
+  };
+  try {
+    for (const agree of [false, true]) {
+      globalThis.confirm = (question) => { asked.push(question); return agree || !/^3 schedules/.test(question); };
+      document.querySelector('[data-delete-layout="l1"]').click();
+      await settle();
+      assert.deepEqual(toasts('error'), []);
+      assert.equal(document.querySelectorAll('#toastContainer .toast').length, agree ? 1 : 0);
+    }
+  } finally {
+    Object.assign(globalThis, { fetch, confirm });
+  }
+  assert.match(asked[1], /^3 schedules use a zone of this layout/);
+  assert.deepEqual(sent, ['/api/layouts/l1', '/api/layouts/l1', '/api/layouts/l1?confirmed_schedules=3']);
+});
+
 test('teams: the page says that Teams is switched off', async () => {
   answers['/api/teams'] = [503, { error: 'Teams temporarily unavailable' }];
   await open('teams', '#/teams');

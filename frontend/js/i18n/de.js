@@ -1027,6 +1027,8 @@ export default {
   'layout.zone_count_one': '1 Zone',
   'layout.zone_count_other': '{n} Zonen',
   'layout.confirm_delete': 'Layout „{name}" löschen? Dies kann nicht rückgängig gemacht werden.',
+  'layout.confirm_delete_schedules_one': '1 Zeitplan verwendet eine Zone dieses Layouts und wird ebenfalls gelöscht. Layout löschen?',
+  'layout.confirm_delete_schedules_other': '{n} Zeitpläne verwenden eine Zone dieses Layouts und werden ebenfalls gelöscht. Layout löschen?',
   'layout.confirm_zone_schedules_one': '1 Zeitplan verwendet eine Zone, die du entfernt hast. Beim Speichern wird er ebenfalls gelöscht. Layout speichern?',
   'layout.confirm_zone_schedules_other': '{n} Zeitpläne verwenden eine Zone, die du entfernt hast. Beim Speichern werden sie ebenfalls gelöscht. Layout speichern?',
   'layout.toast.deleted': 'Layout gelöscht',

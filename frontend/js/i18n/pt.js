@@ -1027,6 +1027,8 @@ export default {
   'layout.zone_count_one': '1 zona',
   'layout.zone_count_other': '{n} zonas',
   'layout.confirm_delete': 'Excluir o layout "{name}"? Isso não pode ser desfeito.',
+  'layout.confirm_delete_schedules_one': '1 agendamento usa uma zona deste layout e também será excluído. Excluir o layout?',
+  'layout.confirm_delete_schedules_other': '{n} agendamentos usam uma zona deste layout e também serão excluídos. Excluir o layout?',
   'layout.confirm_zone_schedules_one': '1 agendamento usa uma zona que você removeu. Se salvar, ele também será excluído. Salvar o layout?',
   'layout.confirm_zone_schedules_other': '{n} agendamentos usam uma zona que você removeu. Se salvar, eles também serão excluídos. Salvar o layout?',
   'layout.toast.deleted': 'Layout excluído',

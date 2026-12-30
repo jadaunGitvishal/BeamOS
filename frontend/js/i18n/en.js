@@ -1573,6 +1573,8 @@ export default {
   "layout.zone_count_one": "1 zone",
   "layout.zone_count_other": "{n} zones",
   "layout.confirm_delete": 'Delete layout "{name}"? This cannot be undone.',
+  "layout.confirm_delete_schedules_one": "1 schedule uses a zone of this layout and will be deleted too. Delete the layout?",
+  "layout.confirm_delete_schedules_other": "{n} schedules use a zone of this layout and will be deleted too. Delete the layout?",
   "layout.confirm_zone_schedules_one": "1 schedule uses a zone that you removed. If you save, it is deleted too. Save the layout?",
   "layout.confirm_zone_schedules_other": "{n} schedules use a zone that you removed. If you save, they are deleted too. Save the layout?",
   "layout.toast.deleted": "Layout deleted",
