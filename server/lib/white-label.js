@@ -128,6 +128,7 @@ async function applyWhiteLabel(h, req, input, { mode = 'update' } = {}) {
     details: `${mode === 'import' ? 'import' : 'update'}; fields: ${changed.join(', ') || '(defaults)'}${skipped.length ? `; skipped: ${skipped.join(', ')}` : ''}`,
     ipAddress: getClientIp(req),
     workspaceId,
+    actingAs: req.actingAs,
   });
   return { applied: true, changed, skipped };
 }

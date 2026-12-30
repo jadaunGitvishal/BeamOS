@@ -367,6 +367,7 @@ router.delete(
       null,
       getClientIp(req),
       null,
+      org.id,
     );
 
     res.json({ success: true });
@@ -785,6 +786,7 @@ router.delete(
       null,
       getClientIp(req),
       null,
+      org.id,
     );
     res.json({ success: true, workspaces_unassigned: unassigned });
   }),

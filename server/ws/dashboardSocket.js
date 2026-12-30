@@ -20,16 +20,16 @@ const { auditOrWarn, getSocketClientIp } = require('../services/activity');
 
 // Permission gate for inbound socket commands. Read tier = workspace_viewer+;
 // write tier = workspace_editor+. Platform_admin and org_owner/admin always
-// pass via actingAs.
+// pass via actingAs. Returns the access context, or null when refused.
 async function canActOnDevice(socket, deviceId, tier /* 'read' | 'write' */) {
   const device = await db.prepare('SELECT workspace_id FROM devices WHERE id = ?').get(deviceId);
-  if (!device || !device.workspace_id) return false;
+  if (!device || !device.workspace_id) return null;
   const ws = await db.prepare('SELECT * FROM workspaces WHERE id = ?').get(device.workspace_id);
-  if (!ws) return false;
+  if (!ws) return null;
   const ctx = await accessContext(socket.userId, socket.userRole, ws);
-  if (!ctx) return false;
+  if (!ctx) return null;
   // read: anyone in the workspace. write: Ref 7, the devices.control permission.
-  return tier === 'read' || can(ctx, 'devices.control');
+  return tier === 'read' || can(ctx, 'devices.control') ? ctx : null;
 }
 
 module.exports = function setupDashboardSocket(io) {
@@ -121,7 +121,8 @@ module.exports = function setupDashboardSocket(io) {
 
     socket.on('dashboard:device-command', async (data, ack) => {
       const { device_id, type, payload } = data;
-      if (!await canActOnDevice(socket, device_id, 'write')) {
+      const access = await canActOnDevice(socket, device_id, 'write');
+      if (!access) {
         if (typeof ack === 'function') ack({ delivered: false, reason: 'forbidden' });
         return;
       }
@@ -144,7 +145,7 @@ module.exports = function setupDashboardSocket(io) {
       const audit = (delivered, queued) => auditOrWarn({
         userId: socket.userId, action: 'device_command_sent',
         details: `type: ${type}, via: socket, delivered: ${delivered}, queued: ${queued}`,
-        target: device_id, deviceId: device_id, ipAddress: getSocketClientIp(socket),
+        target: device_id, deviceId: device_id, ipAddress: getSocketClientIp(socket), actingAs: access.actingAs,
       });
       const room = deviceNs.adapter.rooms.get(device_id);
       if (room && room.size > 0) {

@@ -161,6 +161,8 @@ router.post(
       null,
       getClientIp(req),
       req.workspaceId,
+      null,
+      req.actingAs,
     );
 
     const row = await db.prepare(`${simSelect()} WHERE s.id = ?`).get(id);
@@ -247,6 +249,8 @@ router.patch(
         newAssignedDeviceId || null,
         getClientIp(req),
         req.workspaceId,
+        null,
+        req.actingAs,
       );
     }
 

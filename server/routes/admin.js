@@ -405,6 +405,7 @@ router.delete("/workspaces/:id", requirePlatformAdmin, asyncHandler(async (req, 
     null,
     getClientIp(req),
     null,
+    ws.organization_id,
   );
   res.json({ deleted: true, id: ws.id });
 }));

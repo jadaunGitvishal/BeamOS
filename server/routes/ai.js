@@ -208,7 +208,7 @@ router.put('/settings', asyncHandler(async (req, res) => {
       model=VALUES(model), image_base_url=VALUES(image_base_url), image_model=VALUES(image_model),
       image_provider=VALUES(image_provider), image_api_key_enc=VALUES(image_api_key_enc), updated_at=VALUES(updated_at)
   `).run(req.workspaceId, base_url || null, api_key_enc, model || null, image_base_url || null, image_model || null, image_provider, image_api_key_enc);
-  logActivity(req.user.id, 'ai_settings_update', `endpoint: ${base_url || '(none)'} model: ${model || '(none)'}`, null, getClientIp(req), req.workspaceId);
+  logActivity(req.user.id, 'ai_settings_update', `endpoint: ${base_url || '(none)'} model: ${model || '(none)'}`, null, getClientIp(req), req.workspaceId, null, req.actingAs);
   res.json({
     ok: true,
     key_removed: !!(existing && existing.api_key_enc && !api_key_enc),
@@ -310,7 +310,7 @@ router.post('/generate-design', asyncHandler(async (req, res) => {
   design.elements.forEach((e) => { delete e.image_prompt; delete e._failed; });
   delete design.background_prompt;
 
-  logActivity(req.user.id, 'ai_generate_design', `prompt: ${prompt.slice(0, 80)}${imagesAvailable ? ' (+images)' : ''}`, null, getClientIp(req), req.workspaceId);
+  logActivity(req.user.id, 'ai_generate_design', `prompt: ${prompt.slice(0, 80)}${imagesAvailable ? ' (+images)' : ''}`, null, getClientIp(req), req.workspaceId, null, req.actingAs);
   res.json(design);
 }));
 

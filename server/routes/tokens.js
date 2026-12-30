@@ -114,7 +114,7 @@ router.post('/', asyncHandler(async (req, res) => {
     }
     await auditInTx(tx, {
       userId: req.user.id, action: 'api_token_created', details,
-      ipAddress: getClientIp(req), workspaceId: req.workspaceId, organizationId: req.workspace.organization_id,
+      ipAddress: getClientIp(req), workspaceId: req.workspaceId, organizationId: req.workspace.organization_id, actingAs: req.actingAs,
     });
   })());
   // `token` is returned only here, never again. Ref 34: expires_at is informational -
@@ -138,7 +138,7 @@ router.delete('/:id', asyncHandler(async (req, res) => {
   if (changes > 0) {
     await auditOrWarn({
       userId: req.user.id, action: 'api_token_revoked', details: `token: ${row.id}, name: ${row.name}, scope: ${row.scope}`,
-      target: row.id, ipAddress: getClientIp(req), workspaceId: row.workspace_id, organizationId: row.organization_id,
+      target: row.id, ipAddress: getClientIp(req), workspaceId: row.workspace_id, organizationId: row.organization_id, actingAs: req.actingAs,
     });
   }
   res.json({ success: true });
@@ -166,7 +166,7 @@ router.put('/:id/targets', asyncHandler(async (req, res) => {
   const ws = await db.prepare('SELECT organization_id FROM workspaces WHERE id = ?').get(tok.workspace_id);
   const audit = (before, after) => ({
     userId: req.user.id, action: 'api_token_targets_changed', details: `token: ${tok.id}, targets: ${before} -> ${after}`,
-    ipAddress: getClientIp(req), workspaceId: tok.workspace_id, organizationId: ws?.organization_id || null,
+    ipAddress: getClientIp(req), workspaceId: tok.workspace_id, organizationId: ws?.organization_id || null, actingAs: req.actingAs,
   });
   // db.transaction()'s callback gets a transaction-scoped handle (tx) - statements must be
   // prepared from it, not the outer db, to actually participate in the transaction.
