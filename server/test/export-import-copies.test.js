@@ -62,8 +62,8 @@ async function call(method, url, u, body) {
   try { json = JSON.parse(buffer.toString()); } catch { /* not JSON */ }
   return { status: r.status, json, buffer };
 }
-const importTo = async (body) => {
-  const u = await mkUser(`to${++n}`);
+const importTo = async (body, u) => {
+  u = u || await mkUser(`to${++n}`);
   const r = await call('POST', '/api/status/import', u, body);
   assert.equal(r.status, 200, r.buffer.toString());
   return { u, body: r.json };
@@ -197,6 +197,23 @@ test('an import that leaves something out says so', async () => {
   assert.equal(missing.schedules, 1, 'the schedule of the missing group');
   assert.equal(missing['displays of groups'], 1);
   assert.equal(missing['zone of a playlist item'], 1);
+});
+
+test('the render mode of a display is imported only for someone who may change it', async () => {
+  const data = await exported();
+  assert.equal(data.devices[0].render_mode, 'auto');
+  for (const [role, mode, listed] of [['workspace_editor', 'legacy', 1], ['workspace_admin', 'auto', undefined]]) {
+    // A member of the workspace only: an organization owner may change everything.
+    const member = await mkUser(role);
+    await db.prepare('DELETE FROM organization_members WHERE user_id = ?').run(member.id);
+    await db.prepare('UPDATE workspace_members SET role = ? WHERE user_id = ?').run(role, member.id);
+    const { body } = await importTo(data, member);
+    const device = await one('SELECT render_mode, fit_mode FROM devices WHERE user_id = ?', member.id);
+    assert.deepEqual({ ...device }, { render_mode: mode, fit_mode: 'cover' }, role);
+    const entry = body.not_imported.find((m) => m.what === 'render mode of a display');
+    assert.equal(entry?.count, listed, role);
+    if (listed) assert.equal(entry.reason, 'you may not change this');
+  }
 });
 
 test('files of earlier versions still work and name what they do not hold', async () => {

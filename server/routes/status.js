@@ -1,6 +1,6 @@
 const { can } = require('../lib/workspace-permissions'); // Ref 7: granular permissions
 const { loggable } = require('../lib/pii-fields');
-const { requirePermission } = require('../lib/permissions');
+const { requirePermission, canAdminWorkspace } = require('../lib/permissions');
 const express = require("express");
 const router = express.Router();
 const { db } = require("../db/database");
@@ -529,6 +529,16 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
     return to ? `/api/content/${to}/${kind}` : m;
   });
 
+  // The render mode needs the same permissions as PUT /api/devices/:id/render-mode.
+  const workspace = await db.prepare("SELECT * FROM workspaces WHERE id = ?").get(workspaceId);
+  const maySetRenderMode = can(req, "devices.control") && (await canAdminWorkspace(db, req.user, workspace, "devices.render_mode"));
+  const renderMode = (value) => {
+    const mode = allowed(value, ["legacy", "auto"], "legacy", "render mode of a display");
+    if (mode === "legacy" || maySetRenderMode) return mode;
+    lost("render mode of a display", "you may not change this");
+    return "legacy";
+  };
+
   const copiedFiles = [];
   let whiteLabel = null;
   const importDb = db.transaction(async (tx) => {
@@ -557,7 +567,7 @@ router.post("/import", requireAuth, resolveTenancy, denyReadOnlyImport, importUp
         d.created_at || Math.floor(Date.now() / 1000),
         allowed(d.orientation, ORIENTATIONS, "landscape", "orientation of a display"),
         allowed(d.fit_mode, FIT_MODES, "contain", "fit of a display"),
-        allowed(d.render_mode, ["legacy", "auto"], "legacy", "render mode of a display"),
+        renderMode(d.render_mode),
         d.timezone || "UTC",
         d.notes || null,
         dateOrNull(d.installed_at, "installation date of a display"),
